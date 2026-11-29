@@ -1261,7 +1261,7 @@ app.get("/api/my/chapters", auth, wrap(async req => {
 // chapters a student can practise: everything in the bank that has answers to mark against
 app.get("/api/my/practice/chapters", auth, wrap(async req => {
   if (req.user.role !== "student") forbid();
-  return qa(`SELECT subject, chapter, COUNT(*) AS n FROM questions WHERE COALESCE(hidden,0)=0 AND chapter != '' AND answer != '' AND qtype IN ('single','integer','decimal')
+  return qa(`SELECT subject, chapter FROM questions WHERE COALESCE(hidden,0)=0 AND chapter != '' AND answer != '' AND qtype IN ('single','integer','decimal')
              GROUP BY subject, chapter ORDER BY subject, chapter`);
 }));
 const practiceMark = (q, a) => {

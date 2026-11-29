@@ -2402,7 +2402,7 @@
     const subs = [...new Set(avail.map(a => a.subject))];
     const addSub = h("select", { id: "pr-sub", "aria-label": "Subject" }, subs.map(s => h("option", { value: s }, capS(s))));
     const addCh = h("select", { id: "pr-ch", "aria-label": "Chapter to add" });
-    const fillCh = () => addCh.replaceChildren(h("option", { value: "" }, "Add a chapter…"), ...avail.filter(a => a.subject === addSub.value).map(a => h("option", { value: a.chapter }, `${a.chapter} (${a.n})`)));
+    const fillCh = () => addCh.replaceChildren(h("option", { value: "" }, "Add a chapter…"), ...avail.filter(a => a.subject === addSub.value).map(a => h("option", { value: a.chapter }, a.chapter)));
     addSub.onchange = fillCh; fillCh();
     addCh.onchange = () => { if (addCh.value) { picked.set(`${addSub.value}|${addCh.value}`, { subject: addSub.value, chapter: addCh.value }); addCh.value = ""; drawPicked(); } };
     function drawPicked() {

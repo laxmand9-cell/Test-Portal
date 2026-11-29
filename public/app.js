@@ -1367,7 +1367,7 @@ Chapter: Laws of Motion` });
         }
         word = r;
         const bad = r.links.filter(x => !x).length;
-        wordNote.textContent = `Read ${f.name}: ${r.equations} equation${r.equations === 1 ? "" : "s"}, ${r.images.length} picture${r.images.length === 1 ? "" : "s"}` +
+        wordNote.textContent = `Read ${f.name}${r.templateTables ? ` (template: ${r.questions.length} filled question${r.questions.length === 1 ? "" : "s"})` : ""}: ${r.equations} equation${r.equations === 1 ? "" : "s"}, ${r.images.length} picture${r.images.length === 1 ? "" : "s"}` +
           (bad ? ` (${bad} in an old Windows picture format that browsers can't show — see the red questions)` : "") +
           (r.oldEquations ? `. ${r.oldEquations} old-style equation object${r.oldEquations === 1 ? "" : "s"} (MathType / Equation 3.0) found: these come in as pictures, or not at all.` : ".") + " Now press Check questions.";
       } catch (x) { wordNote.textContent = "This Word file could not be read. Save it as .docx (Word 2007 or newer) and try again."; }
@@ -1380,7 +1380,9 @@ Chapter: Laws of Motion` });
       return inline ? ls.join("<br>") : ls.map(l => `<p>${l}</p>`).join("\n");
     };
     const wordPane = h("div", { hidden: true },
-      h("p", { class: "small" }, "Upload the Word file as it is. Equations made with Word's equation tool (Insert → Equation) are turned into LaTeX, pictures are placed where they are in the file, and Word's own numbering (1. 2. 3. / (a) (b)) is read too."),
+      h("div", { class: "bk-tpl" }, h("div", {}, h("b", {}, "Best way: the Word template. "), "One table per question with boxes for the question, options, answer, solution and chapter. Use Word's equation tool and paste pictures inside the boxes. Nothing can be misread."),
+        h("a", { class: "btn gold small", href: "/question-template.docx", download: "question-template.docx" }, "Download Word template")),
+      h("p", { class: "small" }, "Or upload your own Word file as it is. Equations made with Word's equation tool (Insert → Equation) are turned into LaTeX, pictures are placed where they are in the file, and Word's own numbering (1. 2. 3. / (a) (b)) is read too."),
       h("div", { class: "bk-help small" }, h("b", {}, "The file should follow the same pattern: "), "each question starting with Q1. or 1., options (A)–(D) (on separate lines, on one line, or in a table), then ", h("code", { class: "no-math" }, "Answer: B"),
         " and optionally ", h("code", { class: "no-math" }, "Solution:"), ", ", h("code", { class: "no-math" }, "Chapter:"), ", ", h("code", { class: "no-math" }, "Level:"), " lines. If the answers are not in the file, add the Answer lines first."),
       field("Word file (.docx)", wordIn), wordNote);
@@ -1414,8 +1416,8 @@ Chapter: Laws of Motion` });
     function check() {
       err.textContent = "";
       if (mode === "word" && !word) { err.textContent = "Choose the Word file first (and wait until it says it has been read)."; show(result); return; }
-      const raw = mode === "text" ? parseBulkText(pasteBox.value) : mode === "word" ? parseBulkText(word.text) : sheetRows ? parseBulkSheet(sheetRows) : [];
-      if (!raw.length) { err.textContent = mode === "text" ? "Nothing to read yet. Paste questions in the box." : mode === "word" ? "No questions found in the Word file. Each question should start with Q1. or 1." : "Choose the Excel file first."; show(result); return; }
+      const raw = mode === "text" ? parseBulkText(pasteBox.value) : mode === "word" ? (word.templateTables ? word.questions.map(q => Object.assign({ solution: "", answer: "" }, q)) : parseBulkText(word.text)) : sheetRows ? parseBulkSheet(sheetRows) : [];
+      if (!raw.length) { err.textContent = mode === "text" ? "Nothing to read yet. Paste questions in the box." : mode === "word" ? (word.templateTables ? "The template's question tables are empty. Fill at least one (the EXAMPLE tables are not uploaded)." : "No questions found in the Word file. Each question should start with Q1. or 1., or use the Word template.") : "Choose the Excel file first."; show(result); return; }
       items = raw.map(q => {
         if (mode !== "word") return bulkFinish(q, common());
         const probs = [], hasImg = IMG_TOKEN.test(q.text); IMG_TOKEN.lastIndex = 0;

@@ -181,10 +181,32 @@
       }
       return out;
     }
+    // the portal's Word template: one two-column table per question (Question | ..., Option A | ..., Answer | ...)
+    const LABEL = { question: "text", questiontext: "text", optiona: "a", optionb: "b", optionc: "c", optiond: "d", a: "a", b: "b", c: "c", d: "d",
+      answer: "answer", correctanswer: "answer", key: "answer", solution: "solution", explanation: "solution", subject: "subject", chapter: "chapter", topic: "topic",
+      subtopic: "topic", level: "difficulty", difficulty: "difficulty", type: "type", questiontype: "type", exam: "exam" };
+    const cellText = tc => kids(tc, W, "p").map(paraText).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    const questions = []; let lastPara = "", templateTables = 0;
+    function templateTable(tbl) {
+      const rows = kids(tbl, W, "tr").map(tr => kids(tr, W, "tc"));
+      if (rows.length < 3 || rows.some(r => r.length !== 2)) return null;
+      const keys = rows.map(r => LABEL[cellText(r[0]).toLowerCase().replace(/[^a-z]/g, "")]);
+      if (!keys.includes("text") || !keys.includes("answer")) return null;
+      const q = { options: [] };
+      rows.forEach((r, i) => { const k = keys[i]; if (!k) return; const v = cellText(r[1]);
+        if ("abcd".includes(k) && k.length === 1) q.options["abcd".indexOf(k)] = v; else q[k] = v; });
+      return q;
+    }
     function block(el) {
       for (const c of kids(el)) {
-        if (c.localName === "p" && c.namespaceURI === W) lines.push(paraText(c));
-        else if (c.localName === "tbl") {
+        if (c.localName === "p" && c.namespaceURI === W) { const t = paraText(c); lines.push(t); if (t.trim()) lastPara = t.trim(); }
+        else if (c.localName === "tbl" && templateTable(c)) {
+          templateTables++;
+          const q = templateTable(c);
+          // the template's filled examples are not uploaded; empty tables are skipped
+          if (!/^EXAMPLE\b/i.test(lastPara) && (q.text || "").trim()) { q.no = String(questions.length + 1); questions.push(q); }
+          lastPara = "";
+        } else if (c.localName === "tbl") {
           // tables of options (A)(B)/(C)(D): each cell becomes its own line(s)
           for (const tr of kids(c, W, "tr")) for (const tc of kids(tr, W, "tc")) block(tc);
         } else if (["sdt", "sdtContent", "customXml"].includes(c.localName)) block(c);
@@ -197,7 +219,7 @@
       im.blob = f ? new Blob([await f.async("uint8array")], { type: { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp" }[im.ext] || "application/octet-stream" }) : null;
       im.ok = !!im.blob && ["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(im.ext);
     }
-    return { text: lines.join("\n").replace(/\n{3,}/g, "\n\n"), images, equations, oldEquations };
+    return { text: lines.join("\n").replace(/\n{3,}/g, "\n\n"), images, equations, oldEquations, questions, templateTables };
   }
   window.DocxQ = { read, ommlToTex: el => tidy(m(el)) };
 })();

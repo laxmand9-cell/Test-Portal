@@ -34,13 +34,41 @@
     return box;
   }
   let katexCss = null;
+  const MATH_DELIMS = [{ left: "$$", right: "$$", display: true }, { left: "\\[", right: "\\]", display: true }, { left: "\\(", right: "\\)", display: false }, { left: "$", right: "$", display: false }];
+  const hasMath = t => /\\\(|\\\[|\$[^$\n]+\$/.test(t || "");
   async function renderMath(el) {
-    if (!/\\\(|\\\[/.test(el.textContent)) return;
+    if (!el || !hasMath(el.textContent)) return;
     try {
       if (!katexCss) { katexCss = h("link", { rel: "stylesheet", href: "/vendor/katex/katex.min.css" }); document.head.append(katexCss); }
       await need("katex", "katexauto");
-      window.renderMathInElement(el, { delimiters: [{ left: "\\[", right: "\\]", display: true }, { left: "\\(", right: "\\)", display: false }], throwOnError: false });
+      window.renderMathInElement(el, { delimiters: MATH_DELIMS, throwOnError: false, ignoredClasses: ["katex", "no-math"], ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code", "option", "input", "select"] });
     } catch (e) { /* maths stays as plain text */ }
+  }
+  // diagrams are made small before upload: at most 1000 px wide, WEBP; usually 20-80 KB
+  async function shrinkImage(blob, maxW = 1000) {
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = new Image(); img.src = url; await img.decode();
+      const k = Math.min(1, maxW / img.naturalWidth), w = Math.round(img.naturalWidth * k), hh = Math.round(img.naturalHeight * k);
+      const c = h("canvas", { width: w, height: hh }), x = c.getContext("2d");
+      x.fillStyle = "#fff"; x.fillRect(0, 0, w, hh); x.drawImage(img, 0, 0, w, hh);
+      let out = c.toDataURL("image/webp", 0.82);
+      if (!out.startsWith("data:image/webp")) out = c.toDataURL("image/jpeg", 0.85);
+      return out;
+    } finally { URL.revokeObjectURL(url); }
+  }
+  // small LaTeX helper buttons for question fields
+  const TEX_KEYS = [["\\( \\)", "\\(", "\\)", "Maths"], ["a/b", "\\frac{", "}{}", "Fraction"], ["√", "\\sqrt{", "}", "Square root"], ["x²", "^{", "}", "Power"], ["x₂", "_{", "}", "Subscript"],
+    ["→", "\\vec{", "}", "Vector"], ["×", "\\times ", "", "Times"], ["°", "^\\circ ", "", "Degree"], ["π", "\\pi ", "", "pi"], ["θ", "\\theta ", "", "theta"], ["λ", "\\lambda ", "", "lambda"],
+    ["μ", "\\mu ", "", "mu"], ["Ω", "\\Omega ", "", "Omega"], ["Δ", "\\Delta ", "", "Delta"], ["±", "\\pm ", "", "plus-minus"], ["≈", "\\approx ", "", "approx"], ["∫", "\\int_{}^{} ", "", "Integral"]];
+  function texBar(getField) {
+    return h("div", { class: "texbar no-math", role: "toolbar", "aria-label": "Maths keys" }, TEX_KEYS.map(([label, a, b, title]) => h("button", { type: "button", title, "aria-label": title, onmousedown: e => e.preventDefault(), onclick: () => {
+      const f = getField(); if (!f) return;
+      const s0 = f.selectionStart ?? f.value.length, s1 = f.selectionEnd ?? s0, sel = f.value.slice(s0, s1);
+      const inside = label === "\\( \\)" ? (sel || " ") : sel;
+      f.value = f.value.slice(0, s0) + a + inside + b + f.value.slice(s1);
+      const pos = s0 + a.length + inside.length; f.focus(); f.setSelectionRange(pos, pos); f.dispatchEvent(new Event("input"));
+    } }, label)));
   }
   const plainText = (html, n) => { const t = new DOMParser().parseFromString(html || "", "text/html").body.textContent.replace(/\\[()\[\]]/g, "").replace(/\s+/g, " ").trim(); return n ? t.slice(0, n) : t; };
   const $ = (s, root = document) => root.querySelector(s);
@@ -57,9 +85,10 @@
     for (const c of kids.flat(Infinity)) if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
     return e;
   };
-  const show = (el, ...kids) => el.replaceChildren(...kids.flat().filter(k => k != null && k !== false));
+  // every view that holds maths written as LaTeX (\( \), \[ \], $ $, $$ $$) gets it typeset
+  const show = (el, ...kids) => { el.replaceChildren(...kids.flat().filter(k => k != null && k !== false)); renderMath(el); };
   const toast = msg => { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 3500); };
-  window.TPX = { h, show: (...a) => show(...a), toast: m => toast(m), GET: u => GET(u), POST: (u, b) => POST(u, b), PUT: (u, b) => PUT(u, b), richNode: x => richNode(x) };
+  window.TPX = { h, show: (...a) => show(...a), renderMath: el => renderMath(el), toast: m => toast(m), GET: u => GET(u), POST: (u, b) => POST(u, b), PUT: (u, b) => PUT(u, b), richNode: x => richNode(x) };
   async function api(method, url, body) {
     const r = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" });
     let data = null; try { data = await r.json(); } catch (e) { /* empty */ }
@@ -826,7 +855,7 @@
     let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => load(false), 300); };
     show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Question bank"), h("p", { class: "sub" }, "Choose a bank, then PYQ or Non-PYQ, subject and chapter.")),
       h("div", { class: "row" }, h("button", { class: "btn ghost", type: "button", onclick: () => findDuplicates(() => load(true)) }, "Find duplicates"),
-        h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
+        h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
       packsCard(() => load(false)), tabsBox,
       h("div", { class: "card bank-card" }, h("div", { class: "row", style: "align-items:center" }, pyqBox, paper), subjBox,
         h("div", { class: "row" }, chap, yr, typ, dif), h("div", { class: "row", style: "align-items:center" }, q, count, h("span", { class: "shrink" }, size)), pagerTop, list, pager));
@@ -915,7 +944,7 @@
   // one question shown in full in the bank list
   function questionCard(x, no, ids, actions) {
     const sol = x.solution ? h("details", { class: "qc-sol" }, h("summary", {}, "Solution")) : null;
-    if (sol) sol.addEventListener("toggle", () => { if (sol.open && sol.children.length === 1) sol.append(x.fmt === "html" ? richNode(x.solution) : h("div", { style: "white-space:pre-wrap" }, x.solution)); });
+    if (sol) sol.addEventListener("toggle", () => { if (sol.open && sol.children.length === 1) { sol.append(x.fmt === "html" ? richNode(x.solution) : h("div", { style: "white-space:pre-wrap" }, x.solution)); renderMath(sol); } });
     return h("article", { class: "qc" },
       h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `${no}.`),
         h("span", { class: "small muted qc-meta" }, [x.chapter, x.topic, x.qstyle === "paragraph" ? "Paragraph" : x.qstyle === "matrix" ? "Match the column" : "", QT[x.qtype]].filter(Boolean).join(" · ")),
@@ -1002,29 +1031,47 @@
     const text = h("textarea", { id: "q-text", rows: 6 }, qd.text);
     let image = qd.image || "";
     const imgPrev = h("img", { alt: "Question image", style: "max-width:100%;border-radius:4px" });
-    const imgIn = h("input", { id: "q-img", type: "file", accept: "image/png,image/jpeg,image/webp,image/gif" });
-    const rmImg = h("button", { class: "btn small ghost", type: "button", onclick: () => { image = ""; showImg(); } }, "Remove image");
-    const showImg = () => { imgPrev.hidden = !image; rmImg.hidden = !image; if (image) imgPrev.src = image; };
-    imgIn.onchange = () => {
-      const f = imgIn.files[0]; if (!f) return;
-      if (f.size > 2_000_000) { toast("Image must be under 2 MB"); return; }
-      const r = new FileReader(); r.onload = () => { image = r.result; showImg(); }; r.readAsDataURL(f);
-    };
+    const imgIn = h("input", { id: "q-img", type: "file", accept: "image/png,image/jpeg,image/webp" });
+    const rmImg = h("button", { class: "btn small ghost", type: "button", onclick: () => { image = ""; showImg(); } }, "Remove diagram");
+    const imgSize = h("span", { class: "small muted" });
+    const showImg = () => { imgPrev.hidden = !image; rmImg.hidden = !image; if (image) imgPrev.src = image;
+      imgSize.textContent = image.startsWith("data:") ? `Diagram ready · ${Math.round(image.length * 0.75 / 1024)} KB` : image ? "Diagram saved" : ""; drawPrev(); };
+    const takeImage = async blob => { try { image = await shrinkImage(blob); showImg(); } catch (e) { toast("That picture could not be read"); } };
+    imgIn.onchange = () => { const f = imgIn.files[0]; if (f) takeImage(f); imgIn.value = ""; };
     const opts = ["A", "B", "C", "D"].map((L, i) => h("input", { id: `q-opt-${L}`, value: (qd.options || [])[i] || "", placeholder: `Option ${L}` }));
     const optBox = h("div", { style: "display:grid;gap:6px" }, opts.map((o, i) => h("label", { class: "f" }, `Option ${"ABCD"[i]}`, o)));
     const answer = h("input", { id: "q-answer", value: qd.answer, class: "mono", maxlength: 30 });
     const ansHint = h("span", { class: "h" });
     const solution = h("textarea", { id: "q-solution", rows: 4 }, qd.solution || "");
     const err = h("p", { class: "err small" });
+    // live preview: exactly what students will see, maths typeset
+    const isHtml = qd.fmt === "html";
+    const livePrev = h("div", { class: "qprev" });
+    let lastField = text, prevT = 0;
+    for (const f of [text, solution, ...opts]) f.addEventListener("focus", () => (lastField = f));
+    function drawPrev() {
+      clearTimeout(prevT);
+      prevT = setTimeout(() => {
+        const mc = qtype.value === "single" || qtype.value === "multi";
+        show(livePrev, h("div", { class: "qprev-h" }, "How students will see it"),
+          text.value ? (isHtml ? richNode(text.value) : h("div", { style: "white-space:pre-wrap" }, text.value)) : h("p", { class: "muted small" }, "Type the question to see it here."),
+          image ? h("img", { src: image, alt: "Diagram", class: "qprev-img" }) : null,
+          mc ? h("div", { class: "qprev-opts" }, opts.map((o, i) => o.value ? h("div", {}, h("b", {}, `(${"ABCD"[i]}) `), h("span", {}, o.value)) : null)) : null,
+          answer.value ? h("p", { class: "small" }, h("b", {}, "Answer: "), answer.value) : null,
+          solution.value ? h("details", { open: true }, h("summary", {}, "Solution"), h("div", { style: "white-space:pre-wrap" }, solution.value)) : null);
+      }, 250);
+    }
+    for (const f of [text, solution, answer, ...opts]) f.addEventListener("input", drawPrev);
+    // paste a screenshot straight into the form
+    const onPaste = e => { const it = [...(e.clipboardData || {}).items || []].find(i => i.type.startsWith("image/")); if (it) { e.preventDefault(); takeImage(it.getAsFile()); toast("Diagram added from clipboard"); } };
     const sync = () => {
       const mc = qtype.value === "single" || qtype.value === "multi";
       optBox.hidden = !mc;
       ansHint.textContent = qtype.value === "single" ? "One letter, e.g. B" : qtype.value === "multi" ? "Letters, e.g. AC" : "A number, e.g. 12 or 4.25, or a range 4.2:4.3";
+      drawPrev();
     };
     qtype.onchange = sync;
-    const preview = qd.fmt === "html" ? h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "How students see it"), qd.source ? h("span", { class: "pill navy" }, qd.source) : null),
-      richNode(qd.text), h("div", { class: "small" }, h("b", {}, "Answer: "), qd.answer),
-      qd.solution ? h("details", {}, h("summary", {}, "Solution"), richNode(qd.solution)) : null) : null;
+    const preview = qd.source ? h("p", { class: "small" }, h("span", { class: "pill navy" }, qd.source)) : null;
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, isNew ? "New question" : `Question ${id}`))), preview,
       h("form", { class: "card", onsubmit: async e => {
         e.preventDefault(); err.textContent = "";
@@ -1036,12 +1083,206 @@
         h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Topic", topic, "Optional")),
         h("datalist", { id: "exam-list" }, ["JEE Main", "JEE Advanced", "NEET", "EAPCET", "Board"].map(s => h("option", { value: s }))),
         h("div", { class: "row" }, field("Question type", qtype), field("Level", diff), field("Exam", exam, "Optional"), field("Bank", bank), field("Style", qstyle, "Paragraph or match the column (JEE Advanced)")),
-        field("Question", text, "Type the question, or add an image of it below (or both)."),
-        h("div", { class: "row" }, field("Question image", imgIn, "PNG or JPG, up to 2 MB"), rmImg), imgPrev,
-        optBox, h("label", { class: "f" }, "Correct answer", ansHint, answer), field("Solution", solution, "Optional. Shown to students after results are published."), err,
+        h("label", { class: "f" }, "Question", h("span", { class: "h no-math" }, isHtml ? "Imported question (HTML)." : "Write maths in LaTeX between \\( and \\), e.g. \\( v = u + at \\) or \\( \\frac{1}{2}mv^2 \\). The keys below insert it for you."),
+          isHtml ? null : texBar(() => lastField), text),
+        h("div", { class: "row" }, field("Diagram (optional)", imgIn, "Choose a picture, or copy a screenshot and press Ctrl+V anywhere on this page. It is made small automatically."), rmImg), imgSize, imgPrev,
+        optBox, h("label", { class: "f" }, "Correct answer", ansHint, answer), field("Solution", solution, "Optional. Shown to students after results are published. LaTeX works here too."), livePrev, err,
         h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save question"),
           !isNew ? h("button", { class: "btn danger", type: "button", onclick: () => confirmBox("Delete this question?", "Delete", async () => { try { await DEL(`/api/questions/${id}`); location.hash = "#/bank"; } catch (x) { toast(x.message); } }) }, "Delete") : null)));
+    view.addEventListener("paste", onPaste);
     sync(); showImg();
+  }, ["central"]);
+
+  // ================================================================ bulk upload of questions
+  // Two ways in: text typed or pasted (e.g. from Word) in a simple pattern, or an Excel sheet. Diagrams are picture files
+  // matched by file name. Everything is checked and shown before anything is saved.
+  const BULK_TYPES = { single: "single", "single correct": "single", scq: "single", mcq: "single", multi: "multi", multiple: "multi", "one or more": "multi", "one or more correct": "multi", "multiple correct": "multi",
+    integer: "integer", int: "integer", numerical: "decimal", numeric: "decimal", decimal: "decimal" };
+  function bulkAnswer(raw, hasOpts) {
+    let a = String(raw == null ? "" : raw).trim().replace(/^\((.*)\)$/, "$1").trim();
+    if (hasOpts) { a = a.toUpperCase().replace(/[^A-D1-4]/g, ""); a = a.replace(/[1-4]/g, d => "ABCD"[d - 1]); return [...new Set(a)].sort().join(""); }
+    return a.replace(/\s+/g, "").replace(/\s*(to|-)\s*(?=\d)/i, ":");
+  }
+  function bulkFinish(q, common) {
+    const out = Object.assign({ subject: common.subject, chapter: common.chapter, topic: common.topic, difficulty: common.difficulty, exam: common.exam, bank: common.bank }, Object.fromEntries(Object.entries(q).filter(([, v]) => v !== "" && v != null)));
+    const opts = (q.options || []).map(o => String(o || "").trim());
+    const hasOpts = opts.some(Boolean);
+    out.options = hasOpts ? [0, 1, 2, 3].map(i => opts[i] || "") : [];
+    out.answer = bulkAnswer(q.answer, hasOpts);
+    const t = BULK_TYPES[String(q.type || "").trim().toLowerCase()];
+    out.qtype = t || (hasOpts ? (out.answer.length > 1 ? "multi" : "single") : /\./.test(out.answer) ? "decimal" : "integer");
+    if (out.difficulty) out.difficulty = ({ easy: "Easy", medium: "Medium", difficult: "Difficult", hard: "Difficult", basic: "Easy" })[String(out.difficulty).toLowerCase()] || "Medium";
+    const probs = [];
+    if (!String(out.text || "").trim() && !out.diagram) probs.push("no question text");
+    if (!out.subject) probs.push("no subject");
+    if ((out.qtype === "single" || out.qtype === "multi") && opts.filter(Boolean).length < 2) probs.push("options (A)–(D) missing");
+    if (out.qtype === "single" && !/^[A-D]$/.test(out.answer)) probs.push(out.answer ? `answer "${out.answer}" should be one letter A–D` : "no answer");
+    if (out.qtype === "multi" && !/^[A-D]{1,4}$/.test(out.answer)) probs.push("answer should be letters like AC");
+    if ((out.qtype === "integer" || out.qtype === "decimal") && !/^-?\d+(\.\d+)?(:-?\d+(\.\d+)?)?$/.test(out.answer)) probs.push(out.answer ? `answer "${out.answer}" should be a number` : "no answer");
+    out.problems = probs;
+    return out;
+  }
+  // Q1. ... / 1. ... then (A)..(D), Answer:, Solution:, Diagram:, and optional Chapter:/Topic:/Type:/Level:/Subject: lines
+  function parseBulkText(src) {
+    const lines = String(src || "").replace(/\r/g, "").split("\n");
+    const START = /^\s*(?:Q(?:uestion)?\s*\.?\s*(\d+)\s*[.):-]?|(\d+)\s*[.)])\s*(.*)$/i;
+    const FIELD = /^\s*(answer|ans|key|solution|sol|explanation|diagram|image|figure|fig|chapter|topic|type|level|difficulty|subject|exam)\s*[:\-–]\s*(.*)$/i;
+    const OPT = /^\s*\(?([A-Da-d])\s*[).]\s*(.*)$/;
+    const out = []; let cur = null, where = "text";
+    const push = () => { if (cur) out.push(cur); };
+    for (const raw of lines) {
+      let line = raw.replace(/\s+$/, "");
+      const st = START.exec(line);
+      if (st && (!cur || where !== "solution" || /^\s*Q/i.test(line))) {
+        push(); cur = { no: st[1] || st[2], text: "", options: [], answer: "", solution: "" }; where = "text";
+        line = st[3] || ""; if (!line.trim()) continue;   // the rest of the line is read like any other (it may hold the options)
+        if (!/\(A\)/.test(line)) { cur.text = line; continue; }
+      }
+      if (!cur) { if (line.trim()) { cur = { no: "", text: line, options: [], answer: "", solution: "" }; where = "text"; } continue; }
+      const fd = FIELD.exec(line);
+      if (fd) {
+        const k = fd[1].toLowerCase(), v = fd[2].trim();
+        if (/^(answer|ans|key)$/.test(k)) { cur.answer = v; where = "answer"; }
+        else if (/^(solution|sol|explanation)$/.test(k)) { cur.solution = v; where = "solution"; }
+        else if (/^(diagram|image|figure|fig)$/.test(k)) { cur.diagram = v; where = "meta"; }
+        else { cur[{ level: "difficulty" }[k] || k] = v; where = "meta"; }
+        continue;
+      }
+      if (where === "solution") { cur.solution += (cur.solution ? "\n" : "") + line; continue; }
+      // several options on one line: (A) 2 m (B) 4 m (C) 6 m (D) 8 m
+      // ...also at the end of the question line: "Which are vectors? (A) velocity (B) speed (C) force (D) mass"
+      const at = line.search(/\(A\)/);
+      if (at >= 0 && /\(B\)/.test(line.slice(at)) && (where === "text" || where === "opt")) {
+        const pre = line.slice(0, at).trim(), parts = line.slice(at).split(/\(([A-D])\)\s*/).filter((x, i) => i > 0);
+        if (pre && where === "text") cur.text += (cur.text ? "\n" : "") + pre;
+        for (let i = 0; i < parts.length; i += 2) cur.options["ABCD".indexOf(parts[i])] = (parts[i + 1] || "").trim();
+        where = "opt"; cur.lastOpt = parts[parts.length - 2]; continue;
+      }
+      const op = OPT.exec(line);
+      if (op && (where === "text" || where === "opt") && (op[1].toUpperCase() !== "A" || !cur.options.length)) { cur.options["ABCD".indexOf(op[1].toUpperCase())] = op[2].trim(); where = "opt"; cur.lastOpt = op[1].toUpperCase(); continue; }
+      if (where === "opt" && line.trim() && cur.lastOpt) { const k = "ABCD".indexOf(cur.lastOpt); cur.options[k] += "\n" + line; continue; }
+      if (where === "text") cur.text += (cur.text ? "\n" : "") + line;
+    }
+    push();
+    return out.map(q => Object.assign(q, { text: q.text.trim(), solution: q.solution.trim() }));
+  }
+  function parseBulkSheet(rows) {
+    if (!rows.length) return [];
+    const key = k => String(k).toLowerCase().replace(/[^a-z]/g, "");
+    const pick = (r, ...names) => { for (const [k, v] of Object.entries(r)) if (names.includes(key(k))) return v == null ? "" : String(v); return ""; };
+    return rows.map((r, i) => ({ no: String(i + 2), text: pick(r, "question", "questiontext", "q"), options: ["a", "b", "c", "d"].map(L => pick(r, "option" + L, "opt" + L, L)),
+      answer: pick(r, "answer", "ans", "key", "correctanswer"), solution: pick(r, "solution", "sol", "explanation"), diagram: pick(r, "diagram", "image", "figure", "picture"),
+      subject: pick(r, "subject"), chapter: pick(r, "chapter"), topic: pick(r, "topic", "subtopic"), type: pick(r, "type", "questiontype"), difficulty: pick(r, "level", "difficulty"), exam: pick(r, "exam") }))
+      .filter(q => q.text || q.options.some(Boolean) || q.answer);
+  }
+  route(/^\/bank\/bulk$/, async view => {
+    const subject = h("select", { id: "bk-subject" }, ["Physics", "Chemistry", "Mathematics", "Botany", "Zoology"].map(x => h("option", {}, x)));
+    const chapter = h("input", { id: "bk-chapter", maxlength: 120, placeholder: "e.g. Rotational Motion" });
+    const topic = h("input", { id: "bk-topic", maxlength: 120, placeholder: "Optional" });
+    const level = h("select", { id: "bk-level" }, QLEVELS.map(d => h("option", { selected: d === "Medium" }, d)));
+    const exam = h("input", { id: "bk-exam", maxlength: 40, list: "exam-list2", placeholder: "e.g. JEE Main" });
+    const bank = h("select", { id: "bk-bank" }, BANK_TABS.map(([k, t]) => h("option", { value: k, selected: k === "portal" }, t)));
+    const pasteBox = h("textarea", { id: "bk-text", rows: 16, class: "mono bk-text", spellcheck: "false", placeholder:
+`Q1. A ball is thrown up with speed \\( 20\\,\\text{m/s} \\). Find the maximum height. \\( (g = 10\\,\\text{m/s}^2) \\)
+(A) 10 m
+(B) 20 m
+(C) 30 m
+(D) 40 m
+Answer: B
+Solution: \\( H = \\frac{u^2}{2g} = 20 \\) m
+
+Q2. The figure shows a block on an incline. Find its acceleration in \\( \\text{m/s}^2 \\).
+Diagram: incline.png
+Answer: 5
+Chapter: Laws of Motion` });
+    const sheetIn = h("input", { type: "file", id: "bk-sheet", accept: ".xlsx,.xls,.csv" });
+    const picsIn = h("input", { type: "file", id: "bk-pics", accept: "image/png,image/jpeg,image/webp", multiple: true });
+    const picsNote = h("span", { class: "small muted" });
+    const pics = new Map();
+    picsIn.onchange = () => { for (const f of picsIn.files) pics.set(f.name.toLowerCase(), f); picsNote.textContent = `${pics.size} picture${pics.size === 1 ? "" : "s"} chosen: ${[...pics.keys()].slice(0, 6).join(", ")}${pics.size > 6 ? "…" : ""}`; picsIn.value = ""; };
+    let mode = "text", sheetRows = null, items = [];
+    const tabs = h("div", { class: "seg", role: "group", "aria-label": "How to upload" });
+    const textPane = h("div", {}, h("div", { class: "bk-help small" },
+      h("b", {}, "Pattern: "), "start each question with ", h("code", { class: "no-math" }, "Q1."), " or ", h("code", { class: "no-math" }, "1."), ", options on lines ", h("code", { class: "no-math" }, "(A) … (D)"),
+      ", then ", h("code", { class: "no-math" }, "Answer: B"), ". Optional lines: ", h("code", { class: "no-math" }, "Solution:"), ", ", h("code", { class: "no-math" }, "Diagram: file.png"), ", ", h("code", { class: "no-math" }, "Chapter:"), ", ", h("code", { class: "no-math" }, "Topic:"), ", ", h("code", { class: "no-math" }, "Level:"),
+      ". Numerical questions have no options; their answer is a number. Maths in LaTeX between ", h("code", { class: "no-math" }, "\\( … \\)"), ". You can write in Word in this pattern and paste it all here."),
+      texBar(() => pasteBox), pasteBox);
+    const sheetPane = h("div", { hidden: true }, h("p", { class: "small" }, "One question per row. Columns: Subject, Chapter, Topic, Type, Level, Exam, Question, Option A, Option B, Option C, Option D, Answer, Solution, Diagram. Empty cells use the common details above."),
+      h("div", { class: "row" }, h("button", { class: "btn ghost small", type: "button", onclick: async () => {
+        try { await need("xlsx"); } catch (x) { toast(x.message); return; }
+        const XL = window.XLSX, ws = XL.utils.aoa_to_sheet([["Subject", "Chapter", "Topic", "Type", "Level", "Exam", "Question", "Option A", "Option B", "Option C", "Option D", "Answer", "Solution", "Diagram"],
+          ["Physics", "Kinematics", "Projectile", "single", "Easy", "JEE Main", "A ball is thrown up with speed \\( 20 \\) m/s. Find the maximum height. \\( (g = 10\\,\\text{m/s}^2) \\)", "10 m", "20 m", "30 m", "40 m", "B", "\\( H = \\frac{u^2}{2g} = 20 \\) m", ""],
+          ["Physics", "Laws of Motion", "", "integer", "Medium", "", "Find the acceleration of the block shown (in \\( \\text{m/s}^2 \\)).", "", "", "", "", "5", "", "incline.png"]]);
+        ws["!cols"] = [10, 16, 14, 9, 9, 10, 60, 14, 14, 14, 14, 8, 40, 14].map(w => ({ wch: w }));
+        const wb = XL.utils.book_new(); XL.utils.book_append_sheet(wb, ws, "Questions"); XL.writeFile(wb, "question-upload-template.xlsx");
+      } }, "Download Excel template")), field("Excel or CSV file", sheetIn));
+    sheetIn.onchange = async () => {
+      const f = sheetIn.files[0]; if (!f) return;
+      try { await need("xlsx"); const wb = window.XLSX.read(await f.arrayBuffer()); sheetRows = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "" }); toast(`${sheetRows.length} rows read`); }
+      catch (x) { toast("That file could not be read"); sheetRows = null; }
+    };
+    const drawTabs = () => {
+      tabs.replaceChildren(...[["text", "Type or paste"], ["sheet", "Excel sheet"]].map(([k, t]) => h("button", { type: "button", class: mode === k ? "on" : "", "aria-pressed": String(mode === k), onclick: () => { mode = k; drawTabs(); } }, t)));
+      textPane.hidden = mode !== "text"; sheetPane.hidden = mode !== "sheet";
+    };
+    drawTabs();
+    const result = h("div"), err = h("p", { class: "err small" });
+    const common = () => ({ subject: subject.value, chapter: chapter.value.trim(), topic: topic.value.trim(), difficulty: level.value, exam: exam.value.trim(), bank: bank.value });
+    function check() {
+      err.textContent = "";
+      const raw = mode === "text" ? parseBulkText(pasteBox.value) : sheetRows ? parseBulkSheet(sheetRows) : [];
+      if (!raw.length) { err.textContent = mode === "text" ? "Nothing to read yet. Paste questions in the box." : "Choose the Excel file first."; show(result); return; }
+      items = raw.map(q => bulkFinish(q, common()));
+      for (const q of items) if (q.diagram && !pics.has(String(q.diagram).trim().toLowerCase())) q.problems.push(`picture "${q.diagram}" not chosen`);
+      drawResult();
+    }
+    function drawResult() {
+      const bad = items.filter(q => q.problems.length);
+      const save = h("button", { class: "btn gold", type: "button", disabled: !!bad.length, onclick: () => saveAll(save) }, `Save ${items.length} question${items.length === 1 ? "" : "s"}`);
+      show(result, h("div", { class: "card" },
+        h("div", { class: "head" }, h("div", {}, h("h2", {}, `${items.length} question${items.length === 1 ? "" : "s"} read`),
+          h("p", { class: bad.length ? "err small" : "small muted", style: "margin:0" }, bad.length ? `${bad.length} need fixing (marked red). Fix them in the box above and check again.` : "All look fine. Check the maths and pictures below, then save.")), save),
+        h("div", { class: "bk-list" }, items.map((q, i) => h("div", { class: "bk-item" + (q.problems.length ? " bad" : "") },
+          h("div", { class: "bk-meta small" }, h("b", {}, mode === "text" ? `Q${q.no || i + 1}` : `Row ${q.no}`), ` · ${QT[q.qtype]} · ${q.subject}${q.chapter ? " · " + q.chapter : ""}${q.topic ? " · " + q.topic : ""} · ${q.difficulty}`),
+          q.problems.length ? h("p", { class: "err small", style: "margin:4px 0" }, "⚠ " + q.problems.join("; ")) : null,
+          q.text ? h("div", { style: "white-space:pre-wrap" }, q.text) : null,
+          q.diagram && pics.has(String(q.diagram).trim().toLowerCase()) ? h("img", { class: "bk-img", alt: q.diagram, src: URL.createObjectURL(pics.get(String(q.diagram).trim().toLowerCase())) }) : null,
+          q.options.some(Boolean) ? h("div", { class: "bk-opts" }, q.options.map((o, k) => o ? h("div", {}, h("b", {}, `(${"ABCD"[k]}) `), h("span", { style: "white-space:pre-wrap" }, o)) : null)) : null,
+          h("p", { class: "small", style: "margin:6px 0 0" }, h("b", {}, "Answer: "), q.answer || "—"),
+          q.solution ? h("details", {}, h("summary", { class: "small" }, "Solution"), h("div", { style: "white-space:pre-wrap" }, q.solution)) : null)))));
+    }
+    async function saveAll(btn) {
+      btn.disabled = true; err.textContent = "";
+      try {
+        const done = [];
+        for (let i = 0; i < items.length; i += 25) {
+          btn.textContent = `Saving ${Math.min(i + 25, items.length)} of ${items.length}…`;
+          const chunk = [];
+          for (const q of items.slice(i, i + 25)) {
+            const f = q.diagram ? pics.get(String(q.diagram).trim().toLowerCase()) : null;
+            chunk.push({ row: q.no, subject: q.subject, chapter: q.chapter, topic: q.topic, qtype: q.qtype, difficulty: q.difficulty, exam: q.exam, bank: q.bank,
+              text: q.text, options: q.options, answer: q.answer, solution: q.solution, image: f ? await shrinkImage(f) : "" });
+          }
+          const r = await POST("/api/questions/upload", { questions: chunk });
+          if (!r.ok) { err.textContent = `Not saved from here on: ${r.errors.map(e => `${mode === "text" ? "Q" : "row "}${e.row}: ${e.error}`).join("; ")}` + (done.length ? ` (${done.length} were saved before this.)` : ""); btn.textContent = "Save"; return; }
+          done.push(...r.ids);
+        }
+        toast(`${done.length} questions saved`);
+        show(result, h("div", { class: "card" }, h("h2", {}, `${done.length} questions saved to the ${BANK_TABS.find(b => b[0] === bank.value)[1]}`),
+          h("p", { class: "small muted" }, `Question IDs ${done[0]}–${done[done.length - 1]}.`),
+          h("div", { class: "row" }, h("a", { class: "btn", href: "#/bank" }, "Open question bank"), h("button", { class: "btn ghost", type: "button", onclick: () => { pasteBox.value = ""; sheetIn.value = ""; sheetRows = null; items = []; show(result); } }, "Upload more"))));
+      } catch (x) { err.textContent = x.message; btn.disabled = false; btn.textContent = "Try saving again"; }
+    }
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Bulk upload questions"),
+      h("p", { class: "sub" }, "Add many questions at once with LaTeX maths and diagram pictures. Nothing is saved until you check and confirm."))),
+      h("div", { class: "card" }, h("h2", {}, "1. Common details"), h("p", { class: "small muted" }, "Used for every question unless the question gives its own (a Chapter: line or an Excel column)."),
+        h("datalist", { id: "exam-list2" }, ["JEE Main", "JEE Advanced", "NEET", "EAPCET", "Board"].map(x => h("option", { value: x }))),
+        h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Topic", topic)),
+        h("div", { class: "row" }, field("Level", level), field("Exam", exam, "Optional"), field("Bank", bank))),
+      h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "2. Questions"), tabs), textPane, sheetPane),
+      h("div", { class: "card" }, h("h2", {}, "3. Diagram pictures (if any)"), h("p", { class: "small muted" }, "Choose all the picture files at once. A question uses one by its file name (Diagram: incline.png). Pictures are made small automatically before saving."),
+        field("Pictures", picsIn), picsNote),
+      h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: check }, "Check questions")), err, result);
   }, ["central"]);
 
   // ================================================================ tests

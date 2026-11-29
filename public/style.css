@@ -860,3 +860,19 @@ body.menu-open .scrim { z-index: 55 }
 .ye-list ul { margin: 8px 0 0; padding-left: 18px; max-height: 220px; overflow: auto; font-size: 13.5px }
 .ye-list li.skip { text-decoration: line-through; opacity: .6 }
 .mb-n input { width: auto; flex: none; margin: 0 }
+
+/* ---- LaTeX keys, live preview, bulk upload */
+.texbar { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 6px }
+.texbar button { font: 600 13px var(--font); min-width: 34px; height: 30px; padding: 0 8px; border: 1px solid var(--line); background: var(--sunk); color: var(--fg); border-radius: 7px; cursor: pointer }
+.texbar button:hover { border-color: var(--navy) }
+.qprev { border: 1px dashed var(--line); border-radius: 12px; padding: 12px 14px; background: var(--sunk); margin: 4px 0 10px; overflow-x: auto }
+.qprev-h { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 6px }
+.qprev-img, .bk-img { display: block; max-width: min(100%, 420px); margin: 8px 0; border-radius: 6px; background: #fff }
+.qprev-opts, .bk-opts { display: grid; gap: 4px; margin-top: 8px }
+.bk-text { width: 100%; min-height: 280px; font-size: 13.5px; line-height: 1.5 }
+.bk-help { background: var(--sunk); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; line-height: 1.6 }
+.bk-help code { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 12.5px }
+.bk-list { display: grid; gap: 10px; margin-top: 12px }
+.bk-item { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; overflow-x: auto }
+.bk-item.bad { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 6%, transparent) }
+.bk-meta { color: var(--muted); margin-bottom: 4px }

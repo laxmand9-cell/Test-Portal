@@ -498,7 +498,7 @@ function cleanQuestion(b) {
   if ((qtype === "integer" || qtype === "decimal") && !/^-?\d+(\.\d+)?(:-?\d+(\.\d+)?)?$/.test(answer)) bad("Answer must be a number like 12 or a range like 4.5:4.6.");
   if (qtype === "single" || qtype === "multi") options = options.slice(0, 4); else options = [];
   const image = str(b.image, 3_000_000);
-  if (image && !/^data:image\/(png|jpeg|webp|gif);base64,/.test(image)) bad("Image must be PNG, JPG, WEBP or GIF.");
+  if (image && !/^data:image\/(png|jpeg|webp|gif);base64,/.test(image) && !/^\/qimg\/[0-9a-f]+\.(webp|jpg|png)$/.test(image)) bad("Image must be PNG, JPG or WEBP.");
   if (!str(b.text, 60000) && !image) bad("Add the question text or an image.");
   return {
     subject: str(b.subject, 40) || bad("Subject is needed."), chapter: str(b.chapter, 120), topic: str(b.topic, 120), qtype,
@@ -628,13 +628,31 @@ app.get("/api/questions/:id", auth, admin, wrap(async req => {
   q.options = JSON.parse(q.options || "[]");
   return q;
 }));
+// pictures are kept once in the images table and the question holds only a short link to it
+async function storeQuestionImage(q) { if (/^data:image\/(png|jpeg|webp);base64,/.test(q.image)) q.image = await saveImage(q.image); return q; }
 app.post("/api/questions", auth, central, wrap(async req => {
-  const q = cleanQuestion(req.body || {});
+  const q = await storeQuestionImage(cleanQuestion(req.body || {}));
   return { id: await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle)
                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, q.subject, q.chapter, q.topic, q.qtype, q.difficulty, q.text, q.image, q.options, q.answer, q.solution, req.user.id, q.fmt, q.source, q.exam, q.bank, q.qstyle) };
 }));
+// many questions at once (bulk upload): all are checked first; nothing is saved if any has a problem
+app.post("/api/questions/upload", auth, central, wrap(async req => {
+  const list = Array.isArray((req.body || {}).questions) ? req.body.questions : bad("No questions sent.");
+  if (!list.length || list.length > 100) bad("Send 1 to 100 questions at a time.");
+  const errors = [], clean = [];
+  list.forEach((b, i) => { try { clean.push(cleanQuestion(b)); } catch (e) { errors.push({ row: (b && b.row) || i + 1, error: e.message }); } });
+  if (errors.length) return { ok: false, errors };
+  for (const q of clean) await storeQuestionImage(q);
+  const ids = await tx(async () => {
+    const out = [];
+    for (const q of clean) out.push(await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, q.subject, q.chapter, q.topic, q.qtype, q.difficulty, q.text, q.image, q.options, q.answer, q.solution, req.user.id, q.fmt, q.source, q.exam, q.bank, q.qstyle));
+    return out;
+  });
+  return { ok: true, ids };
+}));
 app.put("/api/questions/:id", auth, central, wrap(async req => {
-  const q = cleanQuestion(req.body || {});
+  const q = await storeQuestionImage(cleanQuestion(req.body || {}));
   await run(`UPDATE questions SET subject=?, chapter=?, topic=?, qtype=?, difficulty=?, text=?, image=?, options=?, answer=?, solution=?, fmt=?, source=?, exam=?, bank=?, qstyle=? WHERE id=?`,
     q.subject, q.chapter, q.topic, q.qtype, q.difficulty, q.text, q.image, q.options, q.answer, q.solution, q.fmt, q.source, q.exam, q.bank, q.qstyle, req.params.id);
   return { ok: true };
@@ -1523,6 +1541,13 @@ app.get("*", (req, res) => res.sendFile(path.join(__dirname, "public", "index.ht
   for (const [from, to] of Object.entries(LEVEL_MAP)) await run("UPDATE questions SET difficulty=? WHERE difficulty=?", to, from);
   await sortBanks(); // questions from before the three banks get one
   // exits only warn by default: tests made while auto-submit was the default no longer submit
+  // older questions kept their picture inside the question row; move each into the images table once
+  if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.qimg-1'"))) {
+    for (const r of await qa("SELECT id, image FROM questions WHERE image LIKE 'data:image/%'")) {
+      try { const link = await saveImage(r.image); await run("UPDATE questions SET image=? WHERE id=?", link, r.id); } catch (e) { /* gif or broken: leave as is */ }
+    }
+    await run("INSERT INTO settings (key, value) VALUES ('migr.qimg-1', ?)", String(Date.now()));
+  }
   // the two batch types named by the institute; more are added on the Zones & batches page
   if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.batch-types-1'"))) {
     if (!(await q1("SELECT 1 AS x FROM batch_types LIMIT 1"))) {

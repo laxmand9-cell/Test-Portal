@@ -1130,9 +1130,9 @@
         show(livePrev, h("div", { class: "qprev-h" }, "How students will see it"),
           text.value ? (isHtml ? richNode(text.value) : h("div", { style: "white-space:pre-wrap" }, text.value)) : h("p", { class: "muted small" }, "Type the question to see it here."),
           image ? h("img", { src: image, alt: "Diagram", class: "qprev-img" }) : null,
-          mc ? h("div", { class: "qprev-opts" }, opts.map((o, i) => o.value ? h("div", {}, h("b", {}, `(${"ABCD"[i]}) `), h("span", {}, o.value)) : null)) : null,
+          mc ? h("div", { class: "qprev-opts" }, opts.map((o, i) => o.value ? h("div", { class: "qprev-opt" }, h("b", {}, `(${"ABCD"[i]}) `), isHtml ? richNode(o.value) : h("span", {}, o.value)) : null)) : null,
           answer.value ? h("p", { class: "small" }, h("b", {}, "Answer: "), answer.value) : null,
-          solution.value ? h("details", { open: true }, h("summary", {}, "Solution"), h("div", { style: "white-space:pre-wrap" }, solution.value)) : null);
+          solution.value ? h("details", { open: true }, h("summary", {}, "Solution"), isHtml ? richNode(solution.value) : h("div", { style: "white-space:pre-wrap" }, solution.value)) : null);
       }, 250);
     }
     for (const f of [text, solution, answer, ...opts]) f.addEventListener("input", drawPrev);

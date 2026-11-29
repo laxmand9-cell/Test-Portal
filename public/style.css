@@ -888,3 +888,4 @@ body.menu-open .scrim { z-index: 55 }
 .mchip.disp { display: block; text-align: center; margin: 6px 0; padding: 4px }
 .reditor-tools { display: flex; gap: 12px; align-items: center; margin: 4px 0 6px }
 .chk-line { display: flex; gap: 8px; align-items: center } .chk-line input { width: auto; margin: 0 }
+.qprev-opt { display: flex; gap: 4px; align-items: baseline } .qprev-opt .rich p { margin: 0 }

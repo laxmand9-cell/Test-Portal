@@ -15,6 +15,11 @@
   // ---- questions written as HTML with LaTeX maths (imported question sets)
   const RICH_TAGS = new Set(["P", "BR", "SPAN", "B", "STRONG", "I", "EM", "SUP", "SUB", "U", "TABLE", "THEAD", "TBODY", "TR", "TD", "TH", "COLGROUP", "COL", "UL", "OL", "LI", "IMG", "DIV", "PRE", "CODE"]);
   function richNode(html) {
+    const box = h("div", { class: "rich" }); box.append(...cleanRich(html));
+    renderMath(box);
+    return box;
+  }
+  function cleanRich(html) {
     const doc = new DOMParser().parseFromString(`<div>${html || ""}</div>`, "text/html");
     const clean = node => {
       for (const el of [...node.children]) {
@@ -29,9 +34,78 @@
       }
     };
     const root = doc.body.firstChild; clean(root);
-    const box = h("div", { class: "rich" }); box.append(...root.childNodes);
-    renderMath(box);
-    return box;
+    return [...root.childNodes];
+  }
+  // ---- easy editing of HTML questions: the text reads like the question; every maths piece is a
+  // typeset chip, and tapping a chip opens its LaTeX with a live preview. Saved back as the same HTML.
+  const MATH_SPLIT = /\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]/g;
+  function mathChip(tex, display) {
+    const c = h("span", { class: "mchip" + (display ? " disp" : ""), contenteditable: "false", tabindex: "0", role: "button", title: "Tap to change this maths", "data-tex": tex, "data-display": display ? "1" : "0" });
+    const draw = () => { try { window.katex.render(c.dataset.tex, c, { displayMode: c.dataset.display === "1", throwOnError: false }); } catch (e) { c.textContent = c.dataset.tex; } };
+    c.redraw = draw; draw();
+    return c;
+  }
+  function mathBox(tex, display, done, remove) {
+    modal((b, close) => {
+      const ta = h("textarea", { rows: 3, class: "mono", spellcheck: "false" }, tex || "");
+      const disp = h("input", { type: "checkbox", checked: !!display });
+      const pv = h("div", { class: "qprev no-math", style: "min-height:48px;font-size:18px" });
+      const draw = () => { try { window.katex.render(ta.value || "\\;", pv, { displayMode: disp.checked, throwOnError: false }); } catch (e) { pv.textContent = ta.value; } };
+      ta.oninput = draw; disp.onchange = draw; draw();
+      b.append(h("form", { style: "display:grid;gap:10px", onsubmit: e => { e.preventDefault(); if (ta.value.trim()) done(ta.value.trim(), disp.checked); else if (remove) remove(); close(); } },
+        h("h2", {}, tex ? "Change maths" : "Insert maths"), h("p", { class: "small muted no-math", style: "margin:0" }, "Write LaTeX. The preview below shows how it will look."), texBar(() => ta, true), ta, pv,
+        h("label", { class: "small chk-line" }, disp, "Show on its own line (big)"),
+        h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Done"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"),
+          remove ? h("button", { class: "link danger-link", type: "button", onclick: () => { remove(); close(); } }, "Delete this maths") : null)));
+      setTimeout(() => ta.focus(), 50);
+    });
+  }
+  async function richEditor(field, inline) {
+    await need("katex");
+    if (!katexCss) { katexCss = h("link", { rel: "stylesheet", href: "/vendor/katex/katex.min.css" }); document.head.append(katexCss); }
+    const ed = h("div", { class: "reditor no-math" + (inline ? " inline" : ""), contenteditable: "true", spellcheck: "true" });
+    const load = () => {
+      ed.replaceChildren(...cleanRich(field.value));
+      for (const sp of [...ed.querySelectorAll("span.math")]) {
+        const t = sp.textContent.trim(), m = /^\\\(([\s\S]*)\\\)$|^\\\[([\s\S]*)\\\]$/.exec(t);
+        if (m) sp.replaceWith(mathChip((m[1] ?? m[2]).trim(), m[2] != null || sp.classList.contains("display")));
+      }
+      const walker = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT), texts = [];
+      const has = new RegExp(MATH_SPLIT.source);
+      while (walker.nextNode()) if (has.test(walker.currentNode.nodeValue)) texts.push(walker.currentNode);
+      for (const tn of texts) {
+        const parts = [], v = tn.nodeValue; let last = 0; MATH_SPLIT.lastIndex = 0; let m;
+        while ((m = MATH_SPLIT.exec(v))) { parts.push(document.createTextNode(v.slice(last, m.index)), mathChip((m[1] ?? m[2]).trim(), m[2] != null)); last = m.index + m[0].length; }
+        parts.push(document.createTextNode(v.slice(last))); tn.replaceWith(...parts);
+      }
+    };
+    const save = () => {
+      const c = ed.cloneNode(true);
+      for (const ch of [...c.querySelectorAll(".mchip")]) {
+        const d = ch.dataset.display === "1", sp = document.createElement("span");
+        sp.className = "math " + (d ? "display" : "inline"); sp.textContent = d ? `\\[${ch.dataset.tex}\\]` : `\\(${ch.dataset.tex}\\)`; ch.replaceWith(sp);
+      }
+      field.value = c.innerHTML.replace(/<br>$/, ""); field.dispatchEvent(new Event("input"));
+    };
+    let range = null;
+    const keep = () => { const sel = getSelection(); if (sel.rangeCount && ed.contains(sel.anchorNode)) range = sel.getRangeAt(0).cloneRange(); };
+    ed.addEventListener("keyup", keep); ed.addEventListener("mouseup", keep); ed.addEventListener("input", save);
+    ed.addEventListener("click", e => { const ch = e.target.closest(".mchip"); if (!ch) return;
+      mathBox(ch.dataset.tex, ch.dataset.display === "1", (t, d) => { ch.dataset.tex = t; ch.dataset.display = d ? "1" : "0"; ch.classList.toggle("disp", d); ch.redraw(); save(); }, () => { ch.remove(); save(); }); });
+    ed.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.closest && e.target.closest(".mchip")) { e.preventDefault(); e.target.click(); } if (inline && e.key === "Enter") e.preventDefault(); });
+    // pasting brings plain text only, so no stray formatting from Word or websites
+    ed.addEventListener("paste", e => { const t = (e.clipboardData || {}).getData && e.clipboardData.getData("text/plain"); if (t == null) return; e.preventDefault(); e.stopPropagation(); document.execCommand("insertText", false, t); });
+    const insertMath = () => mathBox("", false, (t, d) => {
+      const chip = mathChip(t, d);
+      if (range && ed.contains(range.startContainer)) { range.deleteContents(); range.insertNode(chip); range.setStartAfter(chip); range.collapse(true); } else ed.append(chip);
+      save();
+    });
+    const code = h("button", { type: "button", class: "link small" }, "Edit as code");
+    code.onclick = () => { const toCode = field.hidden; field.hidden = !toCode; ed.hidden = toCode; tools.querySelector(".ins").hidden = toCode; code.textContent = toCode ? "Back to easy editing" : "Edit as code"; if (!toCode) load(); };
+    const tools = h("div", { class: "reditor-tools" }, h("button", { type: "button", class: "btn small ghost ins", onmousedown: e => e.preventDefault(), onclick: insertMath }, "＋ Insert maths"), code);
+    load(); field.hidden = true;
+    field.after(tools, ed);
+    return ed;
   }
   let katexCss = null;
   const MATH_DELIMS = [{ left: "$$", right: "$$", display: true }, { left: "\\[", right: "\\]", display: true }, { left: "\\(", right: "\\)", display: false }, { left: "$", right: "$", display: false }];
@@ -61,8 +135,8 @@
   const TEX_KEYS = [["\\( \\)", "\\(", "\\)", "Maths"], ["a/b", "\\frac{", "}{}", "Fraction"], ["√", "\\sqrt{", "}", "Square root"], ["x²", "^{", "}", "Power"], ["x₂", "_{", "}", "Subscript"],
     ["→", "\\vec{", "}", "Vector"], ["×", "\\times ", "", "Times"], ["°", "^\\circ ", "", "Degree"], ["π", "\\pi ", "", "pi"], ["θ", "\\theta ", "", "theta"], ["λ", "\\lambda ", "", "lambda"],
     ["μ", "\\mu ", "", "mu"], ["Ω", "\\Omega ", "", "Omega"], ["Δ", "\\Delta ", "", "Delta"], ["±", "\\pm ", "", "plus-minus"], ["≈", "\\approx ", "", "approx"], ["∫", "\\int_{}^{} ", "", "Integral"]];
-  function texBar(getField) {
-    return h("div", { class: "texbar no-math", role: "toolbar", "aria-label": "Maths keys" }, TEX_KEYS.map(([label, a, b, title]) => h("button", { type: "button", title, "aria-label": title, onmousedown: e => e.preventDefault(), onclick: () => {
+  function texBar(getField, noWrap) {
+    return h("div", { class: "texbar no-math", role: "toolbar", "aria-label": "Maths keys" }, TEX_KEYS.filter(k => !noWrap || k[3] !== "Maths").map(([label, a, b, title]) => h("button", { type: "button", title, "aria-label": title, onmousedown: e => e.preventDefault(), onclick: () => {
       const f = getField(); if (!f) return;
       const s0 = f.selectionStart ?? f.value.length, s1 = f.selectionEnd ?? s0, sel = f.value.slice(s0, s1);
       const inside = label === "\\( \\)" ? (sel || " ") : sel;
@@ -1066,7 +1140,7 @@
     const onPaste = e => { const it = [...(e.clipboardData || {}).items || []].find(i => i.type.startsWith("image/")); if (it) { e.preventDefault(); takeImage(it.getAsFile()); toast("Diagram added from clipboard"); } };
     const sync = () => {
       const mc = qtype.value === "single" || qtype.value === "multi";
-      optBox.hidden = !mc;
+      optBox.hidden = !mc || (isHtml && !opts.some(o => o.value));
       ansHint.textContent = qtype.value === "single" ? "One letter, e.g. B" : qtype.value === "multi" ? "Letters, e.g. AC" : "A number, e.g. 12 or 4.25, or a range 4.2:4.3";
       drawPrev();
     };
@@ -1083,13 +1157,17 @@
         h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Topic", topic, "Optional")),
         h("datalist", { id: "exam-list" }, ["JEE Main", "JEE Advanced", "NEET", "EAPCET", "Board"].map(s => h("option", { value: s }))),
         h("div", { class: "row" }, field("Question type", qtype), field("Level", diff), field("Exam", exam, "Optional"), field("Bank", bank), field("Style", qstyle, "Paragraph or match the column (JEE Advanced)")),
-        h("label", { class: "f" }, "Question", h("span", { class: "h no-math" }, isHtml ? "Imported question (HTML)." : "Write maths in LaTeX between \\( and \\), e.g. \\( v = u + at \\) or \\( \\frac{1}{2}mv^2 \\). The keys below insert it for you."),
+        h("label", { class: "f" }, "Question", h("span", { class: "h no-math" }, isHtml ? "Type to change words. Tap any maths to change it, or use Insert maths. (\"Edit as code\" shows the stored HTML.)" : "Write maths in LaTeX between \\( and \\), e.g. \\( v = u + at \\) or \\( \\frac{1}{2}mv^2 \\). The keys below insert it for you."),
           isHtml ? null : texBar(() => lastField), text),
         h("div", { class: "row" }, field("Diagram (optional)", imgIn, "Choose a picture, or copy a screenshot and press Ctrl+V anywhere on this page. It is made small automatically."), rmImg), imgSize, imgPrev,
         optBox, h("label", { class: "f" }, "Correct answer", ansHint, answer), field("Solution", solution, "Optional. Shown to students after results are published. LaTeX works here too."), livePrev, err,
         h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save question"),
           !isNew ? h("button", { class: "btn danger", type: "button", onclick: () => confirmBox("Delete this question?", "Delete", async () => { try { await DEL(`/api/questions/${id}`); location.hash = "#/bank"; } catch (x) { toast(x.message); } }) }, "Delete") : null)));
     view.addEventListener("paste", onPaste);
+    // imported (HTML) questions: easy editor instead of the raw code
+    // (when the options are written inside the question itself, the separate option boxes are not needed)
+    const optsInText = isHtml && !opts.some(o => o.value);
+    if (isHtml) { richEditor(text); richEditor(solution); if (!optsInText) opts.forEach(o => richEditor(o, true)); }
     sync(); showImg();
   }, ["central"]);
 

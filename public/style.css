@@ -876,3 +876,15 @@ body.menu-open .scrim { z-index: 55 }
 .bk-item { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; overflow-x: auto }
 .bk-item.bad { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 6%, transparent) }
 .bk-meta { color: var(--muted); margin-bottom: 4px }
+
+/* ---- easy editor for HTML questions */
+.reditor { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-height: 90px; background: var(--surface); line-height: 1.7; overflow-x: auto; outline: none }
+.reditor:focus { border-color: var(--navy); box-shadow: 0 0 0 3px color-mix(in srgb, var(--navy) 18%, transparent) }
+.reditor.inline { min-height: 0; padding: 7px 12px; white-space: nowrap }
+.reditor p { margin: 0 0 6px } .reditor img { max-width: 100%; display: block; margin: 6px 0 }
+.reditor table { border-collapse: collapse } .reditor td, .reditor th { border: 1px solid var(--line); padding: 3px 6px }
+.mchip { display: inline-block; padding: 0 3px; margin: 0 1px; border-radius: 5px; background: color-mix(in srgb, var(--gold) 16%, transparent); border-bottom: 1px dashed var(--gold); cursor: pointer; user-select: none }
+.mchip:hover, .mchip:focus { background: color-mix(in srgb, var(--gold) 32%, transparent); outline: none }
+.mchip.disp { display: block; text-align: center; margin: 6px 0; padding: 4px }
+.reditor-tools { display: flex; gap: 12px; align-items: center; margin: 4px 0 6px }
+.chk-line { display: flex; gap: 8px; align-items: center } .chk-line input { width: auto; margin: 0 }

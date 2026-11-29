@@ -363,6 +363,7 @@
       const allStudents = s.campuses.reduce((a, c) => a + (c.students || 0), 0);
       show(tiles, ...[[s.zones.length, "Zones", "structure", "t-violet"], [s.campuses.length, "Campuses", "home", "t-blue"], [s.batches.length, "Batches", "students", "t-teal"], [allStudents, "Students", "account", "t-gold"]]
         .map(([n, l, ic, t]) => h("div", { class: "stat si " + t }, h("span", { class: "si-ic" }, navIcon(ic)), h("b", {}, n), h("span", {}, l))));
+      drawTypes();
       if (!s.zones.length) { show(box, h("div", { class: "card" }, h("p", { class: "empty" }, central ? "No zones yet. Use Add zone to create the first one." : "Nothing assigned to you yet."))); return; }
       const shown = s.zones.map(z => {
         const { cs, bs, students } = zoneStats(z);
@@ -372,20 +373,21 @@
           if (!hit) return null;
           const groups = ["11", "12", "Dropper"].map(l => [l, cb.filter(b => b.level === l)]).filter(([, l]) => l.length);
           return h("div", { class: "st-campus" },
-            h("div", { class: "st-campus-h" }, h("div", { class: "st-campus-t" }, h("b", {}, c.name), h("span", { class: "small muted" }, `${plural(c.students || 0, "student")} · ${plural(cb.length, "batch", "batches")}`)),
-              central ? more(c.name, [["Rename campus", () => nameBox("Rename campus", c.name, n => PATCH(`/api/campuses/${c.id}`, { name: n }))], ["Remove campus…", () => removeBox("campus", c.id), true]]) : null),
+            h("div", { class: "st-campus-h" }, h("div", { class: "st-campus-t" }, h("b", {}, c.name, " ", c.code ? h("span", { class: "st-code", title: "Campus code" }, c.code) : h("span", { class: "st-code none" }, "no code")),
+                h("span", { class: "small muted" }, `${plural(c.students || 0, "student")} · ${plural(cb.length, "batch", "batches")}`)),
+              central ? more(c.name, [["Edit campus (name, code)", () => campusBox(z, c)], ["Remove campus…", () => removeBox("campus", c.id), true]]) : null),
             groups.length ? groups.map(([l, list]) => h("div", { class: "st-level" }, h("span", { class: "st-lv lv-" + l }, LEVEL[l]),
               h("div", { class: "st-batches" }, list.map(b => h("span", { class: "st-batch" + (f && b.name.toLowerCase().includes(f) ? " hit" : "") },
                 h("a", { href: `#/students?batch=${b.id}`, title: `Students in ${b.name}` }, h("b", {}, b.name), h("span", {}, b.students || 0)),
                 central ? h("button", { type: "button", class: "st-edit", "aria-label": `Edit batch ${b.name}`, title: "Edit batch", onclick: () => batchBox(c, b) }, "✎") : null)))))
               : h("p", { class: "small muted", style: "margin:0" }, "No batches yet."),
-            central ? h("button", { class: "st-add", type: "button", onclick: () => batchBox(c) }, "+ Add batch") : null);
+            central ? h("button", { class: "st-add", type: "button", onclick: () => manyBox(z, c) }, "+ Add batches") : null);
         }).filter(Boolean);
         if (f && !campusCards.length && !z.name.toLowerCase().includes(f)) return null;
         return h("section", { class: "st-zone" },
           h("header", { class: "st-zone-h" }, h("span", { class: "si-ic t-violet" }, navIcon("structure")),
             h("div", { class: "st-zone-t" }, h("h2", {}, z.name), h("span", { class: "small muted" }, `${plural(cs.length, "campus", "campuses")} · ${plural(bs.length, "batch", "batches")} · ${plural(students, "student")}`)),
-            central ? h("button", { class: "btn small ghost", type: "button", onclick: () => nameBox("New campus in " + z.name, "", n => POST("/api/campuses", { zone_id: z.id, name: n })) }, "+ Campus") : null,
+            central ? h("button", { class: "btn small ghost", type: "button", onclick: () => campusBox(z) }, "+ Campus") : null,
             central ? more(z.name, [["Rename zone", () => nameBox("Rename zone", z.name, n => PATCH(`/api/zones/${z.id}`, { name: n }))], ["Remove zone…", () => removeBox("zone", z.id), true]]) : null),
           campusCards.length ? h("div", { class: "st-campuses" }, campusCards) : h("p", { class: "small muted", style: "margin:0" }, "No campuses yet."));
       }).filter(Boolean);
@@ -452,11 +454,115 @@
             h("button", { class: "link danger-link", type: "button", onclick: () => { close(); removeBox("batch", bt.id); } }, "Remove batch…")) : null));
       });
     }
+    // ---- batch types (JB, JP, ...), campus codes and batch codes (MB + JB + 1 = MBJB1)
+    const typesBox = h("div");
+    const typeOf = id => (s.types || []).find(t => t.id === id);
+    function drawTypes() {
+      if (!central) return;
+      const ts = s.types || [];
+      show(typesBox, h("section", { class: "card st-types" },
+        h("div", { class: "head" }, h("div", {}, h("h2", {}, "Batch types"), h("p", { class: "small muted", style: "margin:0" }, "Institute-wide groups. A campus makes its batches from these: campus code + type + number, e.g. MB + JB + 1 = MBJB1.")),
+          h("div", { class: "row shrink" }, h("button", { class: "btn small ghost", type: "button", onclick: () => typeBox() }, "+ Batch type"),
+            ts.some(t => t.next_id) ? h("button", { class: "btn small", type: "button", onclick: yearBox }, "New academic year…") : null)),
+        ts.length ? h("div", { class: "st-tchips" }, ts.map(t => h("button", { type: "button", class: "st-tchip", onclick: () => typeBox(t), "aria-label": `Edit batch type ${t.code}` },
+          h("b", {}, t.code), h("span", {}, [t.name, LEVEL[t.level]].filter(Boolean).join(" · ")),
+          h("span", { class: "st-next" }, t.next_id ? `next year → ${(typeOf(t.next_id) || {}).code || "?"}` : "passes out")))) : h("p", { class: "small muted" }, "No batch types yet. Add JB, JP and the others.")));
+    }
+    function typeBox(t) {
+      modal((b, close) => {
+        const code = h("input", { id: "bt-code", value: t ? t.code : "", maxlength: 6, class: "mono", placeholder: "e.g. JB", disabled: !!t, style: "text-transform:uppercase" });
+        const nm = h("input", { id: "bt-name", value: t ? t.name : "", maxlength: 60, placeholder: "e.g. JEE 11th" });
+        const lv = h("select", { id: "bt-level" }, ["11", "12", "Dropper"].map(v => h("option", { value: v, selected: t && t.level === v }, LEVEL[v])));
+        const nx = h("select", { id: "bt-next" }, h("option", { value: "" }, "Passes out (no next year)"),
+          (s.types || []).filter(x => !t || x.id !== t.id).map(x => h("option", { value: x.id, selected: t && t.next_id === x.id }, `Becomes ${x.code}${x.name ? " · " + x.name : ""}`)));
+        const err = h("p", { class: "err small" });
+        b.append(h("form", { style: "display:grid;gap:12px", onsubmit: async e => { e.preventDefault(); err.textContent = "";
+            try {
+              if (t) await PATCH(`/api/batch-types/${t.id}`, { name: nm.value, level: lv.value, next_id: nx.value || null });
+              else { const r = await POST("/api/batch-types", { code: code.value, name: nm.value, level: lv.value }); if (nx.value) await PATCH(`/api/batch-types/${r.id}`, { name: nm.value, level: lv.value, next_id: nx.value }); }
+              close(); act(async () => {});
+            } catch (x) { err.textContent = x.message; } } },
+          h("h2", {}, t ? `Batch type ${t.code}` : "New batch type"),
+          field("Code", code, t ? "The code can't change once made" : "1–6 letters, e.g. JB, JP, MB, MP, UB"), field("Description", nm, "Optional"), field("Class", lv),
+          field("Next academic year", nx, "Used by New academic year: e.g. JB batches become JP batches."), err,
+          h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel")),
+          t ? h("div", { class: "danger-zone" }, h("span", { class: "small muted" }, "Only a type with no batches can be removed."),
+            h("button", { class: "link danger-link", type: "button", onclick: async () => { try { await DEL(`/api/batch-types/${t.id}`); close(); toast(`${t.code} removed`); act(async () => {}); } catch (x) { err.textContent = x.message; } } }, "Remove type")) : null));
+        setTimeout(() => (t ? nm : code).focus(), 50);
+      });
+    }
+    function campusBox(z, c) {
+      modal((b, close) => {
+        const nm = h("input", { id: "cp-name", value: c ? c.name : "", maxlength: 80, placeholder: "e.g. Madhapur Main" });
+        const cd = h("input", { id: "cp-code", value: c ? c.code : "", maxlength: 6, class: "mono", placeholder: "e.g. MB", style: "text-transform:uppercase" });
+        const nb = c ? s.batches.filter(x => x.campus_id === c.id && x.type_id).length : 0;
+        const err = h("p", { class: "err small" });
+        b.append(h("form", { style: "display:grid;gap:12px", onsubmit: async e => { e.preventDefault(); err.textContent = "";
+            try { c ? await PATCH(`/api/campuses/${c.id}`, { name: nm.value, code: cd.value }) : await POST("/api/campuses", { zone_id: z.id, name: nm.value, code: cd.value }); close(); act(async () => {}); }
+            catch (x) { err.textContent = x.message; } } },
+          h("h2", {}, c ? `Edit ${c.name}` : `New campus in ${z.name}`), field("Campus name", nm),
+          field("Campus code", cd, "1–6 letters or digits, unique. Starts every batch code of this campus (MB → MBJB1)." + (nb ? ` Changing it renames this campus's ${nb} batch codes too.` : "")), err,
+          h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+        setTimeout(() => nm.focus(), 50);
+      });
+    }
+    // several batches of one type at once: tick 1, 2, 3 -> MBJB1, MBJB2, MBJB3
+    function manyBox(z, c) {
+      if (!c.code) { toast("Give this campus a code first"); campusBox(z, c); return; }
+      if (!(s.types || []).length) { toast("Add batch types first (JB, JP, …)"); typeBox(); return; }
+      modal((b, close) => {
+        const ty = h("select", { id: "mb-type" }, s.types.map(t => h("option", { value: t.id }, `${t.code}${t.name ? " · " + t.name : ""} (${LEVEL[t.level]})`)));
+        const yr = h("input", { id: "mb-year", maxlength: 20, placeholder: "e.g. 2026-27" });
+        const grid = h("div", { class: "mb-grid" }), prev = h("p", { class: "small mb-prev" }), err = h("p", { class: "err small" });
+        const pick = new Set();
+        const drawGrid = () => {
+          const t = typeOf(Number(ty.value)), have = new Set(s.batches.filter(x => x.campus_id === c.id && x.type_id === t.id).map(x => x.section));
+          for (const n of [...pick]) if (have.has(n)) pick.delete(n);
+          const top = Math.max(12, ...have, ...pick);
+          grid.replaceChildren(...Array.from({ length: top }, (_, i) => i + 1).map(n => h("label", { class: "mb-n" + (have.has(n) ? " have" : "") },
+            h("input", { type: "checkbox", checked: have.has(n) || pick.has(n), disabled: have.has(n), onchange: e => { e.target.checked ? pick.add(n) : pick.delete(n); drawPrev(); } }),
+            h("span", { class: "mono" }, `${c.code}${t.code}${n}`))));
+          drawPrev();
+        };
+        const drawPrev = () => { const t = typeOf(Number(ty.value)), list = [...pick].sort((a, x) => a - x).map(n => `${c.code}${t.code}${n}`);
+          prev.textContent = list.length ? `Will add ${list.length}: ${list.join(", ")}` : "Tick the batch numbers to add. Greyed ones already exist."; };
+        ty.onchange = drawGrid; drawGrid();
+        b.append(h("form", { style: "display:grid;gap:12px", onsubmit: async e => { e.preventDefault(); err.textContent = "";
+            try { const r = await POST("/api/batches/many", { campus_id: c.id, type_id: Number(ty.value), sections: [...pick], year: yr.value });
+              close(); toast(r.made.length ? `Added ${r.made.join(", ")}` : "Nothing new to add"); act(async () => {}); }
+            catch (x) { err.textContent = x.message; } } },
+          h("h2", {}, `Add batches to ${c.name}`), field("Batch type", ty), h("div", {}, h("b", { class: "small" }, "Batch numbers"), grid), prev,
+          field("Academic year", yr, "Optional"), err,
+          h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Add batches"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"),
+            h("span", { style: "flex:1" }), h("button", { class: "link small", type: "button", onclick: () => { close(); batchBox(c); } }, "Other batch with its own name…"))));
+      });
+    }
+    // one click at the start of the year: JB batches become JP, finishing batches are kept as passed out
+    async function yearBox() {
+      let p; try { p = await GET("/api/year-end"); } catch (e) { toast(e.message); return; }
+      modal((b, close) => {
+        const pw = h("input", { id: "ye-pass", type: "password", autocomplete: "current-password" }), err = h("p", { class: "err small" });
+        const go = h("button", { class: "btn danger-solid", type: "submit", disabled: true }, "Move everyone to next year");
+        pw.oninput = () => (go.disabled = !pw.value);
+        const list = (title, rows, note) => rows.length ? h("details", { class: "ye-list", open: rows.length <= 12 }, h("summary", {}, h("b", {}, `${title} (${rows.filter(r => !r.skip).length})`), note ? h("span", { class: "small muted" }, " · " + note) : null),
+          h("ul", {}, rows.map(r => h("li", { class: r.skip ? "skip" : "" }, h("span", { class: "mono" }, r.from), " → ", h("span", { class: "mono" }, r.to), h("span", { class: "small muted" }, ` · ${r.campus}`))))) : null;
+        b.append(h("form", { style: "display:grid;gap:12px", onsubmit: async e => { e.preventDefault(); go.disabled = true; err.textContent = "";
+            try { const r = await POST("/api/year-end", { password: pw.value }); close(); toast(`${r.moved} batches moved up · ${r.kept} kept as passed out`); act(async () => {}); }
+            catch (x) { err.textContent = x.message; go.disabled = false; } } },
+          h("h2", {}, "New academic year"),
+          h("p", { style: "margin:0" }, "Every batch moves to its next-year type in one step. Students, their logins and all their marks stay as they are; only the batch code and class change."),
+          list("Move up", p.promote, "students go with their batch"), list("Passing out", p.out, `kept with all marks, renamed with -${p.tag}`),
+          !p.promote.length && !p.out.length ? h("p", { class: "empty" }, "No batches made from batch types yet.") : null,
+          p.problems.length ? h("div", { class: "danger-box" }, h("b", {}, "Will be skipped:"), h("ul", {}, p.problems.map(x => h("li", {}, x)))) : null,
+          field("Your password", pw, "Asked because this changes every campus at once"), err,
+          h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+      });
+    }
     q.oninput = draw;
     show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, central ? "Zones, campuses & batches" : "Campuses & batches"),
         h("p", { class: "sub" }, "Batches are 11th, 12th or Dropper groups inside a campus. Tap a batch to see its students.")),
         central ? h("button", { class: "btn gold", type: "button", onclick: () => nameBox("New zone", "", n => POST("/api/zones", { name: n })) }, "+ Add zone") : null),
-      tiles, h("div", { class: "st-find" }, q), box, logBox);
+      tiles, typesBox, h("div", { class: "st-find" }, q), box, logBox);
     draw(); drawLog();
   }, ["central", "zone", "campus"]);
 

@@ -839,3 +839,24 @@ body.menu-open .scrim { z-index: 55 }
 .cp-sum { font-weight: 600; margin: 10px 0 0 } .cp-sum.bad { color: var(--bad) }
 .sheet-prev { display: grid; gap: 12px }
 .omr-view svg + svg { border-top: 8px solid var(--line) }
+
+/* ---- batch types, campus codes, add many batches, new academic year */
+.st-code { font: 700 11.5px var(--font); letter-spacing: .04em; background: var(--navy); color: var(--on-navy); border-radius: 6px; padding: 2px 7px; vertical-align: 2px }
+.st-code.none { background: var(--warn-soft); color: var(--warn); font-weight: 600; letter-spacing: 0 }
+.st-types { margin-bottom: 16px }
+.st-types .head { align-items: flex-start; gap: 12px; flex-wrap: wrap }
+.st-tchips { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px }
+.st-tchip { display: grid; gap: 2px; text-align: left; border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 12px; padding: 9px 14px; cursor: pointer; font: inherit; min-width: 120px }
+.st-tchip:hover { border-color: var(--navy) }
+.st-tchip b { font-size: 17px; letter-spacing: .03em }
+.st-tchip span { font-size: 12.5px; color: var(--muted) }
+.st-tchip .st-next { color: var(--navy); font-weight: 600 }
+.mb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; margin-top: 6px }
+.mb-n { display: flex; gap: 8px; align-items: center; border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; cursor: pointer; font-size: 13.5px }
+.mb-n.have { opacity: .55; cursor: default }
+.mb-n:has(input:checked:not(:disabled)) { border-color: var(--navy); background: var(--gold-soft) }
+.mb-prev { font-weight: 600; margin: 0 }
+.ye-list { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px }
+.ye-list ul { margin: 8px 0 0; padding-left: 18px; max-height: 220px; overflow: auto; font-size: 13.5px }
+.ye-list li.skip { text-decoration: line-through; opacity: .6 }
+.mb-n input { width: auto; flex: none; margin: 0 }

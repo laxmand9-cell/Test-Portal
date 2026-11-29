@@ -40,6 +40,7 @@ const TABLES = [
   `images (id TEXT PRIMARY KEY, type TEXT NOT NULL, data TEXT NOT NULL)`,
   `practice (id {ID}, student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at BIGINT NOT NULL, title TEXT NOT NULL DEFAULT '',
      qids TEXT NOT NULL, answers TEXT NOT NULL DEFAULT '{}', submitted_at BIGINT, n_right INTEGER, n_wrong INTEGER, score INTEGER, max INTEGER)`,
+  `batch_types (id {ID}, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT '11')`,
   `audit (id {ID}, at BIGINT NOT NULL, user_id INTEGER, who TEXT NOT NULL DEFAULT '', action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '')`,
   `test_questions (test_id INTEGER NOT NULL REFERENCES tests(id) ON DELETE CASCADE, qno INTEGER NOT NULL,
      question_id INTEGER NOT NULL REFERENCES questions(id), PRIMARY KEY(test_id, qno))`,
@@ -52,7 +53,8 @@ const TABLE_NAMES = TABLES.map(t => t.split(" ")[0]);
 const ADDED_COLUMNS = [["questions", "fmt", "TEXT DEFAULT ''"], ["questions", "source", "TEXT DEFAULT ''"], ["questions", "ref", "TEXT DEFAULT ''"], ["questions", "year", "INTEGER"], ["questions", "exam", "TEXT DEFAULT ''"],
   ["tests", "mode", "TEXT DEFAULT 'omr'"], ["tests", "duration", "INTEGER"], ["tests", "opens_at", "BIGINT"], ["tests", "closes_at", "BIGINT"],
   ["tests", "max_exits", "INTEGER DEFAULT 0"], ["attempts", "exits", "TEXT DEFAULT '[]'"],
-  ["questions", "hidden", "INTEGER DEFAULT 0"], ["questions", "bank", "TEXT DEFAULT ''"], ["questions", "qstyle", "TEXT DEFAULT ''"]];
+  ["questions", "hidden", "INTEGER DEFAULT 0"], ["questions", "bank", "TEXT DEFAULT ''"], ["questions", "qstyle", "TEXT DEFAULT ''"],
+  ["campuses", "code", "TEXT DEFAULT ''"], ["batches", "type_id", "INTEGER"], ["batches", "section", "INTEGER"], ["batch_types", "next_id", "INTEGER"]];
 const INDEXES = ["CREATE INDEX IF NOT EXISTS questions_ref ON questions (ref)", "CREATE INDEX IF NOT EXISTS questions_bank ON questions (bank, subject)", "CREATE INDEX IF NOT EXISTS questions_chapter ON questions (subject, chapter)"];
 const PG_NOW = "to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS')";
 

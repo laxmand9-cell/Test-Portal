@@ -171,15 +171,16 @@ app.post("/api/me/password", auth, wrap(async req => {
 // ------------------------------------------------------------------ structure
 app.get("/api/structure", auth, admin, wrap(async req => {
   const scope = await campusScope(req.user);
-  const campuses = await qa(`SELECT c.id, c.name, c.zone_id, (SELECT COUNT(*) FROM users u WHERE u.campus_id=c.id AND u.role='student' AND u.active=1) AS students
+  const campuses = await qa(`SELECT c.id, c.name, COALESCE(c.code,'') AS code, c.zone_id, (SELECT COUNT(*) FROM users u WHERE u.campus_id=c.id AND u.role='student' AND u.active=1) AS students
                        FROM campuses c WHERE ${inList("c.id", scope)} ORDER BY c.name`);
   const zoneIds = [...new Set(campuses.map(c => c.zone_id))];
   const zones = req.user.role === "central" ? await qa("SELECT id, name FROM zones ORDER BY name")
     : await qa(`SELECT id, name FROM zones WHERE ${inList("id", req.user.role === "zone" ? [req.user.zone_id] : zoneIds)} ORDER BY name`);
-  const batches = await qa(`SELECT b.id, b.name, b.level, b.year, b.campus_id,
+  const batches = await qa(`SELECT b.id, b.name, b.level, b.year, b.campus_id, b.type_id, b.section,
                       (SELECT COUNT(*) FROM users u WHERE u.batch_id=b.id AND u.role='student' AND u.active=1) AS students
                       FROM batches b WHERE ${inList("b.campus_id", scope)} ORDER BY b.level, b.name`);
-  return { zones, campuses, batches };
+  const types = await qa("SELECT id, code, name, level, next_id FROM batch_types ORDER BY code");
+  return { zones, campuses, batches, types };
 }));
 // a log of changes to zones, campuses and batches: who did what, when
 async function audit(req, action, detail) {
@@ -228,13 +229,129 @@ app.post("/api/zones", auth, central, wrap(async req => { const name = str(req.b
 app.patch("/api/zones/:id", auth, central, wrap(async req => { const old = await q1("SELECT name FROM zones WHERE id=?", req.params.id), name = str(req.body.name, 80) || bad("Name is needed.");
   await run("UPDATE zones SET name=? WHERE id=?", name, req.params.id); await audit(req, "Renamed zone", `${old ? old.name : "?"} → ${name}`); return { ok: true }; }));
 app.delete("/api/zones/:id", auth, central, wrap(async () => bad("Use Remove on the Zones & batches page.")));
+// short codes: capital letters and digits, used to build batch codes such as MB + JB + 1 = MBJB1
+const shortCode = (v, what) => { const c = String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (c.length < 1 || c.length > 6) bad(`${what} must be 1 to 6 letters or digits.`); return c; };
+async function campusCodeFree(code, exceptId) {
+  const hit = await q1("SELECT name FROM campuses WHERE UPPER(COALESCE(code,''))=? AND id<>?", code, exceptId || 0);
+  if (hit) bad(`Campus code ${code} is already used by ${hit.name}.`);
+}
+// batches made from a batch type follow the campus code: MB + JB + 1
+const batchCode = (campus, type, n) => `${campus.code}${type.code}${n}`;
 app.post("/api/campuses", auth, central, wrap(async req => {
   const z = (await q1("SELECT id, name FROM zones WHERE id=?", req.body.zone_id)) || bad("Choose a zone.");
   const name = str(req.body.name, 80) || bad("Campus name is needed.");
-  const id = await insert("INSERT INTO campuses (zone_id, name) VALUES (?,?)", z.id, name); await audit(req, "Added campus", `${name} (${z.name})`); return { id };
+  const code = shortCode(req.body.code, "Campus code"); await campusCodeFree(code);
+  const id = await insert("INSERT INTO campuses (zone_id, name, code) VALUES (?,?,?)", z.id, name, code); await audit(req, "Added campus", `${name} [${code}] (${z.name})`); return { id };
 }));
-app.patch("/api/campuses/:id", auth, central, wrap(async req => { const old = await q1("SELECT name FROM campuses WHERE id=?", req.params.id), name = str(req.body.name, 80) || bad("Name is needed.");
-  await run("UPDATE campuses SET name=? WHERE id=?", name, req.params.id); await audit(req, "Renamed campus", `${old ? old.name : "?"} → ${name}`); return { ok: true }; }));
+app.patch("/api/campuses/:id", auth, central, wrap(async req => {
+  const old = (await q1("SELECT id, name, COALESCE(code,'') AS code FROM campuses WHERE id=?", req.params.id)) || bad("Not found.");
+  const name = str(req.body.name, 80) || bad("Name is needed.");
+  const code = req.body.code === undefined ? old.code : shortCode(req.body.code, "Campus code");
+  if (code !== old.code) await campusCodeFree(code, old.id);
+  return tx(async () => {
+    await run("UPDATE campuses SET name=?, code=? WHERE id=?", name, code, old.id);
+    let renamed = 0;
+    if (code !== old.code) {
+      for (const b of await qa("SELECT b.id, b.section, t.code FROM batches b JOIN batch_types t ON t.id=b.type_id WHERE b.campus_id=? AND b.section IS NOT NULL", old.id)) {
+        await run("UPDATE batches SET name=? WHERE id=?", batchCode({ code }, b, b.section), b.id); renamed++;
+      }
+    }
+    if (old.name !== name) await audit(req, "Renamed campus", `${old.name} → ${name}`);
+    if (old.code !== code) await audit(req, "Changed campus code", `${old.name}: ${old.code || "none"} → ${code}` + (renamed ? ` (${renamed} batch codes updated)` : ""));
+    return { ok: true, renamed };
+  });
+}));
+// batch types: the institute-wide groups (JB = 11th, JP = 12th, ...) that campuses make batches from
+app.post("/api/batch-types", auth, central, wrap(async req => {
+  const code = shortCode(req.body.code, "Batch type code"), level = LEVELS.includes(req.body.level) ? req.body.level : bad("Choose 11, 12 or Dropper.");
+  if (await q1("SELECT id FROM batch_types WHERE code=?", code)) bad(`Batch type ${code} already exists.`);
+  const id = await insert("INSERT INTO batch_types (code, name, level) VALUES (?,?,?)", code, str(req.body.name, 60), level);
+  await audit(req, "Added batch type", `${code} (${level === "Dropper" ? "Dropper" : level + "th"})`); return { id };
+}));
+app.patch("/api/batch-types/:id", auth, central, wrap(async req => {
+  const t = (await q1("SELECT * FROM batch_types WHERE id=?", req.params.id)) || bad("Not found.");
+  const level = LEVELS.includes(req.body.level) ? req.body.level : bad("Choose 11, 12 or Dropper.");
+  let next = req.body.next_id ? Number(req.body.next_id) : null;
+  if (next) {
+    if (next === t.id || !(await q1("SELECT id FROM batch_types WHERE id=?", next))) bad("Choose a different batch type for next year.");
+    // no loops: JB -> JP -> JB would never end
+    for (let k = next, hops = 0; k; hops++) { if (k === t.id || hops > 20) bad("That makes a loop. Next year's type can't lead back here."); k = ((await q1("SELECT next_id FROM batch_types WHERE id=?", k)) || {}).next_id; }
+  }
+  await run("UPDATE batch_types SET name=?, level=?, next_id=? WHERE id=?", str(req.body.name, 60), level, next, t.id);
+  await audit(req, "Changed batch type", `${t.code}: ${str(req.body.name, 60) || "-"} (${level})`); return { ok: true };
+}));
+app.delete("/api/batch-types/:id", auth, central, wrap(async req => {
+  const t = (await q1("SELECT * FROM batch_types WHERE id=?", req.params.id)) || bad("Not found.");
+  const n = (await q1("SELECT COUNT(*) AS n FROM batches WHERE type_id=?", t.id)).n;
+  if (n) bad(`${n} batch${n === 1 ? "" : "es"} use ${t.code}. Remove those batches first.`);
+  await run("UPDATE batch_types SET next_id=NULL WHERE next_id=?", t.id);
+  await run("DELETE FROM batch_types WHERE id=?", t.id); await audit(req, "Removed batch type", t.code); return { ok: true };
+}));
+// ---- new academic year: JB batches become JP batches (MBJB1 -> MBJP1) in one go.
+// Batches whose type has no "next year" (e.g. JP) are kept as passed-out batches first (MBJP1 -> MBJP1-2026),
+// so their codes are free and every mark and account stays as it is.
+async function yearPlan(tag) {
+  const types = new Map((await qa("SELECT * FROM batch_types")).map(t => [t.id, t]));
+  const rows = await qa("SELECT b.id, b.name, b.campus_id, b.type_id, b.section, COALESCE(c.code,'') AS ccode, c.name AS campus FROM batches b JOIN campuses c ON c.id=b.campus_id WHERE b.type_id IS NOT NULL AND b.section IS NOT NULL");
+  const out = [], promote = [], problems = [];
+  for (const b of rows) {
+    const t = types.get(b.type_id); if (!t) continue;
+    if (!t.next_id) out.push({ id: b.id, from: b.name, to: `${b.name}-${tag}`, campus: b.campus });
+    else { const n = types.get(t.next_id); promote.push({ id: b.id, from: b.name, to: batchCode({ code: b.ccode }, n, b.section), campus: b.campus, campus_id: b.campus_id, type: n, section: b.section }); }
+  }
+  // a promoted code must be free once the passing-out batches are renamed (and not taken by another promotion)
+  const leaving = new Set(out.map(o => o.id)), moving = new Set(promote.map(p => p.id)), taken = new Set();
+  const all = await qa("SELECT id, campus_id, name FROM batches");
+  for (const p of promote) {
+    const k = `${p.campus_id}|${p.to}`;
+    const clash = all.find(b => b.campus_id === p.campus_id && b.name === p.to && !leaving.has(b.id) && !moving.has(b.id));
+    if (clash || taken.has(k)) { problems.push(`${p.from} (${p.campus}) can't become ${p.to}: that code is already used by another batch.`); p.skip = true; }
+    taken.add(k);
+  }
+  const outNames = new Set(all.filter(b => !leaving.has(b.id)).map(b => `${b.campus_id}|${b.name}`));
+  for (const o of out) { const b = all.find(x => x.id === o.id); if (outNames.has(`${b.campus_id}|${o.to}`)) { problems.push(`${o.from} (${o.campus}) can't be renamed to ${o.to}: that name exists.`); o.skip = true; } }
+  return { out, promote, problems, tag };
+}
+const yearTag = () => String(new Date().getFullYear());
+app.get("/api/year-end", auth, central, wrap(async () => {
+  const p = await yearPlan(yearTag());
+  return { tag: p.tag, problems: p.problems, out: p.out.map(({ from, to, campus, skip }) => ({ from, to, campus, skip: !!skip })), promote: p.promote.map(({ from, to, campus, skip }) => ({ from, to, campus, skip: !!skip })) };
+}));
+app.post("/api/year-end", auth, central, wrap(async req => {
+  const me = await q1("SELECT pass FROM users WHERE id=?", req.user.id);
+  if (!(await checkPassword(String((req.body || {}).password || ""), me.pass))) bad("Your password is not correct.");
+  const p = await yearPlan(yearTag());
+  if (!p.out.length && !p.promote.length) bad("There are no batches to move.");
+  return tx(async () => {
+    let moved = 0, kept = 0;
+    for (const o of p.out) if (!o.skip) { await run("UPDATE batches SET name=?, type_id=NULL, section=NULL, year=? WHERE id=?", o.to, `Passed out ${p.tag}`, o.id); kept++; }
+    // two steps, so chains such as A -> B -> C never collide on a name half-way
+    for (const m of p.promote) if (!m.skip) await run("UPDATE batches SET name=? WHERE id=?", `~moving-${m.id}`, m.id);
+    for (const m of p.promote) if (!m.skip) { await run("UPDATE batches SET name=?, type_id=?, level=? WHERE id=?", m.to, m.type.id, m.type.level, m.id); moved++; }
+    await audit(req, "New academic year", `${moved} batches moved up, ${kept} kept as passed out` + (p.problems.length ? `, ${p.problems.length} skipped` : ""));
+    return { moved, kept, skipped: p.problems.length };
+  });
+}));
+// make several batches of one type in a campus at once: JB 1, 2, 3 -> MBJB1, MBJB2, MBJB3
+app.post("/api/batches/many", auth, central, wrap(async req => {
+  const c = (await q1("SELECT id, name, COALESCE(code,'') AS code FROM campuses WHERE id=?", req.body.campus_id)) || bad("Choose a campus.");
+  if (!c.code) bad("Give this campus a code first (Edit campus).");
+  const t = (await q1("SELECT * FROM batch_types WHERE id=?", req.body.type_id)) || bad("Choose a batch type.");
+  const nums = [...new Set((Array.isArray(req.body.sections) ? req.body.sections : []).map(Number))].filter(n => Number.isInteger(n) && n >= 1 && n <= 99).sort((a, b) => a - b);
+  if (!nums.length) bad("Tick at least one batch number.");
+  return tx(async () => {
+    const made = [], skipped = [];
+    for (const n of nums) {
+      const name = batchCode(c, t, n);
+      if (await q1("SELECT id FROM batches WHERE campus_id=? AND (name=? OR (type_id=? AND section=?))", c.id, name, t.id, n)) { skipped.push(name); continue; }
+      await insert("INSERT INTO batches (campus_id, name, level, year, type_id, section) VALUES (?,?,?,?,?,?)", c.id, name, t.level, str(req.body.year, 20), t.id, n);
+      made.push(name);
+    }
+    if (made.length) await audit(req, "Added batches", `${made.join(", ")} (${c.name})`);
+    return { made, skipped };
+  });
+}));
 app.delete("/api/campuses/:id", auth, central, wrap(async () => bad("Use Remove on the Zones & batches page.")));
 const LEVELS = ["11", "12", "Dropper"];
 app.post("/api/batches", auth, central, wrap(async req => {
@@ -1406,6 +1523,16 @@ app.get("*", (req, res) => res.sendFile(path.join(__dirname, "public", "index.ht
   for (const [from, to] of Object.entries(LEVEL_MAP)) await run("UPDATE questions SET difficulty=? WHERE difficulty=?", to, from);
   await sortBanks(); // questions from before the three banks get one
   // exits only warn by default: tests made while auto-submit was the default no longer submit
+  // the two batch types named by the institute; more are added on the Zones & batches page
+  if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.batch-types-1'"))) {
+    if (!(await q1("SELECT 1 AS x FROM batch_types LIMIT 1"))) {
+      await run("INSERT INTO batch_types (code, name, level) VALUES ('JB', 'JEE 11th', '11')");
+      await run("INSERT INTO batch_types (code, name, level) VALUES ('JP', 'JEE 12th', '12')");
+      const jp = await q1("SELECT id FROM batch_types WHERE code='JP'");
+      await run("UPDATE batch_types SET next_id=? WHERE code='JB'", jp.id);
+    }
+    await run("INSERT INTO settings (key, value) VALUES ('migr.batch-types-1', ?)", String(Date.now()));
+  }
   if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.exits-warn-only'"))) {
     await run("UPDATE tests SET max_exits=0");
     await run("INSERT INTO settings (key, value) VALUES ('migr.exits-warn-only', ?)", String(Date.now()));

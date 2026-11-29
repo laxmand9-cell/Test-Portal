@@ -823,3 +823,19 @@ body.menu-open .scrim { z-index: 55 }
 @media (prefers-color-scheme: dark) { .dq-out .pp-page { background: #fff } }
 .dq, .dq-people, .dq-names { min-width: 0; max-width: 100% } .dq-names { overflow-wrap: anywhere }
 .dq-page { min-width: 0; overflow: hidden }
+
+/* ---- paper pattern: info, custom builder, multi-page preview */
+.pat-info { background: var(--gold-soft); border-radius: 10px; padding: 10px 14px; margin: -4px 0 12px; line-height: 1.5 }
+.pat-info ul { margin: 4px 0 0; padding-left: 18px }
+.note { background: var(--gold-soft); border-left: 3px solid var(--gold); border-radius: 6px; padding: 8px 12px; margin: 8px 0 }
+.pat-info .note { background: transparent; padding: 4px 0 0 10px; margin: 6px 0 0 }
+.cp { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 0 0 14px }
+.cp-t td, .cp-t th { padding: 5px 6px; vertical-align: middle }
+.cp-t select, .cp-t input { width: 100%; min-width: 0; padding: 6px 8px; font-size: 13.5px }
+.cp-t td:nth-child(2) { min-width: 120px } .cp-t td:nth-child(3) { min-width: 210px }
+.cp-t td:nth-child(n+4):nth-child(-n+6) input { width: 72px }
+.cp-act { display: flex; gap: 10px; align-items: center; white-space: nowrap }
+.cp-act .danger { color: var(--bad) }
+.cp-sum { font-weight: 600; margin: 10px 0 0 } .cp-sum.bad { color: var(--bad) }
+.sheet-prev { display: grid; gap: 12px }
+.omr-view svg + svg { border-top: 8px solid var(--line) }

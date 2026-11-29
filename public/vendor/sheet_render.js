@@ -127,9 +127,11 @@
     g.text(105, 289.5, "Machine-read sheet: keep clean and flat. Do not staple.", { size: 6.5, color: GREY, align: "center" });
   }
 
-  function drawSheet(g, layout, test, student) {
-    const geom = O.buildGeometry(layout);
-    if (layout.classic) return drawClassic(g, layout, test, student || {}, geom);
+  function drawSheet(g, layout, test, student, page = 0) {
+    const full = O.buildGeometry(layout);
+    if (layout.classic) return drawClassic(g, layout, test, student || {}, full);
+    const pages = full.pages || 1, onPage = x => (x.page || 0) === page;
+    const geom = { fields: full.fields.filter(onPage), headers: full.headers.filter(h => (h[4] || 0) === page) };
     const st = student || {};
     // corner squares
     for (const k in O.MARKERS) { const [mx, my] = O.MARKERS[k], s = O.MARKER_SIZE; g.rect(mx - s / 2, my - s / 2, s, s, { fill: "#000000" }); }
@@ -137,7 +139,7 @@
     g.rect(17, 14.5, 176, 8.5, { fill: NAVY });
     g.rect(17, 23, 176, 1, { fill: GOLD });
     g.text(20, 20.3, layout.title, { size: 11, bold: true, color: "#ffffff" });
-    g.text(190, 20.3, test.name || test.code, { size: 8.5, color: "#ffffff", align: "right" });
+    g.text(190, 20.3, (test.name || test.code) + (pages > 1 ? `  ·  PAGE ${page + 1} OF ${pages}` : ""), { size: 8.5, color: "#ffffff", align: "right" });
     // student details
     const rows = [["Name", st.name], ["Roll No.", st.roll], ["Paper code", st.paper], ["Test code", test.code], ["Signature", ""]];
     rows.forEach(([k, v], i) => {
@@ -169,7 +171,7 @@
     O.rollField().columns.forEach((col, c) => { for (const b of col) pre && b.v === pre[c] ? filled(g, b) : bubble(g, b); });
     // QR
     const [qx, qy, qs] = O.QR_BOX;
-    g.qr(qx, qy, qs, qrModules(O.qrPayload(layout.id, test.code, st.roll, st.paper)));
+    g.qr(qx, qy, qs, qrModules(O.qrPayload(layout.id, test.code, st.roll, st.paper, page + 1, pages)));
     g.text(qx + qs / 2, qy + qs + 2.8, "Do not write on this code", { size: 6, color: GREY, align: "center" });
     g.text(qx + qs / 2, qy + qs + 6.6, pre ? "Roll no. is pre-filled." : "Write roll no. in boxes and", { size: 6.8, bold: true, color: NAVY, align: "center" });
     g.text(qx + qs / 2, qy + qs + 9.6, pre ? "Check that it is yours" : "darken matching bubbles", { size: 6.8, bold: true, color: NAVY, align: "center" });
@@ -200,13 +202,15 @@
         }
       }
     }
-    g.text(105, 289.5, "Machine-read sheet: keep clean and flat. Do not staple.", { size: 6.5, color: GREY, align: "center" });
+    g.text(105, 289.5, pages > 1 ? `Page ${page + 1} of ${pages}. Machine-read sheet: keep clean and flat. Do not staple. Scan both pages.`
+      : "Machine-read sheet: keep clean and flat. Do not staple.", { size: 6.5, color: GREY, align: "center" });
   }
 
   // a student's own sheet as the scanner read it: their marks in colour (green right, red wrong, amber partly right)
   // and a green ring on the correct option they missed
-  function drawMarks(g, layout, detail) {
-    const geom = O.buildGeometry(layout), byQ = new Map(detail.map(d => [d.q, d]));
+  function drawMarks(g, layout, detail, page = 0) {
+    const full = O.buildGeometry(layout), byQ = new Map(detail.map(d => [d.q, d]));
+    const geom = Object.assign({}, full, { fields: full.fields.filter(f => (f.page || 0) === page) });
     const OK = "#1d7a46", BAD = "#c62828", PART = "#b26a00", PEN = "#26304a";
     const tone = r => (r === "correct" || r === "bonus" ? OK : r === "wrong" ? BAD : r === "partial" ? PART : PEN);
     const same = (b, c) => b.v === c || b.v === String("ABCD".indexOf(c) + 1) || (/^[1-4]$/.test(c) && b.v === "ABCD"[+c - 1]);
@@ -241,10 +245,16 @@
       if (!right && d.key && d.result !== "dropped") g.text(f.box[0] + f.box[2] - 0.8, f.box[1] + 2.8, `Ans ${d.key}`, { size: 5.6, bold: true, color: OK, align: "right" });
     }
   }
-  function sheetSvg(layout, test, student, detail) { const g = svgBackend(); drawSheet(g, layout, test, student); if (detail) drawMarks(g, layout, detail); return g.done(); }
+  // every page of the sheet, one SVG after another (most sheets have one page)
+  function sheetSvg(layout, test, student, detail) {
+    const out = [];
+    for (let p = 0; p < O.pageCount(layout); p++) { const g = svgBackend(); drawSheet(g, layout, test, student, p); if (detail) drawMarks(g, layout, detail, p); out.push(g.done()); }
+    return out.join("");
+  }
   function sheetsPdf(layout, test, students) {
-    const doc = new root.jspdf.jsPDF({ unit: "mm", format: "a4", compress: true });
-    students.forEach((s, i) => { if (i) doc.addPage(); drawSheet(pdfBackend(doc), layout, test, s); });
+    const doc = new root.jspdf.jsPDF({ unit: "mm", format: "a4", compress: true }), n = O.pageCount(layout);
+    let first = true;
+    for (const s of students) for (let p = 0; p < n; p++) { if (!first) doc.addPage(); first = false; drawSheet(pdfBackend(doc), layout, test, s, p); }
     return doc;
   }
   root.OMRSheet = { sheetSvg, sheetsPdf };

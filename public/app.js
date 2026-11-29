@@ -976,7 +976,73 @@
     const code = h("input", { id: "t-code", value: t.code, maxlength: 16, class: "mono", placeholder: "e.g. WT12" });
     const name = h("input", { id: "t-name", value: t.name, maxlength: 100, placeholder: "e.g. Weekly Test 12" });
     const date = h("input", { id: "t-date", type: "date", value: t.test_date });
-    const sheet = h("select", { id: "t-sheet" }, SHEETS.map(([k, v]) => h("option", { value: k, selected: t.sheet === k }, v)));
+    const isCustom = String(t.sheet).startsWith("C~");
+    const advLabel = k => { const L = O.PRESETS[k], n = O.totalQ(L), m = L.sections.reduce((a, x) => a + x.count * x.marks.correct, 0);
+      return `JEE Advanced ${L.year} · Paper ${L.paper} (${n} Q · ${m} marks${O.pageCount(L) > 1 ? " · 2-page sheet" : ""})`; };
+    const sheet = h("select", { id: "t-sheet" },
+      h("optgroup", { label: "Standard sheets" }, SHEETS.map(([k, v]) => h("option", { value: k, selected: t.sheet === k }, v))),
+      h("optgroup", { label: "JEE Advanced: actual paper patterns" }, O.ADV_IDS.map(k => h("option", { value: k, selected: t.sheet === k }, advLabel(k)))),
+      h("optgroup", { label: "Your own" }, h("option", { value: "custom", selected: isCustom }, "Custom pattern — build your own sections…")));
+    // ---- custom pattern builder
+    const C_SUBJ = ["PHYSICS", "CHEMISTRY", "MATHEMATICS", "BIOLOGY", "BOTANY", "ZOOLOGY", "GENERAL"];
+    const C_TYPES = [["single", "Single correct (A–D)"], ["multi", "One or more correct (partial marks)"], ["integer", "Integer answer (up to 4 digits)"], ["digit", "Single digit 0–9"], ["decimal", "Decimal answer (2 places)"]];
+    const C_MARK = { single: [4, -1], multi: [4, -2], integer: [4, 0], digit: [4, 0], decimal: [4, 0] };
+    let crows = isCustom ? O.getLayout(t.sheet).sections.map(x => ({ subject: x.subject, qtype: x.qtype === "integer" && x.columns.length === 1 ? "digit" : x.qtype, count: x.count, correct: x.marks.correct, wrong: x.marks.wrong }))
+      : [{ subject: "PHYSICS", qtype: "single", count: 20, correct: 4, wrong: -1 }, { subject: "PHYSICS", qtype: "integer", count: 5, correct: 4, wrong: 0 }];
+    const cbody = h("tbody"), csum = h("p", { class: "small cp-sum" });
+    const customBox = h("div", { class: "cp" });
+    const customLayout = () => O.customLayout(crows.filter(x => x.count > 0));
+    function drawCustom() {
+      cbody.replaceChildren(...crows.map((r, i) => {
+        const num = (k, min, max) => h("input", { type: "number", min, max, step: k === "count" ? 1 : 0.5, value: r[k], "aria-label": k, oninput: e => { r[k] = Number(e.target.value); sumCustom(); } });
+        return h("tr", {},
+          h("td", { class: "num muted" }, i + 1),
+          h("td", {}, h("select", { "aria-label": "Subject", onchange: e => { r.subject = e.target.value; sumCustom(); } }, C_SUBJ.map(x => h("option", { value: x, selected: r.subject === x }, x[0] + x.slice(1).toLowerCase())))),
+          h("td", {}, h("select", { "aria-label": "Question type", onchange: e => { r.qtype = e.target.value; [r.correct, r.wrong] = C_MARK[r.qtype]; drawCustom(); } }, C_TYPES.map(([v, l]) => h("option", { value: v, selected: r.qtype === v }, l)))),
+          h("td", {}, num("count", 1, 200)), h("td", {}, num("correct", 0, 20)), h("td", {}, num("wrong", -10, 0)),
+          h("td", {}, h("div", { class: "cp-act" },
+            h("button", { class: "link", type: "button", title: "Move up", "aria-label": "Move up", disabled: i === 0, onclick: () => { [crows[i - 1], crows[i]] = [crows[i], crows[i - 1]]; drawCustom(); } }, "↑"),
+            h("button", { class: "link danger", type: "button", "aria-label": "Remove section", disabled: crows.length === 1, onclick: () => { crows.splice(i, 1); drawCustom(); } }, "Remove"))));
+      }));
+      sumCustom();
+    }
+    function sumCustom() {
+      const ok = crows.every(r => r.count >= 1 && r.count <= 200 && r.correct >= 0 && r.wrong <= 0);
+      if (!ok) { csum.textContent = "Each section needs 1–200 questions, marks for right ≥ 0 and for wrong ≤ 0."; csum.className = "small cp-sum bad"; return; }
+      const L = customLayout(), n = O.totalQ(L), m = crows.reduce((a, r) => a + r.count * r.correct, 0);
+      let pages = 0; try { pages = O.pageCount(L); } catch (e) { pages = 0; }
+      const subj = [...new Set(crows.map(r => r.subject))].map(x => `${x[0] + x.slice(1).toLowerCase()} ${crows.filter(r => r.subject === x).reduce((a, r) => a + r.count, 0)}`).join(" · ");
+      csum.className = "small cp-sum" + (pages ? "" : " bad");
+      csum.textContent = pages ? `${n} questions · ${m} marks · ${subj} · OMR: ${pages === 1 ? "fits on one page" : "2 pages per student"}` : `${n} questions — too many for an OMR sheet (two pages). Reduce the questions.`;
+    }
+    const copyPCM = () => {
+      const first = crows[0].subject, base = crows.filter(r => r.subject === first);
+      const others = ["PHYSICS", "CHEMISTRY", "MATHEMATICS"].filter(x => x !== first);
+      crows = [...base, ...others.flatMap(sub => base.map(r => Object.assign({}, r, { subject: sub })))];
+      drawCustom();
+    };
+    customBox.append(
+      h("p", { class: "small" }, "Add the sections in the order they appear in the paper. Questions are numbered 1, 2, 3… straight through. The pattern is saved inside each sheet's QR code."),
+      h("div", { class: "tablebox" }, h("table", { class: "cp-t" }, h("thead", {}, h("tr", {}, ["#", "Subject", "Question type", "Questions", "Right", "Wrong", ""].map(x => h("th", {}, x)))), cbody)),
+      h("div", { class: "row" }, h("button", { class: "btn small ghost", type: "button", onclick: () => { const l = crows[crows.length - 1]; crows.push(Object.assign({}, l)); drawCustom(); } }, "+ Add section"),
+        h("button", { class: "btn small ghost", type: "button", onclick: copyPCM }, "Copy these sections for all 3 subjects (P, C, M)")),
+      csum);
+    drawCustom();
+    // what the chosen pattern contains
+    const patInfo = h("div", { class: "small pat-info" });
+    function drawPat() {
+      customBox.hidden = sheet.value !== "custom";
+      patInfo.hidden = sheet.value === "custom";
+      const L = O.getLayout(sheet.value); if (!L || patInfo.hidden) return;
+      const subs = [...new Set(L.sections.map(x => x.subject))];
+      const same = subs.length > 1 && subs.every(sb => JSON.stringify(L.sections.filter(x => x.subject === sb).map(x => [x.qtype, x.count, x.marks, x.columns])) === JSON.stringify(L.sections.filter(x => x.subject === subs[0]).map(x => [x.qtype, x.count, x.marks, x.columns])));
+      const shown = same ? L.sections.filter(x => x.subject === subs[0]) : L.sections;
+      const line = x => `${x.name.replace(/^[A-Z ]+ - /, "")}: ${x.count} Q, +${x.marks.correct}` + (x.marks.wrong ? ` / ${x.marks.wrong}` : ", no negative") + (x.marks.partial ? ", partial marks" : "");
+      patInfo.replaceChildren(h("b", {}, same ? `Each subject (${subs.map(x => x[0] + x.slice(1).toLowerCase()).join(", ")}):` : "Sections:"),
+        h("ul", {}, shown.slice(0, 12).map(x => h("li", {}, (same ? "" : x.subject[0] + x.subject.slice(1).toLowerCase() + " · ") + line(x)))),
+        O.pageCount(L) > 1 ? h("p", { class: "note" }, "Too many answer grids for one page, so the OMR sheet has 2 pages per student (print double-sided).") : null);
+    }
+    sheet.addEventListener("change", drawPat); drawPat();
     const chosen = new Set(t.batch_ids);
     const DEF_MIN = { JM: 180, RJM: 180, JA: 180, NEET: 200, R180: 180, JMP: 60, JAP: 60, NEETP: 60, DR30: 30 };
     const mode = h("select", { id: "t-mode" }, [["omr", "On OMR sheets (paper)"], ["cbt", "Online (computer-based, NTA style)"], ["both", "Both: online and on OMR sheets"]].map(([v, l]) => h("option", { value: v, selected: (t.mode || "omr") === v }, l)));
@@ -998,12 +1064,17 @@
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: isNew ? "#/tests" : `#/tests/${id}` }, "‹ Back"), h("h1", {}, isNew ? "New test" : "Edit test"))),
       h("form", { class: "card", onsubmit: async e => {
         e.preventDefault(); err.textContent = "";
-        const body = { code: code.value, name: name.value, test_date: date.value, sheet: sheet.value, batch_ids: [...chosen],
+        let sheetId = sheet.value;
+        if (sheetId === "custom") {
+          if (csum.classList.contains("bad")) { err.textContent = "Fix the custom pattern first: " + csum.textContent; return; }
+          sheetId = customLayout().id;
+        }
+        const body = { code: code.value, name: name.value, test_date: date.value, sheet: sheetId, batch_ids: [...chosen],
           mode: mode.value, duration: +dur.value, max_exits: +exitsSel.value, opens_at: opens.value ? new Date(opens.value).getTime() : null, closes_at: closes.value ? new Date(closes.value).getTime() : null };
         try { const r = isNew ? await POST("/api/tests", body) : await PUT(`/api/tests/${id}`, body); location.hash = isNew ? `#/tests/${r.id}/questions` : `#/tests/${id}`; }
         catch (x) { err.textContent = x.message; }
       } }, h("div", { class: "row" }, field("Test code", code, "Short, printed in the QR of every sheet"), field("Test name", name), field("Date", date)),
-        field("Paper pattern", sheet, "Sets the sections, question types and marking scheme (also the OMR sheet design)."),
+        field("Paper pattern", sheet, "Sets the sections, question types and marking scheme (also the OMR sheet design)."), patInfo, customBox,
         field("How students write it", mode), cbtBox,
         h("div", { class: "row" }, h("h3", { class: "shrink" }, "Batches writing this test"), levelFilter), checks, err,
         h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, isNew ? "Create test" : "Save"),
@@ -1688,17 +1759,19 @@
       } catch (x) { toast(x.message); }
       btn.disabled = false; btn.textContent = old;
     }
-    const prev = h("div", { style: "background:#fff;border-radius:4px;box-shadow:0 1px 3px rgba(0,0,0,.15);aspect-ratio:210/297;overflow:hidden", html: SH.sheetSvg(layout, { code: t.code, name: t.name }, roster[0] || {}) });
-    prev.firstChild && prev.firstChild.setAttribute("style", "width:100%;height:100%;display:block");
+    const nPages = O.pageCount(layout);
+    const prev = h("div", { class: "sheet-prev", html: SH.sheetSvg(layout, { code: t.code, name: t.name }, roster[0] || {}) });
+    [...prev.children].forEach(sv => sv.setAttribute("style", "width:100%;height:auto;display:block;aspect-ratio:210/297;background:#fff;border-radius:4px;box-shadow:0 1px 3px rgba(0,0,0,.15)"));
+    const twoNote = nPages > 1 ? h("p", { class: "note small" }, h("b", {}, `This paper needs ${nPages} pages per student. `), "Print both sides (double-sided) or staple the pages. When scanning, scan every page — the portal matches the pages of each student by the QR code.") : null;
     body.append(h("div", { class: "grid2" },
       h("div", { class: "card" }, h("h2", {}, "Personalised sheets"),
-        h("p", { class: "small" }, "One sheet per student with name, roll number and a QR code, in roll-number order. Print at Actual size on A4."),
+        h("p", { class: "small" }, "One sheet per student with name, roll number and a QR code, in roll-number order. Print at Actual size on A4."), twoNote,
         roster.length ? h("div", { class: "tablebox" }, h("table", {}, h("thead", {}, h("tr", {}, ["Batch", "Class", "Students", ""].map(x => h("th", {}, x)))), h("tbody", {}, rows)))
           : h("p", { class: "empty" }, "No students in this test's batches yet."),
         roster.length ? h("div", {}, h("button", { class: "btn gold", type: "button", onclick: e => makePdf(e.target, roster, `OMR_${t.code}_all.pdf`) }, `All ${roster.length} sheets in one PDF`)) : null,
         h("h2", {}, "Blank sheets"), h("p", { class: "small" }, "For students without a printed sheet. They write and bubble their roll number."),
         h("div", { class: "row" }, field("How many", blank), h("button", { class: "btn ghost", type: "button", onclick: e => makePdf(e.target, Array.from({ length: Math.min(2000, +blank.value || 0) }, () => ({})), `OMR_${t.code}_blank.pdf`) }, "Download blank PDF"))),
-      h("div", { class: "card" }, h("h3", {}, "Preview"), prev)));
+      h("div", { class: "card" }, h("h3", {}, nPages > 1 ? `Preview (${nPages} pages)` : "Preview"), prev)));
   }
 
   // ---- upload scans (reads in the browser, then saves answers to the server)
@@ -1847,7 +1920,8 @@
       st.sel = r; draw(); review.hidden = false; split.classList.add("open");
       const qtypes = {}; O.questionIndex(layout).forEach(x => (qtypes[x.qno] = x.sec));
       const s = rosterRoll.get(String(r.roll).replace(/^0+/, ""));
-      const cv = h("canvas", { class: "sheet", width: 672, height: 950 });
+      const pagesOf = (r.pages && r.pages.length ? r.pages : [r.page]);
+      const cvs = pagesOf.map(() => h("canvas", { class: "sheet", width: 672, height: 950 }));
       const list = h("div");
       const drawIssues = () => {
         list.replaceChildren(...(r.issues.length ? r.issues.map((iss, k) => {
@@ -1878,11 +1952,13 @@
       const next = st.rows.find(x => x !== r && x.status === "REVIEW");
       show(review, h("div", { class: "head" }, h("div", {}, h("h2", {}, `Roll ${r.roll}`), h("p", { class: "sub small" }, `${s ? s.name : "Unknown student"} · ${r.source}`)),
         h("button", { class: "btn small ghost", type: "button", onclick: () => { review.hidden = true; split.classList.remove("open"); st.sel = null; draw(); } }, "Close")),
-        h("p", { class: "small muted" }, "Green: read as marked. Orange: doubtful. Red box: question to check."), cv, list,
+        h("p", { class: "small muted" }, "Green: read as marked. Orange: doubtful. Grey dotted: faint trace, ignored. Red box: question to check."), ...cvs, list,
         next ? h("div", {}, h("button", { class: "btn small", type: "button", onclick: () => openReview(next) }, "Next sheet to check ›")) : null);
-      try {
-        const g = await loadGray(r.page.src), res = O.readPage(g, opts());
-        if (st.sel !== r || !res.ok) return;
+      for (let pi = 0; pi < pagesOf.length; pi++) try {
+        const cv = cvs[pi];
+        const g = await loadGray(pagesOf[pi].src), res = O.readPage(g, opts());
+        if (st.sel !== r) return;
+        if (!res.ok) continue;
         const ppm = 3.2, W = Math.round(O.PAGE_W * ppm), H = Math.round(O.PAGE_H * ppm), ctx = cv.getContext("2d");
         cv.width = W; cv.height = H;
         const img = ctx.createImageData(W, H);
@@ -1894,6 +1970,7 @@
         ctx.putImageData(img, 0, 0);
         const flagged = new Set(r.issues.filter(i => typeof i.q === "number").map(i => i.q));
         for (const f of O.buildGeometry(layout).fields) {
+          if ((f.page || 0) !== (res.page || 1) - 1) continue;
           const hot = f.kind === "roll" ? r.issues.some(i => i.q === "roll") : flagged.has(f.qno);
           for (const col of f.columns) for (const b of col) {
             const m = res.marks.find(mm => mm[0] === b.x && mm[1] === b.y);

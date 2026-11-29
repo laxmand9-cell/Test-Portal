@@ -17,13 +17,14 @@
     integer: { correct: 4, wrong: 0 }, decimal: { correct: 4, wrong: 0 },
   };
   const TYPE_SHORT = { single: "Single correct", multi: "One or more", integer: "Integer", decimal: "Decimal" };
+  const shortType = s => (s.qtype === "integer" && s.columns && s.columns.length === 1 ? "Digit 0-9" : TYPE_SHORT[s.qtype]);
   const TYPE_LONG = { single: "single correct", multi: "one or more correct", integer: "numerical, integer", decimal: "numerical, 2 decimals" };
 
-  function section(name, subject, qtype, count, marks, options) {
+  function section(name, subject, qtype, count, marks, options, columns) {
     return {
       name, subject, qtype, count, options: options || "ABCD",
       marks: marks || Object.assign({}, DEFAULT_MARKS[qtype]),
-      columns: NUMERIC_COLUMNS[qtype] ? NUMERIC_COLUMNS[qtype].slice() : null,
+      columns: columns ? columns.slice() : NUMERIC_COLUMNS[qtype] ? NUMERIC_COLUMNS[qtype].slice() : null,
     };
   }
   function jeeMainSubject(s) {
@@ -37,6 +38,43 @@
             section(`${s} - Sec 4 (matching, single correct)`, s, "single", 4, { correct: 3, wrong: -1 })];
   }
   const PCM = ["PHYSICS", "CHEMISTRY", "MATHEMATICS"];
+  // JEE Advanced papers, year by year, from the official question papers (jeeadv.ac.in).
+  // Each entry: one subject's sections in order - [type, count, +marks, -marks, label]. Same for P, C, M.
+  // S single correct, M one or more correct (partial marks), I integer, D numerical (2 decimals).
+  const ADV_YEARS = {
+    "2016-1": [["S", 5, 3, -1], ["M", 8, 4, -2], ["I", 5, 3, 0, "single digit"]],
+    "2016-2": [["S", 6, 3, -1], ["M", 8, 4, -2], ["S", 4, 3, 0, "paragraph"]],
+    "2017-1": [["M", 7, 4, -2], ["I", 5, 3, 0, "single digit"], ["S", 6, 3, -1, "matching"]],
+    "2017-2": [["S", 7, 3, -1], ["M", 7, 4, -2], ["S", 4, 3, 0, "paragraph"]],
+    "2018-1": [["M", 6, 4, -2], ["D", 8, 3, 0], ["S", 4, 3, -1, "paragraph"]],
+    "2018-2": [["M", 6, 4, -2], ["D", 8, 3, 0], ["S", 4, 3, -1, "matching"]],
+    "2019-1": [["S", 4, 3, -1], ["M", 8, 4, -1], ["D", 6, 3, 0]],
+    "2019-2": [["M", 8, 4, -1], ["D", 6, 3, 0], ["S", 4, 3, -1, "matching"]],
+    "2020-1": [["S", 6, 3, -1], ["M", 6, 4, -2], ["D", 6, 4, 0]],
+    "2020-2": [["I", 6, 3, -1, "single digit"], ["M", 6, 4, -2], ["D", 6, 4, 0]],
+    "2021-1": [["S", 4, 3, -1], ["D", 6, 2, 0], ["M", 6, 4, -2], ["I", 3, 4, 0]],
+    "2021-2": [["M", 6, 4, -2], ["D", 6, 2, 0], ["S", 4, 3, -1, "paragraph"], ["I", 3, 4, 0]],
+    "2022-1": [["D", 8, 3, 0], ["M", 6, 4, -2], ["S", 4, 3, -1, "matching"]],
+    "2022-2": [["I", 8, 3, -1, "single digit"], ["M", 6, 4, -2], ["S", 4, 3, -1]],
+    "2023-1": [["M", 3, 4, -2], ["S", 4, 3, -1], ["I", 6, 4, 0], ["S", 4, 3, -1, "matching"]],
+    "2023-2": [["S", 4, 3, -1], ["M", 3, 4, -2], ["I", 6, 4, 0], ["D", 4, 3, 0, "paragraph"]],
+    "2024-1": [["S", 4, 3, -1], ["M", 3, 4, -2], ["I", 6, 4, 0], ["S", 4, 3, -1, "matching"]],
+    "2024-2": [["S", 4, 3, -1], ["M", 3, 4, -2], ["I", 6, 4, 0], ["D", 4, 3, 0, "paragraph"]],
+    "2025-1": [["S", 4, 3, -1], ["M", 3, 4, -2], ["D", 6, 4, 0], ["S", 3, 4, -1, "matching"]],
+    "2025-2": [["S", 4, 3, -1], ["M", 4, 4, -2], ["D", 8, 4, 0]],
+    "2026-1": [["S", 4, 3, -1], ["M", 4, 4, -1], ["D", 4, 4, 0], ["S", 4, 4, -1, "matching"]],
+    "2026-2": [["S", 4, 3, -1], ["M", 5, 4, -1], ["D", 5, 4, 0], ["D", 4, 2, 0, "paragraph"]],
+  };
+  const ADV_T = { S: "single", M: "multi", I: "integer", D: "decimal" };
+  const ADV_N = { S: "single correct", M: "one or more correct", I: "integer", D: "numerical" };
+  function advYear(key) {
+    const [yr, pp] = key.split("-");
+    const sections = PCM.flatMap(subj => ADV_YEARS[key].map(([t, n, c, w, lab], i) =>
+      section(`${subj} - Sec ${i + 1} (${lab ? lab + ", " : ""}${ADV_N[t]})`, subj, ADV_T[t], n,
+        Object.assign({ correct: c, wrong: w }, t === "M" ? { partial: true } : {}), null,
+        t === "I" ? (lab === "single digit" ? ["d"] : ["d", "d", "d", "d"]) : null)));
+    return { id: `A${yr.slice(2)}P${pp}`, title: `JEE ADVANCED ${yr} - PAPER ${pp}`, year: +yr, paper: +pp, sections };
+  }
   const PRESETS = {
     JM: { id: "JM", title: "JEE MAIN TEST", sections: PCM.flatMap(jeeMainSubject) },
     JMP: { id: "JMP", title: "JEE MAIN - PHYSICS TEST", sections: jeeMainSubject("PHYSICS") },
@@ -50,24 +88,25 @@
            sections: PCM.flatMap(jeeMainSubject) },
     DR30: { id: "DR30", title: "FORMULA DRILL", sections: [section("Formula drill (single correct)", "PHYSICS", "single", 30, { correct: 1, wrong: 0 })] },
   };
+  const ADV_IDS = Object.keys(ADV_YEARS).sort().reverse().map(k => { const l = advYear(k); PRESETS[l.id] = l; return l.id; });
 
   // ---------------------------------------------------------------- geometry
-  const shortLabel = s => `${s.subject.slice(0, 4)} · ${TYPE_SHORT[s.qtype]}`;
+  const shortLabel = s => `${s.subject.slice(0, 4)} · ${shortType(s)}`;
 
-  function numericBlockSize(pattern, py) {
+  function numericBlockSize(pattern, py, nx = NUM_PITCH_X) {
     const ncols = pattern.filter(c => c !== ".").length, ndots = pattern.filter(c => c === ".").length;
-    return [ncols * NUM_PITCH_X + ndots * 1.6 + 2.2, NUM_TITLE_H + NUM_BOX_H + 10 * py + 1.5];
+    return [ncols * nx + ndots * 1.6 + 2.2, NUM_TITLE_H + NUM_BOX_H + 10 * py + 1.5];
   }
-  function numericField(qno, qtype, si, pattern, x0, y0, py) {
-    const [w, h] = numericBlockSize(pattern, py);
-    const cols = []; let cx = x0 + 1.1 + NUM_PITCH_X / 2;
+  function numericField(qno, qtype, si, pattern, x0, y0, py, nx = NUM_PITCH_X) {
+    const [w, h] = numericBlockSize(pattern, py, nx);
+    const cols = []; let cx = x0 + 1.1 + nx / 2;
     const top = y0 + NUM_TITLE_H + NUM_BOX_H + py / 2 + 0.3;
-    const r = Math.min(NUM_BUBBLE_R, py / 2 - 0.3);
+    const r = nx >= NUM_PITCH_X ? Math.min(NUM_BUBBLE_R, py / 2 - 0.3) : Math.min(NUM_BUBBLE_R, py / 2 - 0.3, nx / 2 - 0.35);
     for (const c of pattern) {
       if (c === ".") { cx += 1.6; continue; }
       if (c === "-") cols.push([{ x: cx, y: top, r, v: "-" }]);
       else { const col = []; for (let d = 0; d < 10; d++) col.push({ x: cx, y: top + d * py, r, v: String(d) }); cols.push(col); }
-      cx += NUM_PITCH_X;
+      cx += nx;
     }
     return { kind: "q", qno, qtype, section: si, columns: cols, pattern, box: [x0, y0, w, h] };
   }
@@ -86,42 +125,48 @@
     }
     return { kind: "roll", qno: 0, qtype: "roll", section: -1, columns: cols };
   }
-  function flow(layout, ncols, rowPitch, numPy) {
+  function flow(layout, ncols, rowPitch, numPy, nx = NUM_PITCH_X, maxPages = 1, breakAt = -1) {
     const bodyW = BODY_X1 - BODY_X0, gap = 1.6, colW = (bodyW - gap * (ncols - 1)) / ncols;
     for (const s of layout.sections) {
       if ((s.qtype === "single" || s.qtype === "multi") && (colW - MCQ_QNUM_W - 1.0) / s.options.length < 4.3) return null;
-      if (s.columns && numericBlockSize(s.columns, numPy)[0] > colW) return null;
+      if (s.columns && numericBlockSize(s.columns, numPy, nx)[0] > colW) return null;
     }
     const fields = [], headers = [];
-    let c = 0, y = BODY_Y0, qno = 1;
+    let c = 0, y = BODY_Y0, qno = 1, page = 0;
     const colX = ci => BODY_X0 + ci * (colW + gap);
-    const nextCol = () => { c += 1; y = BODY_Y0; return c < ncols; };
+    const nextCol = () => { c += 1; y = BODY_Y0; if (c >= ncols && page + 1 < maxPages) { page += 1; c = 0; } return c < ncols; };
+    const put = f => { f.page = page; fields.push(f); };
     for (let si = 0; si < layout.sections.length; si++) {
       const sec = layout.sections[si];
+      if (si === breakAt && page + 1 < maxPages) { page += 1; c = 0; y = BODY_Y0; }
       const isMcq = sec.qtype === "single" || sec.qtype === "multi";
-      const itemH = isMcq ? rowPitch : numericBlockSize(sec.columns, numPy)[1] + 1.2;
-      let needHeader = true;
+      const itemH = isMcq ? rowPitch : numericBlockSize(sec.columns, numPy, nx)[1] + 1.2;
+      // narrow answer grids (e.g. a single 0-9 digit) sit side by side across the column
+      const nw = isMcq ? 0 : numericBlockSize(sec.columns, numPy, nx)[0];
+      const per = isMcq ? 1 : Math.max(1, Math.floor((colW + 1.2) / (nw + 1.2))), slotW = colW / per;
+      let needHeader = true, slot = 0;
       for (let k = 0; k < sec.count; k++) {
         if (needHeader) {
           if (y + SECTION_HEAD_H + itemH > BODY_Y1 && !nextCol()) return null;
-          headers.push([colX(c), y, colW, shortLabel(sec) + (k === 0 ? "" : " (contd.)")]);
+          headers.push([colX(c), y, colW, shortLabel(sec) + (k === 0 ? "" : " (contd.)"), page]);
           y += SECTION_HEAD_H; needHeader = false;
         }
-        if (y + itemH > BODY_Y1) {
+        if (slot === 0 && y + itemH > BODY_Y1) {
           if (!nextCol()) return null;
-          headers.push([colX(c), y, colW, shortLabel(sec) + " (contd.)"]);
+          headers.push([colX(c), y, colW, shortLabel(sec) + " (contd.)", page]);
           y += SECTION_HEAD_H;
         }
-        if (isMcq) fields.push(mcqField(qno, sec.qtype, si, sec.options, colX(c), y + rowPitch / 2, colW, rowPitch));
+        if (isMcq) { put(mcqField(qno, sec.qtype, si, sec.options, colX(c), y + rowPitch / 2, colW, rowPitch)); y += itemH; }
         else {
-          const [w] = numericBlockSize(sec.columns, numPy);
-          fields.push(numericField(qno, sec.qtype, si, sec.columns, colX(c) + (colW - w) / 2, y + 0.4, numPy));
+          put(numericField(qno, sec.qtype, si, sec.columns, colX(c) + slot * slotW + (slotW - nw) / 2, y + 0.4, numPy, nx));
+          if (++slot === per) { slot = 0; y += itemH; }
         }
-        y += itemH; qno += 1;
+        qno += 1;
       }
+      if (slot) y += itemH;
       y += SECTION_GAP;
     }
-    return { fields, headers };
+    return { fields, headers, pages: page + 1 };
   }
   // ---------------------------------------------------------------- fixed "classic" sheets
   // Classic coaching-style OMR: 7-digit student ID + 4-digit test ID grids (rows 1..9,0),
@@ -196,12 +241,22 @@
     if (_geomCache.has(key)) return _geomCache.get(key);
     const tries = [];
     for (const [rp, py] of [[5.0, 3.7], [4.8, 3.6], [4.6, 3.5], [4.4, 3.4], [4.2, 3.3]])
-      for (const nc of (layout.mcqCols ? [layout.mcqCols] : [6, 5, 7])) tries.push([nc, rp, py]);
-    for (const [nc, rp, py] of tries) {
-      const res = flow(layout, nc, rp, py);
-      if (res) { res.fields.unshift(rollField()); _geomCache.set(key, res); return res; }
+      for (const nc of (layout.mcqCols ? [layout.mcqCols] : [6, 5, 7])) tries.push([nc, rp, py, NUM_PITCH_X]);
+    // a paper that does not fit one page continues on a second page (printed back to back);
+    // every page carries its own QR (page number) and roll number bubbles
+    // on two pages, start page 2 at a new subject (the split closest to half the questions), if that fits
+    const secs = layout.sections, half = totalQ(layout) / 2, splits = [];
+    for (let i = 1, n = secs[0].count; i < secs.length; n += secs[i].count, i++) if (secs[i].subject !== secs[i - 1].subject) splits.push([Math.abs(n - half), i]);
+    splits.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    const plans = [[1, -1], ...splits.map(([, i]) => [2, i]), [2, -1]];
+    for (const [pages, br] of plans) for (const [nc, rp, py, nx] of tries) {
+      const res = flow(layout, nc, rp, py, nx, pages, br);
+      if (res) {
+        for (let p = res.pages - 1; p >= 0; p--) res.fields.unshift(Object.assign(rollField(), { page: p }));
+        _geomCache.set(key, res); return res;
+      }
     }
-    throw new Error(`"${layout.title}" has too many questions for one OMR page (${totalQ(layout)} questions).`);
+    throw new Error(`"${layout.title}" has too many questions for two OMR pages (${totalQ(layout)} questions).`);
   }
   const totalQ = layout => layout.sections.reduce((a, s) => a + s.count, 0);
   function questionIndex(layout) {
@@ -210,15 +265,20 @@
     return out;
   }
   // custom patterns travel inside the QR code, so any sheet can be read back later without saved settings
-  const TCODE = { single: "S", multi: "M", integer: "I", decimal: "D" };
-  const TDECODE = { S: "single", M: "multi", I: "integer", D: "decimal" };
+  const TCODE = { single: "S", multi: "M", integer: "I", decimal: "D", digit: "G" };
+  const TDECODE = { S: "single", M: "multi", I: "integer", D: "decimal", G: "digit" };
+  // common subjects travel as one letter to keep the QR code small
+  const SUBJ_CODE = { PHYSICS: "P", CHEMISTRY: "C", MATHEMATICS: "M", BIOLOGY: "B", BOTANY: "O", ZOOLOGY: "Z", GENERAL: "G" };
+  const SUBJ_DECODE = Object.fromEntries(Object.entries(SUBJ_CODE).map(([k, v]) => [v, k]));
   function customCode(sections) {
-    return "C~" + sections.map(s => [s.subject.replace(/[^A-Z0-9 ]/gi, "").toUpperCase().slice(0, 14) || "GENERAL",
-      TCODE[s.qtype], s.count, s.marks.correct, s.marks.wrong].join("*")).join(",");
+    return "C~" + sections.map(s => [(n => SUBJ_CODE[n] || n)(s.subject.replace(/[^A-Z0-9 ]/gi, "").toUpperCase().slice(0, 14) || "GENERAL"),
+      s.qtype === "integer" && s.columns.length === 1 ? "G" : TCODE[s.qtype], s.count, s.marks.correct, s.marks.wrong].join("*")).join(",");
   }
   function customLayout(sections, title) {
-    const secs = sections.map(s => section(`${s.subject} - ${TYPE_LONG[s.qtype]}`, s.subject, s.qtype, s.count,
-      Object.assign({ correct: s.correct, wrong: s.wrong }, s.qtype === "multi" ? { partial: true } : {})));
+    const secs = sections.map(s => s.qtype === "digit"
+      ? section(`${s.subject} - single digit 0-9`, s.subject, "integer", s.count, { correct: s.correct, wrong: s.wrong }, null, ["d"])
+      : section(`${s.subject} - ${TYPE_LONG[s.qtype]}`, s.subject, s.qtype, s.count,
+        Object.assign({ correct: s.correct, wrong: s.wrong }, s.qtype === "multi" ? { partial: true } : {})));
     return { id: customCode(secs), title: title || "OMR ANSWER SHEET", sections: secs };
   }
   function getLayout(id) {
@@ -228,17 +288,19 @@
       const secs = id.slice(2).split(",").map(p => {
         const [subject, t, n, c, w] = p.split("*");
         if (!TDECODE[t] || !(+n > 0)) throw new Error("bad");
-        return { subject, qtype: TDECODE[t], count: +n, correct: +c, wrong: +w };
+        return { subject: SUBJ_DECODE[subject] || subject, qtype: TDECODE[t], count: +n, correct: +c, wrong: +w };
       });
-      return customLayout(secs, "CUSTOM TEST");
+      return customLayout(secs, "OMR ANSWER SHEET");
     } catch (e) { return null; }
   }
-  const qrPayload = (lid, test, roll, paper) => `OMR1|${lid}|${test}|1/1|${roll || ""}|${paper || ""}`;
+  const qrPayload = (lid, test, roll, paper, page = 1, pages = 1) => `OMR1|${lid}|${test}|${page}/${pages}|${roll || ""}|${paper || ""}`;
+  const pageCount = layout => (layout.classic ? 1 : buildGeometry(layout).pages || 1);
   function parseQr(t) {
     if (!t) return null;
     const p = t.split("|");
     if (p.length !== 6 || p[0] !== "OMR1") return null;
-    return { layout: p[1], test: p[2], roll: p[4], paper: p[5] };
+    const pg = /^(\d+)\/(\d+)$/.exec(p[3]);
+    return { layout: p[1], test: p[2], roll: p[4], paper: p[5], page: pg ? +pg[1] : 1 };
   }
 
   // ---------------------------------------------------------------- image helpers
@@ -437,8 +499,11 @@
     }
     const layout = getLayout(info.layout);
     if (!layout) { res.error = `unknown sheet type "${info.layout}"`; return res; }
-    const geom = buildGeometry(layout);
-    Object.assign(res, { layout: info.layout, test: info.test, roll: info.roll, paper: info.paper });
+    const geom = buildGeometry(layout), pages = geom.pages || 1;
+    if (pages > 1 && !info.page) { res.error = "QR code unreadable on a 2-page sheet, so the page number is unknown - re-scan"; return res; }
+    const pg = Math.min(pages, Math.max(1, info.page || 1));
+    const mine = geom.fields.filter(f => (f.page || 0) === pg - 1);
+    Object.assign(res, { layout: info.layout, test: info.test, roll: info.roll, paper: info.paper, page: pg, pages });
 
     // paper white level from the body area
     const vals = [];
@@ -448,14 +513,14 @@
 
     // pass 1: measure every bubble; pass 2: judge each against its own group's empty level
     const dark = new Map(), groups = {};
-    for (const f of geom.fields) for (const col of f.columns) for (const b of col) {
+    for (const f of mine) for (const col of f.columns) for (const b of col) {
       const d = darkness(g, map, b, white); dark.set(b, d); (groups[groupOf(f)] = groups[groupOf(f)] || []).push(d);
     }
     const base = {};
     for (const k in groups) { const a = groups[k].sort((p, q) => p - q); base[k] = Math.min(0.45, a[Math.floor(a.length * 0.5)]); }
     res.baseline = base;
     const ctx = { dark, base };
-    for (const f of geom.fields) readField(g, map, f, white, res, ctx);
+    for (const f of mine) readField(g, map, f, white, res, ctx);
     res.ok = true;
     return res;
   }
@@ -556,7 +621,29 @@
     }
     const seen = {};
     for (const r of rows) (seen[r.test + "|" + r.roll] = seen[r.test + "|" + r.roll] || []).push(r);
-    for (const k in seen) if (seen[k].length > 1) for (const r of seen[k]) r.issues.push(["roll", "same roll number on more than one sheet"]);
+    const out = [];
+    for (const k in seen) {
+      const list = seen[k], first = list[0];
+      const lay = getLayout && getLayout(first.layout), pages = lay && !lay.classic ? buildGeometry(lay).pages || 1 : 1;
+      const pgOf = r => r.page.page || 1, counts = {};
+      for (const r of list) counts[pgOf(r)] = (counts[pgOf(r)] || 0) + 1;
+      if (Object.values(counts).some(n => n > 1) || first.roll.startsWith("UNKNOWN-")) {
+        for (const r of list) {
+          if (list.length > 1) r.issues.push(["roll", "same roll number on more than one sheet"]);
+          if (pages > 1) r.issues.push(["sheet", `only page ${pgOf(r)} of ${pages} - the other page is not matched`]);
+          r.pages = [r.page]; out.push(r);
+        }
+        continue;
+      }
+      // pages of one student's 2-page sheet become one row
+      list.sort((a, b) => pgOf(a) - pgOf(b));
+      const row = Object.assign({}, first, { answers: {}, issues: [], pages: list.map(r => r.page), source: list.map(r => r.source).join(" + ") });
+      for (const r of list) { Object.assign(row.answers, r.answers); row.issues.push(...r.issues); }
+      row.issues = row.issues.filter((x, i, a) => a.findIndex(y => y[0] === x[0] && y[1] === x[1]) === i);
+      for (let p = 1; p <= pages; p++) if (!counts[p]) row.issues.push(["sheet", `page ${p} of ${pages} is missing - scan it too`]);
+      out.push(row);
+    }
+    rows.length = 0; rows.push(...out);
     for (const r of rows) r.status = r.issues.length ? "REVIEW" : "OK";
     rows.sort((a, b) => (a.test + a.roll.padStart(ROLL_DIGITS, "0")).localeCompare(b.test + b.roll.padStart(ROLL_DIGITS, "0")));
     return { rows, failed };
@@ -635,7 +722,7 @@
   const api = {
     PAGE_W, PAGE_H, MARKERS, MARKER_SIZE, QR_BOX, ROLL_DIGITS, ROLL_X0, ROLL_Y0, ROLL_PITCH_X, ROLL_PITCH_Y,
     NUM_PITCH_X, NUM_TITLE_H, NUM_BOX_H, TYPE_LONG, NUMERIC_COLUMNS, DEFAULT_MARKS,
-    PRESETS, section, buildGeometry, customLayout, getLayout, TCODE, questionIndex, totalQ, qrPayload, parseQr, rollField,
+    PRESETS, ADV_IDS, section, buildGeometry, pageCount, customLayout, getLayout, TCODE, questionIndex, totalQ, qrPayload, parseQr, rollField,
     readPage, combine, parseKey, markOne, scoreAll, FILLED, EMPTY,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.OMR = api;

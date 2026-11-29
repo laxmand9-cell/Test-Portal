@@ -600,7 +600,8 @@ app.get("/api/tests", auth, admin, wrap(async req => {
 }));
 async function saveTest(req, id) {
   const b = req.body || {};
-  const sheet = OMR.PRESETS[b.sheet] ? b.sheet : bad("Choose an OMR sheet type.");
+  const sheet = typeof b.sheet === "string" && b.sheet.length < 600 && OMR.getLayout(b.sheet) ? b.sheet : bad("Choose an OMR sheet type.");
+  try { OMR.buildGeometry(OMR.getLayout(sheet)); } catch (e) { bad("This pattern has too many questions for an OMR sheet."); }
   const code = str(b.code, 16).replace(/[^A-Za-z0-9_-]/g, "") || bad("Test code is needed (letters, digits, - or _).");
   const name = str(b.name, 100) || bad("Test name is needed.");
   const known = new Set((await qa("SELECT id FROM batches")).map(r => r.id));

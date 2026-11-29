@@ -201,3 +201,220 @@
   }
   window.DocxQ = { read, ommlToTex: el => tidy(m(el)) };
 })();
+
+// ====================================================================== writing .docx
+// Builds a Word file from questions. Maths (LaTeX) becomes real Word equations (editable in Word):
+// LaTeX -> MathML (KaTeX) -> Word's equation format (OMML). Pictures are embedded as PNG.
+(function () {
+  "use strict";
+  const X = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const NARY_OPS = new Set(["∑", "∏", "∫", "∬", "∭", "∮", "⋃", "⋂", "∐"]);
+  const el = n => n && n.nodeType === 1;
+  const kidsOf = n => [...n.childNodes].filter(el);
+  const txt = n => (n.textContent || "").replace(/⁡|⁢|⁣/g, "");
+  const run = (t, sty) => t ? `<m:r>${sty === "p" ? '<m:rPr><m:sty m:val="p"/></m:rPr>' : sty === "nor" ? "<m:rPr><m:nor/></m:rPr>" : ""}<m:t xml:space="preserve">${X(t)}</m:t></m:r>` : "";
+  const isOp = n => el(n) && n.localName === "mo" && NARY_OPS.has(txt(n).trim());
+  function row(list) {
+    let out = "";
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i];
+      const base = el(n) && ["msub", "msup", "msubsup", "munder", "mover", "munderover"].includes(n.localName) ? kidsOf(n)[0] : null;
+      if (isOp(n) || (base && isOp(base))) {
+        // a sum or integral takes the next item as what it applies to
+        const parts = isOp(n) ? [n] : kidsOf(n);
+        const ch = txt(parts[0]).trim(), lname = isOp(n) ? "" : n.localName;
+        let lo = "", hi = "";
+        if (lname === "msub" || lname === "munder") lo = mm(parts[1]);
+        else if (lname === "msup" || lname === "mover") hi = mm(parts[1]);
+        else if (lname === "msubsup" || lname === "munderover") { lo = mm(parts[1]); hi = mm(parts[2]); }
+        const next = list[i + 1]; if (next) i++;
+        out += `<m:nary><m:naryPr><m:chr m:val="${X(ch)}"/>${lo ? "" : '<m:subHide m:val="1"/>'}${hi ? "" : '<m:supHide m:val="1"/>'}</m:naryPr><m:sub>${lo}</m:sub><m:sup>${hi}</m:sup><m:e>${next ? mm(next) : ""}</m:e></m:nary>`;
+        continue;
+      }
+      out += mm(n);
+    }
+    return out;
+  }
+  function mm(n) {
+    if (!n) return "";
+    if (n.nodeType === 3) return run(n.nodeValue.trim());
+    if (!el(n)) return "";
+    const k = kidsOf(n), name = n.localName;
+    switch (name) {
+      case "math": case "mrow": case "mstyle": case "mpadded": case "mtd": case "merror": return row(k);
+      case "semantics": return k.length ? mm(k[0]) : "";
+      case "annotation": case "annotation-xml": case "mphantom": return "";
+      case "mi": { const t = txt(n); return run(t, t.length > 1 || n.getAttribute("mathvariant") === "normal" ? "p" : ""); }
+      case "mn": return run(txt(n), "p");
+      case "mo": return run(txt(n), "p");
+      case "mtext": case "ms": return run(txt(n), "nor");
+      case "mspace": return run(" ");
+      case "mfrac": { const bar = /^0(px|em|pt)?$/.test(n.getAttribute("linethickness") || "");
+        return `<m:f>${bar ? '<m:fPr><m:type m:val="noBar"/></m:fPr>' : ""}<m:num>${mm(k[0])}</m:num><m:den>${mm(k[1])}</m:den></m:f>`; }
+      // an empty base ({}^\circ) gets an invisible character, so Word shows no empty box
+      case "msup": return `<m:sSup><m:e>${base(k[0])}</m:e><m:sup>${mm(k[1])}</m:sup></m:sSup>`;
+      case "msub": return `<m:sSub><m:e>${base(k[0])}</m:e><m:sub>${mm(k[1])}</m:sub></m:sSub>`;
+      case "msubsup": return `<m:sSubSup><m:e>${base(k[0])}</m:e><m:sub>${mm(k[1])}</m:sub><m:sup>${mm(k[2])}</m:sup></m:sSubSup>`;
+      case "msqrt": return `<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e>${row(k)}</m:e></m:rad>`;
+      case "mroot": return `<m:rad><m:deg>${mm(k[1])}</m:deg><m:e>${mm(k[0])}</m:e></m:rad>`;
+      case "mover": {
+        const o = txt(k[1]).trim();
+        if (/^[‾¯_―─]$/.test(o)) return `<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e>${mm(k[0])}</m:e></m:bar>`;
+        if (n.getAttribute("accent") === "true" || /^[→⃗^ˆ~˜˙¨.→]$/.test(o)) {
+          const chr = { "→": "⃗", "⃗": "⃗", "^": "̂", "ˆ": "̂", "~": "̃", "˜": "̃", "˙": "̇", ".": "̇", "¨": "̈" }[o] || o;
+          return `<m:acc><m:accPr><m:chr m:val="${X(chr)}"/></m:accPr><m:e>${mm(k[0])}</m:e></m:acc>`;
+        }
+        if (o === "⏞") return `<m:groupChr><m:groupChrPr><m:chr m:val="⏞"/><m:pos m:val="top"/></m:groupChrPr><m:e>${mm(k[0])}</m:e></m:groupChr>`;
+        return `<m:limUpp><m:e>${mm(k[0])}</m:e><m:lim>${mm(k[1])}</m:lim></m:limUpp>`;
+      }
+      case "munder": {
+        const u = txt(k[1]).trim();
+        if (/^[‾¯_―─]$/.test(u)) return `<m:bar><m:barPr><m:pos m:val="bot"/></m:barPr><m:e>${mm(k[0])}</m:e></m:bar>`;
+        if (u === "⏟") return `<m:groupChr><m:e>${mm(k[0])}</m:e></m:groupChr>`;
+        return `<m:limLow><m:e>${mm(k[0])}</m:e><m:lim>${mm(k[1])}</m:lim></m:limLow>`;
+      }
+      case "munderover": return `<m:limUpp><m:e><m:limLow><m:e>${mm(k[0])}</m:e><m:lim>${mm(k[1])}</m:lim></m:limLow></m:e><m:lim>${mm(k[2])}</m:lim></m:limUpp>`;
+      case "mtable": return `<m:m>${k.filter(r => r.localName === "mtr" || r.localName === "mlabeledtr").map(r => `<m:mr>${kidsOf(r).map(c => `<m:e>${mm(c)}</m:e>`).join("")}</m:mr>`).join("")}</m:m>`;
+      case "menclose": return `<m:borderBox><m:e>${row(k)}</m:e></m:borderBox>`;
+      default: return row(k);
+    }
+  }
+  function base(n) { const x = mm(n); return x.includes("<m:t") ? x : run("\u200b"); }
+  function texToOmml(tex, display) {
+    let html;
+    try { html = window.katex.renderToString(tex, { output: "mathml", throwOnError: false, displayMode: !!display }); } catch (e) { return null; }
+    const doc = new DOMParser().parseFromString(html, "text/html"), math = doc.querySelector("math");
+    if (!math) return null;
+    return `<m:oMath>${mm(math)}</m:oMath>`;
+  }
+
+  // ---------------------------------------------------------------- text runs and paragraphs
+  const MATH = /\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]|\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g;
+  const rText = (t, f = {}) => t ? `<w:r>${rPr(f)}<w:t xml:space="preserve">${X(t)}</w:t></w:r>` : "";
+  function rPr(f) {
+    const p = [];
+    if (f.b) p.push("<w:b/>"); if (f.i) p.push("<w:i/>"); if (f.u) p.push('<w:u w:val="single"/>');
+    if (f.va) p.push(`<w:vertAlign w:val="${f.va}"/>`); if (f.sz) p.push(`<w:sz w:val="${f.sz}"/>`); if (f.color) p.push(`<w:color w:val="${f.color}"/>`);
+    return p.length ? `<w:rPr>${p.join("")}</w:rPr>` : "";
+  }
+  // a run of text that may hold maths; returns { inline: xml, blocks: [display maths as own paragraphs] }
+  function mixed(text, f) {
+    let out = "", last = 0, m; MATH.lastIndex = 0;
+    const s = String(text || "");
+    while ((m = MATH.exec(s))) {
+      out += rText(s.slice(last, m.index), f);
+      const display = m[2] != null || m[3] != null, tex = (m[1] ?? m[2] ?? m[3] ?? m[4]).trim();
+      const om = texToOmml(tex, display);
+      out += om ? (display ? `</w:p><w:p><w:pPr><w:jc w:val="center"/></w:pPr><m:oMathPara>${om}</m:oMathPara></w:p><w:p>` : om) : rText(m[0], f);
+      last = m.index + m[0].length;
+    }
+    return out + rText(s.slice(last), f);
+  }
+
+  function writer() {
+    const body = [], media = [];
+    let rid = 10;
+    const P = (inner, ppr = "") => body.push(`<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ""}${inner}</w:p>`.replace(/<w:p>(<w:pPr>[^]*?<\/w:pPr>)?<\/w:p>/g, m => m));
+    async function picture(src, widthPx) {
+      try {
+        const img = new Image(); img.crossOrigin = "anonymous"; img.src = src; await img.decode();
+        let w = widthPx || img.naturalWidth, hgt = Math.round(img.naturalHeight * w / img.naturalWidth);
+        if (w > 600) { hgt = Math.round(hgt * 600 / w); w = 600; }
+        const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
+        const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0);
+        const blob = await new Promise(r => c.toBlob(r, "image/png"));
+        const id = "rId" + (++rid), name = `image${media.length + 1}.png`;
+        media.push({ id, name, blob });
+        const cx = w * 9525, cy = hgt * 9525, n = media.length;
+        return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${n}" name="Picture ${n}"/>` +
+          `<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">` +
+          `<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${n}" name="${name}"/><pic:cNvPicPr/></pic:nvPicPr>` +
+          `<pic:blipFill><a:blip r:embed="${id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>` +
+          `</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+      } catch (e) { return rText("[picture could not be added]", { i: true, color: "999999" }); }
+    }
+    // HTML question content (imported banks) -> paragraphs
+    async function htmlBlocks(html, prefix) {
+      const doc = new DOMParser().parseFromString(`<div>${html || ""}</div>`, "text/html"), root = doc.body.firstChild;
+      const out = []; let cur = "";
+      let first = prefix ? rText(prefix, { b: true }) : "";
+      // a paragraph is written only when it holds something (text, maths, a picture); the question number joins the first one
+      const solid = x => /<m:oMath|<w:drawing|<w:br\/>/.test(x) || /<w:t[^>]*>[^<]*[^\s<]/.test(x);
+      const flush = () => { if (solid(cur)) { out.push(`<w:p>${first}${cur}</w:p>`); first = ""; } cur = ""; };
+      async function inline(n, f) {
+        for (const c of [...n.childNodes]) {
+          if (c.nodeType === 3) { cur += mixed(c.nodeValue.replace(/\s+/g, " "), f); continue; }
+          if (!el(c)) continue;
+          const t = c.tagName;
+          if (t === "SPAN" && c.classList.contains("math")) {
+            const s = c.textContent.trim(), disp = c.classList.contains("display") || /^\\\[/.test(s);
+            if (disp) { if (first && !solid(cur)) { out.push(`<w:p>${first}</w:p>`); first = ""; } flush(); const om = texToOmml(s.replace(/^\\\[|\\\]$/g, "").replace(/^\\\(|\\\)$/g, ""), true); out.push(`<w:p><w:pPr><w:jc w:val="center"/></w:pPr>${om ? `<m:oMathPara>${om}</m:oMathPara>` : rText(s)}</w:p>`); }
+            else cur += mixed(s, f);
+            continue;
+          }
+          if (t === "BR") { cur += "<w:r><w:br/></w:r>"; continue; }
+          if (t === "IMG") { const w = /width:(\d+)px/.exec(c.getAttribute("style") || ""); cur += await picture(c.getAttribute("src"), w ? +w[1] : 0); continue; }
+          if (t === "TABLE") { flush(); out.push(await table(c)); continue; }
+          if (["P", "DIV", "LI", "TR", "UL", "OL", "THEAD", "TBODY"].includes(t)) { flush(); await inline(c, f); flush(); continue; }
+          const g = Object.assign({}, f);
+          if (t === "B" || t === "STRONG") g.b = true; if (t === "I" || t === "EM") g.i = true; if (t === "U") g.u = true;
+          if (t === "SUP") g.va = "superscript"; if (t === "SUB") g.va = "subscript";
+          await inline(c, g);
+        }
+      }
+      async function table(tb) {
+        const rows = [...tb.querySelectorAll("tr")];
+        let xml = '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders>' + ["top", "left", "bottom", "right", "insideH", "insideV"].map(s => `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="999999"/>`).join("") + "</w:tblBorders></w:tblPr>";
+        for (const r of rows) {
+          xml += "<w:tr>";
+          for (const cell of r.querySelectorAll("td,th")) {
+            const inner = await htmlBlocks(cell.innerHTML);
+            xml += `<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr>${inner.join("") || "<w:p/>"}</w:tc>`;
+          }
+          xml += "</w:tr>";
+        }
+        return xml + "</w:tbl><w:p/>";
+      }
+      await inline(root, {});
+      flush();
+      if (first) out.unshift(`<w:p>${first}</w:p>`);
+      return out;
+    }
+    // plain text with LaTeX -> paragraphs (one per line)
+    function textBlocks(text, prefix) {
+      const lines = String(text || "").split(/\r?\n/);
+      return lines.map((l, i) => `<w:p>${i === 0 && prefix ? rText(prefix, { b: true }) : ""}${mixed(l)}</w:p>`);
+    }
+    const api = {
+      heading(t, size = 32, center = false) { P(rText(t, { b: true, sz: size }), (center ? '<w:jc w:val="center"/>' : "") + '<w:spacing w:after="80"/>'); },
+      line(t, f = {}, ppr = "") { P(rText(t, f), ppr); },
+      runs(xml, ppr = "") { P(xml, ppr); },
+      gap() { body.push("<w:p/>"); },
+      pageBreak() { body.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>'); },
+      rule() { body.push('<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="888888"/></w:pBdr></w:pPr></w:p>'); },
+      // a question's content: fmt "html" (imported) or plain text with LaTeX
+      async content(text, fmt, prefix) { const bl = fmt === "html" ? await htmlBlocks(text, prefix) : textBlocks(text, prefix); body.push(...(bl.length ? bl : prefix ? [`<w:p>${rText(prefix, { b: true })}</w:p>`] : [])); },
+      async image(src, w) { body.push(`<w:p>${await picture(src, w)}</w:p>`); },
+      table(rows) { // simple grid of text cells
+        body.push('<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders>' + ["top", "left", "bottom", "right", "insideH", "insideV"].map(s => `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="999999"/>`).join("") + "</w:tblBorders></w:tblPr>" +
+          rows.map(r => `<w:tr>${r.map(c => `<w:tc><w:tcPr><w:tcW w:w="1100" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr>${rText(String(c.t ?? c), c.b ? { b: true } : {})}</w:p></w:tc>`).join("")}</w:tr>`).join("") + "</w:tbl>");
+        body.push("<w:p/>");
+      },
+      async save(footer) {
+        const zip = new window.JSZip();
+        const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
+        const clean = body.join("").replace(/<w:p><\/w:p>/g, "<w:p/>");
+        zip.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>${footer ? '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>' : ""}</Types>`);
+        zip.file("_rels/.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+        zip.file("word/_rels/document.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>${footer ? '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>' : ""}${media.map(m => `<Relationship Id="${m.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${m.name}"/>`).join("")}</Relationships>`);
+        zip.file("word/styles.xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="60" w:line="264" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>');
+        if (footer) zip.file("word/footer1.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="16"/><w:color w:val="666666"/></w:rPr><w:t xml:space="preserve">${X(footer)}  ·  Page </w:t></w:r><w:r><w:rPr><w:sz w:val="16"/><w:color w:val="666666"/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:fldChar w:fldCharType="end"/></w:r></w:p></w:ftr>`);
+        for (const m of media) zip.file("word/media/" + m.name, m.blob);
+        zip.file("word/document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${NS}><w:body>${clean}<w:sectPr>${footer ? '<w:footerReference w:type="default" r:id="rId2"/>' : ""}<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="850" w:right="850" w:bottom="850" w:left="850" w:header="400" w:footer="400" w:gutter="0"/></w:sectPr></w:body></w:document>`);
+        return zip.generateAsync({ type: "blob", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+      },
+    };
+    return api;
+  }
+  window.DocxQ = Object.assign(window.DocxQ || {}, { writer, texToOmml });
+})();

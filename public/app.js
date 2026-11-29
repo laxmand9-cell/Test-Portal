@@ -854,6 +854,68 @@
     neet: ["Physics", "Chemistry", "Botany", "Zoology"], portal: [] };
   const SUBJ_ORDER = ["physics", "chemistry", "mathematics", "maths", "biology", "botany", "zoology"];
   const bankView = { bank: "main", pyq: "1", subject: "", chapter: "" };
+  // ---- Word downloads: question bank (filtered questions) and question papers
+  async function wordTools() {
+    if (!katexCss) { katexCss = h("link", { rel: "stylesheet", href: "/vendor/katex/katex.min.css" }); document.head.append(katexCss); }
+    await need("jszip", "katex", "docx");
+    return window.DocxQ.writer();
+  }
+  const fileSafe = t => String(t).replace(/[^\w\- ]+/g, " ").replace(/\s+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "questions";
+  async function writeQuestion(W, q, no, o) {
+    await W.content(q.text || "", q.fmt, `${no}. `);
+    if (q.image) await W.image(q.image);
+    if ((q.qtype === "single" || q.qtype === "multi") && (q.options || []).some(Boolean))
+      for (let k = 0; k < 4; k++) if (q.options[k]) await W.content(q.options[k], q.fmt, `(${o.letters ? o.letters[k] : "ABCD"[k]}) `);
+    if (o.answer) W.runs(`<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Answer: </w:t></w:r><w:r><w:t>${String(o.answer).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</w:t></w:r>`);
+    if (o.sol && q.solution) await W.content(q.solution, q.fmt, "Solution: ");
+    if (o.tags) { if (q.chapter) W.line(`Chapter: ${q.chapter}`, { sz: 18, color: "666666" }); if (q.topic) W.line(`Topic: ${q.topic}`, { sz: 18, color: "666666" }); W.line(`Level: ${q.difficulty || "Medium"}`, { sz: 18, color: "666666" }); }
+    W.gap();
+  }
+  function wordBox(matching, params, title) {
+    if (!matching) { toast("No questions to download. Change the filters first."); return; }
+    const MAX = 300;
+    modal((b, close) => {
+      const ansSel = h("select", { id: "wd-ans" }, [["each", "Under each question"], ["end", "As an answer key at the end"], ["none", "Leave out (worksheet for students)"]].map(([v, t]) => h("option", { value: v }, t)));
+      const sol = h("input", { type: "checkbox", id: "wd-sol", checked: true }), tags = h("input", { type: "checkbox", id: "wd-tags" });
+      const err = h("p", { class: "err small" }), go = h("button", { class: "btn gold", type: "submit" }, "Download Word");
+      ansSel.onchange = () => { sol.disabled = ansSel.value === "none"; if (sol.disabled) sol.checked = false; };
+      b.append(h("form", { style: "display:grid;gap:12px", onsubmit: async e => {
+          e.preventDefault(); go.disabled = true; err.textContent = "";
+          try {
+            const W = await wordTools(), n = Math.min(matching, MAX), qs = [];
+            for (let off = 0; off < n; off += 50) {
+              go.textContent = `Collecting ${Math.min(off + 50, n)} of ${n}…`;
+              const p = new URLSearchParams(params); p.set("full", "1"); p.set("limit", 50); p.set("offset", off);
+              qs.push(...(await GET("/api/questions?" + p)).rows);
+            }
+            qs.length = Math.min(qs.length, n);
+            W.heading(title || "Question bank", 30); W.line(`${qs.length} questions`, { color: "666666" }); W.rule();
+            for (let i = 0; i < qs.length; i++) {
+              if (i % 10 === 0) go.textContent = `Writing ${i + 1}–${Math.min(i + 10, qs.length)} of ${qs.length}…`;
+              const q = qs[i];
+              await writeQuestion(W, q, `Q${i + 1}`, { answer: ansSel.value === "each" ? q.answer : "", sol: sol.checked && ansSel.value === "each", tags: tags.checked });
+            }
+            if (ansSel.value === "end") {
+              W.pageBreak(); W.heading("Answer key", 28);
+              const cells = qs.map((q, i) => [{ t: `Q${i + 1}`, b: true }, q.answer]);
+              const rows = []; for (let i = 0; i < cells.length; i += 5) rows.push(cells.slice(i, i + 5).flat());
+              W.table(rows);
+              if (sol.checked) { W.heading("Solutions", 28); for (let i = 0; i < qs.length; i++) if (qs[i].solution) await W.content(qs[i].solution, qs[i].fmt, `Q${i + 1}. `); }
+            }
+            go.textContent = "Saving…";
+            download(fileSafe(title) + ".docx", await W.save(title));
+            close(); toast(`Word file with ${qs.length} questions downloaded`);
+          } catch (x) { err.textContent = x.message || "The Word file could not be made."; go.disabled = false; go.textContent = "Download Word"; }
+        } },
+        h("h2", {}, "Download as Word"),
+        h("p", { style: "margin:0" }, matching > MAX ? h("span", {}, `${matching} questions match your filters. The first ${MAX} will be downloaded; choose a chapter to narrow it.`) : `${matching} question${matching === 1 ? "" : "s"} (everything matching your filters).`),
+        field("Answers", ansSel), h("label", { class: "chk-line small" }, sol, "Include solutions"),
+        h("label", { class: "chk-line small" }, tags, "Add Chapter / Topic / Level lines (so the file can be uploaded back after editing)"),
+        h("p", { class: "small muted", style: "margin:0" }, "Maths comes out as Word equations you can edit in Word. Diagrams come out as pictures."), err,
+        h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+    });
+  }
+
   route(/^\/bank$/, async view => {
     const V = bankView;
     const chap = h("select", { id: "qb-chapter", "aria-label": "Chapter" });
@@ -895,10 +957,18 @@
       if (!keepPage) page = 0;
       fillTypes();
       const n = +size.value, jee = V.bank !== "portal";
-      const p = new URLSearchParams(Object.entries({ bank: V.bank, pyq: jee ? V.pyq : "", subject: V.subject, chapter: V.chapter, qtype: typ.value.startsWith("style:") ? "" : typ.value, qstyle: typ.value.startsWith("style:") ? typ.value.slice(6) : "", difficulty: dif.value,
-        year: jee && V.pyq === "1" ? yr.value : "", paper: jee ? "" : paper.value, q: q.value.trim() }).filter(([, v]) => v));
+      const p = params();
       p.set("limit", n); p.set("offset", page * n); p.set("full", "1");
       const r = await GET("/api/questions?" + p), F = r.facets;
+      void jee; return drawLoaded(r, F, n, keepPage);
+    }
+    function params() {
+      const jee = V.bank !== "portal";
+      return new URLSearchParams(Object.entries({ bank: V.bank, pyq: jee ? V.pyq : "", subject: V.subject, chapter: V.chapter, qtype: typ.value.startsWith("style:") ? "" : typ.value, qstyle: typ.value.startsWith("style:") ? typ.value.slice(6) : "", difficulty: dif.value,
+        year: jee && V.pyq === "1" ? yr.value : "", paper: jee ? "" : paper.value, q: q.value.trim() }).filter(([, v]) => v));
+    }
+    function drawLoaded(r, F, n, keepPage) {
+      const jee = V.bank !== "portal";
       tabsBox.replaceChildren(...BANK_TABS.map(([k, t]) => h("button", { type: "button", role: "tab", class: V.bank === k ? "on" : "", "aria-selected": String(V.bank === k), onclick: () => pick("bank", k) },
         h("b", {}, t), h("span", {}, `${(F.banks || {})[k] || 0} questions`))));
       const pc = F.pyq_counts || {};
@@ -929,6 +999,7 @@
     let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => load(false), 300); };
     show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Question bank"), h("p", { class: "sub" }, "Choose a bank, then PYQ or Non-PYQ, subject and chapter.")),
       h("div", { class: "row" }, h("button", { class: "btn ghost", type: "button", onclick: () => findDuplicates(() => load(true)) }, "Find duplicates"),
+        h("button", { class: "btn ghost", type: "button", onclick: () => wordBox(matching, params(), [BANK_TABS.find(b => b[0] === V.bank)[1], V.subject && nice(V.subject), V.chapter && V.chapter !== "__none" ? V.chapter : ""].filter(Boolean).join(" · ")) }, "Download Word"),
         h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
       packsCard(() => load(false)), tabsBox,
       h("div", { class: "card bank-card" }, h("div", { class: "row", style: "align-items:center" }, pyqBox, paper), subjBox,
@@ -1964,6 +2035,62 @@ Chapter: Laws of Motion` });
       });
       return h("section", { class: "pp-page pp-break" }, head("Solutions"), cols);
     }
+    // the same paper as an editable Word file: what is ticked above (paper, answer key, solutions)
+    async function paperWord(btn) {
+      if (!opt.paper && !opt.key && !opt.sol) { toast("Tick what to include first"); return; }
+      const label = btn.textContent; btn.disabled = true; btn.textContent = "Making Word file…";
+      try {
+        const W = await wordTools();
+        const top = () => { W.heading(S.institute || "Question paper", 30, true); if (S.tagline) W.line(S.tagline, { color: "555555" }, '<w:jc w:val="center"/>');
+          W.line(`${T.name}  ·  ${T.code}${T.test_date ? "  ·  " + fmtDate(T.test_date) : ""}`, { b: true }, '<w:jc w:val="center"/>'); };
+        const idx = []; let qn = 1; P.sections.forEach(s => { idx.push([s, qn, qn + s.count - 1]); qn += s.count; });
+        let started = false;
+        if (opt.paper) {
+          top(); started = true;
+          W.line(`Time: ${hours}     Maximum marks: ${maxMarks}     Questions: ${total}`, {}, '<w:jc w:val="center"/>');
+          W.line("Name: ______________________________     Roll No.: ______________", {}, '<w:spacing w:before="160" w:after="160"/>');
+          W.line("Instructions", { b: true });
+          idx.forEach(([s, a, b], i) => W.line(`${i + 1}. Q${a}–Q${b} (${s.name}): ${markLine(s)}.`, { sz: 20 }));
+          (S.instructions || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean).forEach((x, i) => W.line(`${idx.length + i + 1}. ${x}`, { sz: 20 }));
+          W.rule();
+          for (const [s, a, b] of idx) {
+            W.line(`${s.name}  ·  Q${a}–Q${b}  ·  ${markLine(s)}`, { b: true, sz: 24 }, '<w:shd w:val="clear" w:color="auto" w:fill="EEF1F6"/><w:spacing w:before="200" w:after="120"/>');
+            for (let n = a; n <= b; n++) {
+              btn.textContent = `Writing question ${n} of ${total}…`;
+              const qq = byNo[n];
+              if (!qq) { W.line(`${n}. Question not picked yet.`, { i: true, color: "999999" }); continue; }
+              await writeQuestion(W, qq, String(n), { letters: s.options === "1234" ? "1234" : "ABCD" });
+            }
+          }
+          W.line("— End of question paper —", { i: true, color: "666666" }, '<w:jc w:val="center"/>');
+        }
+        if (opt.key) {
+          if (started) W.pageBreak(); top(); started = true; W.heading("Answer key", 28, true);
+          const cells = []; let q = 1;
+          P.sections.forEach(s => { for (let i = 0; i < s.count; i++, q++) cells.push({ t: String(q), b: true }, ans(s, T.answer_key[q])); });
+          const rows = []; for (let i = 0; i < cells.length; i += 10) rows.push(cells.slice(i, i + 10));
+          W.table(rows);
+        }
+        if (opt.sol) {
+          if (started) W.pageBreak(); top(); W.heading("Solutions", 28, true);
+          let q = 1;
+          for (const s of P.sections) {
+            W.line(s.name, { b: true, sz: 24 }, '<w:spacing w:before="200"/>');
+            for (let i = 0; i < s.count; i++, q++) {
+              btn.textContent = `Writing solution ${q} of ${total}…`;
+              const qq = byNo[q];
+              W.runs(`<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">${q}.  Answer: ${String(ans(s, T.answer_key[q])).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</w:t></w:r>`);
+              if (qq && qq.solution) await W.content(qq.solution, qq.fmt); else W.line("No solution in the bank.", { i: true, color: "999999" });
+              W.gap();
+            }
+          }
+        }
+        btn.textContent = "Saving…";
+        download(`${fileSafe(T.code + " " + T.name)}.docx`, await W.save(`${T.code}`));
+        toast("Word file downloaded");
+      } catch (x) { toast(x.message || "The Word file could not be made."); }
+      btn.disabled = false; btn.textContent = label;
+    }
     const out = h("div", { class: "pp-out" });
     const pageStyle = h("style", {});
     function draw() {
@@ -1982,7 +2109,8 @@ Chapter: Laws of Motion` });
         sel("pp-cols", "Layout", [["2", "2 columns (saves paper)"], ["1", "1 column"]], "cols"),
         sel("pp-size", "Text size", [["10", "Small"], ["10.5", "Medium"], ["11.5", "Large"]], "size"),
         chk("pp-tags", "Show exam & year with questions", "tags"),
-        h("button", { class: "btn gold", type: "button", onclick: () => window.print() }, "Print / Save as PDF")),
+        h("button", { class: "btn gold", type: "button", onclick: () => window.print() }, "Print / Save as PDF"),
+        h("button", { class: "btn", type: "button", onclick: e => paperWord(e.currentTarget) }, "Download Word")),
       h("p", { class: "small muted", style: "margin:0" }, missing ? h("span", { class: "err" }, `${missing} question${missing === 1 ? " is" : "s are"} not picked yet. `) : null,
         "In the print window choose A4, print on both sides, and turn off “Headers and footers”. ",
         state.me.role === "central" ? h("a", { href: "#/settings/paper" }, S.institute || S.logo ? "Change logo and heading" : "Add your logo and institute name") : null));

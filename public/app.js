@@ -4,7 +4,7 @@
   // Heavy tools (scanning, PDF, Excel) load only on the admin screens that use them, so student phones download little.
   const LIBS = { jsqr: "/vendor/jsQR.js", qrcode: "/vendor/qrcode.js", jspdf: "/vendor/jspdf.umd.min.js", jszip: "/vendor/jszip.min.js",
     pdf: "/vendor/pdf.min.js", pdfworker: "/vendor/pdf.worker.min.js", xlsx: "/vendor/xlsx.full.min.js",
-    katex: "/vendor/katex/katex.min.js", katexauto: "/vendor/katex/auto-render.min.js", exam: "/exam.js", importer: "/import.js" };
+    katex: "/vendor/katex/katex.min.js", katexauto: "/vendor/katex/auto-render.min.js", exam: "/exam.js", importer: "/import.js", docx: "/docx.js" };
   const libLoads = {};
   const loadLib = k => (libLoads[k] = libLoads[k] || new Promise((res, rej) => {
     const s = document.createElement("script"); s.src = LIBS[k];
@@ -1205,6 +1205,7 @@
     const lines = String(src || "").replace(/\r/g, "").split("\n");
     const START = /^\s*(?:Q(?:uestion)?\s*\.?\s*(\d+)\s*[.):-]?|(\d+)\s*[.)])\s*(.*)$/i;
     const FIELD = /^\s*(answer|ans|key|solution|sol|explanation|diagram|image|figure|fig|chapter|topic|type|level|difficulty|subject|exam)\s*[:\-–]\s*(.*)$/i;
+    const FIELD2 = /^\s*(answer|ans|sol|solution)\s*[.)]?\s+(\S.*)$/i;   // "Ans. (B)", "Sol. Using ..."
     const OPT = /^\s*\(?([A-Da-d])\s*[).]\s*(.*)$/;
     const out = []; let cur = null, where = "text";
     const push = () => { if (cur) out.push(cur); };
@@ -1217,7 +1218,7 @@
         if (!/\(A\)/.test(line)) { cur.text = line; continue; }
       }
       if (!cur) { if (line.trim()) { cur = { no: "", text: line, options: [], answer: "", solution: "" }; where = "text"; } continue; }
-      const fd = FIELD.exec(line);
+      const fd = FIELD.exec(line) || FIELD2.exec(line);
       if (fd) {
         const k = fd[1].toLowerCase(), v = fd[2].trim();
         if (/^(answer|ans|key)$/.test(k)) { cur.answer = v; where = "answer"; }
@@ -1278,7 +1279,40 @@ Chapter: Laws of Motion` });
     const picsNote = h("span", { class: "small muted" });
     const pics = new Map();
     picsIn.onchange = () => { for (const f of picsIn.files) pics.set(f.name.toLowerCase(), f); picsNote.textContent = `${pics.size} picture${pics.size === 1 ? "" : "s"} chosen: ${[...pics.keys()].slice(0, 6).join(", ")}${pics.size > 6 ? "…" : ""}`; picsIn.value = ""; };
-    let mode = "text", sheetRows = null, items = [];
+    let mode = "word", sheetRows = null, items = [], picsCard = null;
+    // ---- Word file: equations become LaTeX, pictures are uploaded and placed where they were
+    const wordIn = h("input", { type: "file", id: "bk-word", accept: ".docx" }), wordNote = h("p", { class: "small" });
+    let word = null;
+    wordIn.onchange = async () => {
+      const f = wordIn.files[0]; if (!f) return; word = null; wordNote.textContent = "Reading the Word file…";
+      try {
+        await need("jszip", "docx");
+        const r = await window.DocxQ.read(await f.arrayBuffer());
+        wordNote.textContent = "Uploading pictures…";
+        r.links = [];
+        for (const im of r.images) {
+          if (!im.ok) { r.links.push(null); continue; }
+          try { r.links.push((await POST("/api/images", { data: await shrinkImage(im.blob) })).url); } catch (e) { r.links.push(null); }
+        }
+        word = r;
+        const bad = r.links.filter(x => !x).length;
+        wordNote.textContent = `Read ${f.name}: ${r.equations} equation${r.equations === 1 ? "" : "s"}, ${r.images.length} picture${r.images.length === 1 ? "" : "s"}` +
+          (bad ? ` (${bad} in an old Windows picture format that browsers can't show — see the red questions)` : "") +
+          (r.oldEquations ? `. ${r.oldEquations} old-style equation object${r.oldEquations === 1 ? "" : "s"} (MathType / Equation 3.0) found: these come in as pictures, or not at all.` : ".") + " Now press Check questions.";
+      } catch (x) { wordNote.textContent = "This Word file could not be read. Save it as .docx (Word 2007 or newer) and try again."; }
+    };
+    const esc = t => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const IMG_TOKEN = /\[\[img:(\d+)(?::(\d+))?\]\]/g;
+    const wordHtml = (t, inline, probs) => {
+      const one = line => esc(line).replace(IMG_TOKEN, (_, i, w) => { const u = word.links[+i]; if (!u) { probs.push(`picture "${word.images[+i].name}" is in a format browsers can't show (save it as PNG in Word)`); return ""; } return `<img class="qf" src="${u}" alt="Figure"${w ? ` style="width:${w}px"` : ""}>`; }).trim();
+      const ls = String(t || "").split("\n").map(one).filter(Boolean);
+      return inline ? ls.join("<br>") : ls.map(l => `<p>${l}</p>`).join("\n");
+    };
+    const wordPane = h("div", { hidden: true },
+      h("p", { class: "small" }, "Upload the Word file as it is. Equations made with Word's equation tool (Insert → Equation) are turned into LaTeX, pictures are placed where they are in the file, and Word's own numbering (1. 2. 3. / (a) (b)) is read too."),
+      h("div", { class: "bk-help small" }, h("b", {}, "The file should follow the same pattern: "), "each question starting with Q1. or 1., options (A)–(D) (on separate lines, on one line, or in a table), then ", h("code", { class: "no-math" }, "Answer: B"),
+        " and optionally ", h("code", { class: "no-math" }, "Solution:"), ", ", h("code", { class: "no-math" }, "Chapter:"), ", ", h("code", { class: "no-math" }, "Level:"), " lines. If the answers are not in the file, add the Answer lines first."),
+      field("Word file (.docx)", wordIn), wordNote);
     const tabs = h("div", { class: "seg", role: "group", "aria-label": "How to upload" });
     const textPane = h("div", {}, h("div", { class: "bk-help small" },
       h("b", {}, "Pattern: "), "start each question with ", h("code", { class: "no-math" }, "Q1."), " or ", h("code", { class: "no-math" }, "1."), ", options on lines ", h("code", { class: "no-math" }, "(A) … (D)"),
@@ -1300,17 +1334,28 @@ Chapter: Laws of Motion` });
       catch (x) { toast("That file could not be read"); sheetRows = null; }
     };
     const drawTabs = () => {
-      tabs.replaceChildren(...[["text", "Type or paste"], ["sheet", "Excel sheet"]].map(([k, t]) => h("button", { type: "button", class: mode === k ? "on" : "", "aria-pressed": String(mode === k), onclick: () => { mode = k; drawTabs(); } }, t)));
-      textPane.hidden = mode !== "text"; sheetPane.hidden = mode !== "sheet";
+      tabs.replaceChildren(...[["word", "Word file"], ["text", "Type or paste"], ["sheet", "Excel sheet"]].map(([k, t]) => h("button", { type: "button", class: mode === k ? "on" : "", "aria-pressed": String(mode === k), onclick: () => { mode = k; drawTabs(); } }, t)));
+      textPane.hidden = mode !== "text"; sheetPane.hidden = mode !== "sheet"; wordPane.hidden = mode !== "word"; if (picsCard) picsCard.hidden = mode === "word";
     };
     drawTabs();
     const result = h("div"), err = h("p", { class: "err small" });
     const common = () => ({ subject: subject.value, chapter: chapter.value.trim(), topic: topic.value.trim(), difficulty: level.value, exam: exam.value.trim(), bank: bank.value });
     function check() {
       err.textContent = "";
-      const raw = mode === "text" ? parseBulkText(pasteBox.value) : sheetRows ? parseBulkSheet(sheetRows) : [];
-      if (!raw.length) { err.textContent = mode === "text" ? "Nothing to read yet. Paste questions in the box." : "Choose the Excel file first."; show(result); return; }
-      items = raw.map(q => bulkFinish(q, common()));
+      if (mode === "word" && !word) { err.textContent = "Choose the Word file first (and wait until it says it has been read)."; show(result); return; }
+      const raw = mode === "text" ? parseBulkText(pasteBox.value) : mode === "word" ? parseBulkText(word.text) : sheetRows ? parseBulkSheet(sheetRows) : [];
+      if (!raw.length) { err.textContent = mode === "text" ? "Nothing to read yet. Paste questions in the box." : mode === "word" ? "No questions found in the Word file. Each question should start with Q1. or 1." : "Choose the Excel file first."; show(result); return; }
+      items = raw.map(q => {
+        if (mode !== "word") return bulkFinish(q, common());
+        const probs = [], hasImg = IMG_TOKEN.test(q.text); IMG_TOKEN.lastIndex = 0;
+        const out = bulkFinish(Object.assign({}, q, { text: q.text.replace(IMG_TOKEN, "").trim() || (hasImg ? "(see figure)" : ""), options: (q.options || []).map(o => (o || "").replace(IMG_TOKEN, "▣")) }), common());
+        out.fmt = "html";
+        out.text = wordHtml(q.text, false, probs);
+        if (out.options.length) out.options = [0, 1, 2, 3].map(i => wordHtml((q.options || [])[i] || "", true, probs));
+        out.solution = wordHtml(q.solution, false, probs);
+        out.problems.push(...new Set(probs));
+        return out;
+      });
       for (const q of items) if (q.diagram && !pics.has(String(q.diagram).trim().toLowerCase())) q.problems.push(`picture "${q.diagram}" not chosen`);
       drawResult();
     }
@@ -1321,13 +1366,13 @@ Chapter: Laws of Motion` });
         h("div", { class: "head" }, h("div", {}, h("h2", {}, `${items.length} question${items.length === 1 ? "" : "s"} read`),
           h("p", { class: bad.length ? "err small" : "small muted", style: "margin:0" }, bad.length ? `${bad.length} need fixing (marked red). Fix them in the box above and check again.` : "All look fine. Check the maths and pictures below, then save.")), save),
         h("div", { class: "bk-list" }, items.map((q, i) => h("div", { class: "bk-item" + (q.problems.length ? " bad" : "") },
-          h("div", { class: "bk-meta small" }, h("b", {}, mode === "text" ? `Q${q.no || i + 1}` : `Row ${q.no}`), ` · ${QT[q.qtype]} · ${q.subject}${q.chapter ? " · " + q.chapter : ""}${q.topic ? " · " + q.topic : ""} · ${q.difficulty}`),
+          h("div", { class: "bk-meta small" }, h("b", {}, mode === "text" ? `Q${q.no || i + 1}` : mode === "word" ? `Question ${i + 1}` : `Row ${q.no}`), ` · ${QT[q.qtype]} · ${q.subject}${q.chapter ? " · " + q.chapter : ""}${q.topic ? " · " + q.topic : ""} · ${q.difficulty}`),
           q.problems.length ? h("p", { class: "err small", style: "margin:4px 0" }, "⚠ " + q.problems.join("; ")) : null,
-          q.text ? h("div", { style: "white-space:pre-wrap" }, q.text) : null,
+          q.text ? (q.fmt === "html" ? richNode(q.text) : h("div", { style: "white-space:pre-wrap" }, q.text)) : null,
           q.diagram && pics.has(String(q.diagram).trim().toLowerCase()) ? h("img", { class: "bk-img", alt: q.diagram, src: URL.createObjectURL(pics.get(String(q.diagram).trim().toLowerCase())) }) : null,
-          q.options.some(Boolean) ? h("div", { class: "bk-opts" }, q.options.map((o, k) => o ? h("div", {}, h("b", {}, `(${"ABCD"[k]}) `), h("span", { style: "white-space:pre-wrap" }, o)) : null)) : null,
+          q.options.some(Boolean) ? h("div", { class: "bk-opts" }, q.options.map((o, k) => o ? h("div", { class: "qprev-opt" }, h("b", {}, `(${"ABCD"[k]}) `), q.fmt === "html" ? richNode(o) : h("span", { style: "white-space:pre-wrap" }, o)) : null)) : null,
           h("p", { class: "small", style: "margin:6px 0 0" }, h("b", {}, "Answer: "), q.answer || "—"),
-          q.solution ? h("details", {}, h("summary", { class: "small" }, "Solution"), h("div", { style: "white-space:pre-wrap" }, q.solution)) : null)))));
+          q.solution ? h("details", {}, h("summary", { class: "small" }, "Solution"), q.fmt === "html" ? richNode(q.solution) : h("div", { style: "white-space:pre-wrap" }, q.solution)) : null)))));
     }
     async function saveAll(btn) {
       btn.disabled = true; err.textContent = "";
@@ -1339,7 +1384,7 @@ Chapter: Laws of Motion` });
           for (const q of items.slice(i, i + 25)) {
             const f = q.diagram ? pics.get(String(q.diagram).trim().toLowerCase()) : null;
             chunk.push({ row: q.no, subject: q.subject, chapter: q.chapter, topic: q.topic, qtype: q.qtype, difficulty: q.difficulty, exam: q.exam, bank: q.bank,
-              text: q.text, options: q.options, answer: q.answer, solution: q.solution, image: f ? await shrinkImage(f) : "" });
+              text: q.text, options: q.options, answer: q.answer, solution: q.solution, fmt: q.fmt || "", image: f ? await shrinkImage(f) : "" });
           }
           const r = await POST("/api/questions/upload", { questions: chunk });
           if (!r.ok) { err.textContent = `Not saved from here on: ${r.errors.map(e => `${mode === "text" ? "Q" : "row "}${e.row}: ${e.error}`).join("; ")}` + (done.length ? ` (${done.length} were saved before this.)` : ""); btn.textContent = "Save"; return; }
@@ -1357,8 +1402,8 @@ Chapter: Laws of Motion` });
         h("datalist", { id: "exam-list2" }, ["JEE Main", "JEE Advanced", "NEET", "EAPCET", "Board"].map(x => h("option", { value: x }))),
         h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Topic", topic)),
         h("div", { class: "row" }, field("Level", level), field("Exam", exam, "Optional"), field("Bank", bank))),
-      h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "2. Questions"), tabs), textPane, sheetPane),
-      h("div", { class: "card" }, h("h2", {}, "3. Diagram pictures (if any)"), h("p", { class: "small muted" }, "Choose all the picture files at once. A question uses one by its file name (Diagram: incline.png). Pictures are made small automatically before saving."),
+      h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "2. Questions"), tabs), wordPane, textPane, sheetPane),
+      picsCard = h("div", { class: "card", hidden: mode === "word" }, h("h2", {}, "3. Diagram pictures (if any)"), h("p", { class: "small muted" }, "Choose all the picture files at once. A question uses one by its file name (Diagram: incline.png). Pictures are made small automatically before saving."),
         field("Pictures", picsIn), picsNote),
       h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: check }, "Check questions")), err, result);
   }, ["central"]);

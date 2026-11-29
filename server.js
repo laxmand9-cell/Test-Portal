@@ -73,7 +73,7 @@ async function saveImage(dataUrl) {
 app.use(express.static(path.join(__dirname, "public"), {
   index: "index.html", maxAge: "1h",
   // the app-update file must always be checked fresh, so phones pick up new versions
-  setHeaders: (res, file) => { if (/(sw\.js|index\.html|manifest\.webmanifest|[\\/]app\.js|[\\/]exam\.js|style\.css|import\.js|sheet_render\.js|omr_core\.js)$/.test(file)) res.set("Cache-Control", "no-cache"); },
+  setHeaders: (res, file) => { if (/(sw\.js|index\.html|manifest\.webmanifest|[\\/]app\.js|[\\/]exam\.js|style\.css|import\.js|docx\.js|sheet_render\.js|omr_core\.js)$/.test(file)) res.set("Cache-Control", "no-cache"); },
 }));
 
 function cookies(req) {
@@ -635,6 +635,8 @@ app.post("/api/questions", auth, central, wrap(async req => {
   return { id: await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle)
                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, q.subject, q.chapter, q.topic, q.qtype, q.difficulty, q.text, q.image, q.options, q.answer, q.solution, req.user.id, q.fmt, q.source, q.exam, q.bank, q.qstyle) };
 }));
+// a picture for a question (Word upload): kept once, answered with its short link
+app.post("/api/images", auth, central, wrap(async req => ({ url: await saveImage((req.body || {}).data) })));
 // many questions at once (bulk upload): all are checked first; nothing is saved if any has a problem
 app.post("/api/questions/upload", auth, central, wrap(async req => {
   const list = Array.isArray((req.body || {}).questions) ? req.body.questions : bad("No questions sent.");

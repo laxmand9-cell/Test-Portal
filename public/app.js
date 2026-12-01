@@ -1415,8 +1415,23 @@
         try {
           await need("jszip", "katex", "docx");
           const r = await window.DocxQ.read(await f.arrayBuffer());
-          fromWord = r.pairTables.filter(tb => !tb.example).map(tb => genFromPairs(tb.rows)).filter(g => g && (g.text || "").trim());
-          note.textContent = `${fromWord.length} filled generator${fromWord.length === 1 ? "" : "s"} found (examples and empty tables are skipped).`;
+          const tables = r.pairTables.filter(tb => !tb.example);
+          // a picture anywhere in a generator's table becomes its diagram (uploaded once, made small)
+          const TOK = /\[\[img:(\d+)(?::\d+)?\]\]/g, links = {};
+          const want = new Set(tables.flatMap(tb => tb.rows.flatMap(rw => [...String(rw[1] || "").matchAll(TOK)].map(m => +m[1]))));
+          let up = 0;
+          for (const i of want) {
+            const im = r.images[i]; if (!im || !im.ok) continue;
+            note.textContent = `Uploading diagrams… ${++up} of ${want.size}`;
+            try { links[i] = (await POST("/api/images", { data: await shrinkImage(im.blob) })).url; } catch (e) { /* left without diagram */ }
+          }
+          fromWord = tables.map(tb => {
+            let image = "";
+            const rows = tb.rows.map(([l, v]) => [l, String(v || "").replace(TOK, (_, i) => { if (!image && links[+i]) image = links[+i]; return ""; }).replace(/[ \t]+\n/g, "\n").trim()]);
+            const g = genFromPairs(rows); if (g) g.image = image; return g;
+          }).filter(g => g && (g.text || "").trim());
+          const withPic = fromWord.filter(g => g.image).length;
+          note.textContent = `${fromWord.length} filled generator${fromWord.length === 1 ? "" : "s"} found${withPic ? `, ${withPic} with a diagram` : ""} (examples and empty tables are skipped).`;
         } catch (e) { fromWord = []; note.textContent = "This Word file could not be read."; }
       };
       function check() {
@@ -1427,7 +1442,7 @@
         show(res, h("p", { class: "small", style: "margin:0" }, h("b", {}, `${okN} of ${found.length} ready.`), okN < found.length ? " The red ones are skipped when saving; fix them in the file (or in the editor after saving the rest)." : " Check the sample numbers and answers, then save."),
           ...found.map((g, i) => h("div", { class: "bk-item" + (g.errs.length ? " bad" : "") },
             h("div", { class: "bk-meta small" }, h("b", {}, `${i + 1}. ${g.title || "(no name)"}`), ` · ${g.subject}${g.chapter ? " · " + g.chapter : ""} · ${TPL_TYPES.find(x => x[0] === g.qtype)[1].replace(/ \(.*/, "")} · ${g.difficulty}`),
-            g.errs.length ? h("p", { class: "err small", style: "margin:4px 0" }, "⚠ " + g.errs.join("; ")) : h("div", {}, h("p", { class: "small muted", style: "margin:2px 0" }, `${tplVariety(window.TPL.variety(g))} versions possible. One sample:`), tplSample(g, "")))));
+            g.errs.length ? h("p", { class: "err small", style: "margin:4px 0" }, "⚠ " + g.errs.join("; ")) : h("div", {}, h("p", { class: "small muted", style: "margin:2px 0" }, `${tplVariety(window.TPL.variety(g))} versions possible. One sample:`), tplSample(g, g.image || "")))));
         saveBtn.hidden = !okN; saveBtn.textContent = `Save ${okN} generator${okN === 1 ? "" : "s"}`;
       }
       saveBtn.onclick = async () => {
@@ -1557,7 +1572,7 @@
     const help = h("details", { class: "tpl-help small" }, h("summary", {}, "How to write formulas"),
       h("ul", {},
         h("li", {}, "Use the names of your numbers: ", code("u^2/(2*g)"), ". ", code("^"), " is power, ", code("*"), " multiply, ", code("/"), " divide. ", code("2u"), " also means 2 × u."),
-        h("li", {}, code("sin cos tan"), " take angles in degrees; ", code("asin acos atan"), " give degrees. Also ", code("sqrt( )"), ", ", code("abs( )"), ", ", code("ln( )"), ", ", code("log( )"), " (base 10), ", code("exp( )"), ", ", code("pi"), ", and powers of ten like ", code("3e8"), " or ", code("1.6e-19"), "."),
+        h("li", {}, code("sin cos tan"), " take angles in degrees; ", code("asin acos atan"), " give degrees (37° and 53° use the JEE values 3/5 and 4/5). Also ", code("sqrt( )"), ", ", code("abs( )"), ", ", code("ln( )"), ", ", code("log( )"), " (base 10), ", code("exp( )"), ", ", code("pi"), ", and powers of ten like ", code("3e8"), " or ", code("1.6e-19"), "."),
         h("li", {}, "In the question and the solution, ", code("{u}"), " shows a number and ", code("{= u^2/(2*g)}"), " works one out. ", code("{ans}"), " is the answer. LaTeX maths works as usual."),
         h("li", {}, "Wrong options: formulas for common mistakes (forgot the 2, used cos for sin). Any missing are filled in automatically (double, half…).")));
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/templates" }, "‹ Question generator"), h("h1", {}, isNew ? "New question generator" : "Edit generator"))),

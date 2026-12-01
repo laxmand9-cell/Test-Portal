@@ -11,8 +11,12 @@
   // ---------------------------------------------------------------- formula calculator
   // + - * / ^ ( ) , numbers (2.5, 3e8), names; sin cos tan asin acos atan take/give DEGREES; sinr cosr tanr use radians.
   const DEG = Math.PI / 180;
+  // JEE convention: 37° and 53° use the 3-4-5 triangle (sin 37° = 3/5), as students do
+  const NEAT = { 37: [0.6, 0.8], 53: [0.8, 0.6], 127: [0.6, -0.8], 143: [0.6, -0.8], 217: [-0.6, -0.8], 233: [-0.8, -0.6], 307: [-0.8, 0.6], 323: [-0.6, 0.8] };
+  const neat = x => { const k = ((x % 360) + 360) % 360; const r = Math.round(k); return Math.abs(k - r) < 1e-9 ? NEAT[r] : null; };
   const FUNCS = {
-    sin: x => Math.sin(x * DEG), cos: x => Math.cos(x * DEG), tan: x => Math.tan(x * DEG),
+    sin: x => (neat(x) || [Math.sin(x * DEG)])[0], cos: x => { const n = neat(x); return n ? n[1] : Math.cos(x * DEG); },
+    tan: x => { const n = neat(x); return n ? n[0] / n[1] : Math.tan(x * DEG); },
     asin: x => Math.asin(x) / DEG, acos: x => Math.acos(x) / DEG, atan: x => Math.atan(x) / DEG,
     sinr: Math.sin, cosr: Math.cos, tanr: Math.tan, sqrt: Math.sqrt, cbrt: Math.cbrt, abs: Math.abs,
     ln: Math.log, log: Math.log10, exp: Math.exp, floor: Math.floor, ceil: Math.ceil,
@@ -111,7 +115,8 @@
   // ---------------------------------------------------------------- filling the text
   // {u} -> the value of u; {= u^2/(2*g)} -> worked out. Inside maths (\( \), \[ \], $ $) numbers are written as LaTeX;
   // outside, a power of ten is wrapped in \( \) so it still looks right.
-  function fill(text, scope, d) {
+  // the changing numbers themselves are shown as chosen (0.25 stays 0.25 even when answers round to 0 places)
+  function fill(text, scope, d, given) {
     const s = String(text || ""), maths = [];
     const MR = /\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$|\$[^$\n]*?\$/g; let m;
     while ((m = MR.exec(s))) maths.push([m.index, m.index + m[0].length]);
@@ -120,7 +125,7 @@
       let v;
       if (name) { if (!Object.prototype.hasOwnProperty.call(scope, name)) return all; v = scope[name]; }
       else { try { v = calc(ex, scope); } catch (e) { return `[${e.message}]`; } }
-      const t = fmt(v, d);
+      const t = name && given && given.has(name) ? fmt(v, Math.max(d, 6)) : fmt(v, d);
       return t.includes("\\times") && !inMath(at) ? `\\(${t}\\)` : t;
     });
   }
@@ -214,8 +219,9 @@
           out.options = opts.map(wrap); out.answer = "ABCD"[opts.indexOf(right)]; out.exact = wrap(right);
         }
         scope.ans = ans;
-        out.text = fill(spec.text, scope, d);
-        out.solution = fill(spec.solution, scope, d);
+        const given = new Set(spec.vars.map(v => v.name));
+        out.text = fill(spec.text, scope, d, given);
+        out.solution = fill(spec.solution, scope, d, given);
         return out;
       } catch (e) { if (e !== 0) lastErr = e.message || String(e); }
     }

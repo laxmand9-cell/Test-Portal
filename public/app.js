@@ -1433,7 +1433,7 @@
       topNew.hidden = true;
     };
     const chs = [...new Set(mine.map(r => r.chapter))];
-    const fillChap = () => chap.replaceChildren(...(g.chapter && !chs.includes(g.chapter) ? [h("option", { value: g.chapter }, `${g.chapter} (not in bank)`)] : []),
+    const fillChap = () => chap.replaceChildren(...(!g.chapter ? [h("option", { value: "", selected: true }, "— choose chapter —")] : []), ...(g.chapter && !chs.includes(g.chapter) ? [h("option", { value: g.chapter }, `${g.chapter} (not in bank)`)] : []),
       ...chs.map(c => h("option", { value: c, selected: c === g.chapter }, c)), h("option", { value: NEW }, "+ New chapter…"));
     fillChap(); fillTop();
     chap.onchange = () => {
@@ -1599,19 +1599,19 @@
     const S = t.spec;
     const title = h("input", { id: "tp-title", maxlength: 120, value: t.title || "", placeholder: "e.g. Projectile – maximum height" });
     const subject = h("select", { id: "tp-subj" }, ["Physics", "Chemistry", "Mathematics"].map(x => h("option", { selected: t.subject === x }, x)));
-    const chapter = h("input", { id: "tp-chap", maxlength: 120, value: t.chapter || "", placeholder: "Choose from the list", list: "tp-chap-list", autocomplete: "off" });
-    const topic = h("input", { id: "tp-topic", maxlength: 120, value: t.topic || "", placeholder: "Choose from the list", list: "tp-topic-list", autocomplete: "off" });
-    const chapList = h("datalist", { id: "tp-chap-list" }), topicList = h("datalist", { id: "tp-topic-list" }), placeNote = h("p", { class: "small", style: "margin:-6px 0 0" });
+    const placeNote = h("p", { class: "small", style: "margin:-6px 0 0" }), placeBox = h("div", { class: "f" });
     const BT = await bankTopics().catch(() => []);
-    const drawPlace = () => {
-      const sj = subject.value.toLowerCase(), mine = BT.filter(r => r.subject.toLowerCase() === sj);
-      chapList.replaceChildren(...[...new Set(mine.map(r => r.chapter))].map(c => h("option", { value: c })));
-      topicList.replaceChildren(...mine.filter(r => r.chapter === chapter.value && r.topic).map(r => h("option", { value: r.topic })));
-      const okC = mine.some(r => r.chapter === chapter.value), okT = !topic.value || mine.some(r => r.chapter === chapter.value && r.topic === topic.value);
+    const gPlace = { subject: subject.value, chapter: t.chapter || "", topic: t.topic || "" };
+    const drawNote = () => {
+      const sj = gPlace.subject.toLowerCase(), mine = BT.filter(r => r.subject.toLowerCase() === sj);
+      const okC = mine.some(r => r.chapter === gPlace.chapter), okT = !gPlace.topic || mine.some(r => r.chapter === gPlace.chapter && r.topic === gPlace.topic);
       placeNote.className = "small " + (okC && okT ? "muted" : "warn-t");
-      placeNote.textContent = !chapter.value ? "Pick the chapter and subtopic from the lists, so the questions sit with the bank's." : okC && okT ? "✓ Same chapter and subtopic as the question bank." : `${okC ? "This subtopic" : "This chapter"} is new (not in the question bank yet). Fine if that's what you want; otherwise pick one from the list.`;
+      placeNote.textContent = !gPlace.chapter ? "Pick the chapter and subtopic from the lists, so the questions sit with the bank's." : okC && okT ? "✓ Same chapter and subtopic as the question bank." : `${okC ? "This subtopic" : "This chapter"} is new (not in the question bank yet). Fine if that's what you want; otherwise pick one from the list.`;
     };
-    [chapter, topic].forEach(f => f.addEventListener("input", drawPlace)); subject.addEventListener("change", drawPlace);
+    const drawPlace = () => {
+      placeBox.replaceChildren(h("span", {}, "Chapter and subtopic"), placePick(gPlace, BT, drawNote)); drawNote();
+    };
+    subject.addEventListener("change", () => { gPlace.subject = subject.value; gPlace.chapter = ""; gPlace.topic = ""; drawPlace(); });
     const level = h("select", { id: "tp-level" }, QLEVELS.map(d => h("option", { selected: t.difficulty === d }, d)));
     const qtype = h("select", { id: "tp-type" }, TPL_TYPES.map(([v, l]) => h("option", { value: v, selected: t.qtype === v }, l)));
     const text = h("textarea", { id: "tp-text", rows: 4, placeholder: "A ball is thrown at {u} m/s at {theta}° above the horizontal. Find the maximum height. (g = {g} m/s²)" }, S.text || "");
@@ -1678,13 +1678,13 @@
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/templates" }, "‹ Question generator"), h("h1", {}, isNew ? "New question generator" : "Edit generator"))),
       h("form", { onsubmit: async e => {
           e.preventDefault(); err.textContent = ""; saveBtn.disabled = true;
-          const body = Object.assign(spec(), { title: title.value, subject: subject.value, chapter: chapter.value, topic: topic.value, difficulty: level.value, image, placeChosen: true });
+          const body = Object.assign(spec(), { title: title.value, subject: subject.value, chapter: gPlace.chapter, topic: gPlace.topic, difficulty: level.value, image, placeChosen: true });
           try { isNew ? await POST("/api/templates", body) : await PUT(`/api/templates/${id}`, body); toast("Generator saved"); location.hash = "#/templates"; }
           catch (x) { err.textContent = x.message; saveBtn.disabled = false; }
         } },
         h("div", { class: "tpl-cols" },
           h("div", { class: "card", style: "display:grid;gap:12px;min-width:0" },
-            field("Generator name", title, "Short, for your list"), h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Subtopic", topic)), placeNote, chapList, topicList,
+            field("Generator name", title, "Short, for your list"), field("Subject", subject), placeBox, placeNote,
             h("div", { class: "row" }, field("Question type", qtype), field("Level", level)),
             h("label", { class: "f" }, "Question", h("span", { class: "h no-math" }, "Write {u} where a number should change. LaTeX maths works between \\( and \\)."), texBar(() => lastField), text),
             h("div", { class: "row" }, field("Diagram (optional)", imgIn, "A fixed picture: put the changing numbers in the text"), rmImg), imgPrev,

@@ -891,3 +891,10 @@ body.menu-open .scrim { z-index: 55 }
 .qprev-opt { display: flex; gap: 4px; align-items: baseline } .qprev-opt .rich p { margin: 0 }
 .bk-tpl { display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; background: var(--gold-soft); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; font-size: 14px; line-height: 1.5 }
 .bk-tpl > div { flex: 1 1 320px; min-width: 0 }
+
+/* ---- picker: repeat from earlier papers */
+.rep-item { display: grid; gap: 6px }
+.rep-stats { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; color: var(--muted) }
+.rep-bar { display: inline-flex; width: 120px; height: 8px; border-radius: 4px; overflow: hidden; background: var(--sunk); margin-right: 6px }
+.rep-bar i { display: block; height: 100% } .rep-bar .r { background: var(--ok) } .rep-bar .p { background: color-mix(in srgb, var(--ok) 50%, var(--gold)) } .rep-bar .w { background: var(--bad) } .rep-bar .b { background: var(--gold) }
+.bad-t { color: var(--bad) } .warn-t { color: var(--warn) }

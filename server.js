@@ -537,6 +537,10 @@ function questionFilter(qy) {
   if (ex.length) { where.push(`id NOT IN (${ex.map(() => "?").join(",")})`); args.push(...ex); }
   if (qy.pyq === "1") where.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
   if (qy.pyq === "0") where.push("(year IS NULL AND COALESCE(exam,'') = '')");
+  // not already given to the batches of this test in any other paper
+  const uf = Number(qy.unused_for) || 0;
+  if (uf) { where.push(`id NOT IN (SELECT tq.question_id FROM test_questions tq WHERE tq.test_id<>? AND tq.test_id IN
+      (SELECT tb2.test_id FROM test_batches tb2 WHERE tb2.batch_id IN (SELECT batch_id FROM test_batches WHERE test_id=?)))`); args.push(uf, uf); }
   if (qy.q) { where.push("(text LIKE ? OR topic LIKE ? OR chapter LIKE ? OR source LIKE ?)"); const l = `%${str(qy.q, 60)}%`; args.push(l, l, l, l); }
   return { w: where.join(" AND "), args };
 }
@@ -1326,6 +1330,49 @@ app.get("/api/my/tests/:id", auth, wrap(async req => {
 
 // ------------------------------------------------------------------ paper discussion report (teachers, per campus / batch)
 // for each question: who skipped it, who got it wrong (and with which answer), how the whole institute did
+// ---- choosing questions for a new paper: what these batches have already had, and how they did on it
+async function batchPapers(t) {
+  return qa(`SELECT DISTINCT t2.* FROM tests t2 JOIN test_batches tb ON tb.test_id=t2.id
+             WHERE t2.id<>? AND tb.batch_id IN (SELECT batch_id FROM test_batches WHERE test_id=?) ORDER BY t2.test_date, t2.id`, t.id, t.id);
+}
+// questions already given to this test's batches in other papers: { question id: [paper codes] }
+app.get("/api/tests/:id/used", auth, admin, wrap(async req => {
+  const t = await visibleTest(req.user, req.params.id), used = {};
+  for (const p of await batchPapers(t))
+    for (const r of await qa("SELECT question_id FROM test_questions WHERE test_id=?", p.id)) (used[r.question_id] = used[r.question_id] || []).push(p.code);
+  return { used, papers: (await batchPapers(t)).length };
+}));
+// questions from earlier papers of these batches, with how many of these batches' students got them wrong or skipped them
+app.get("/api/tests/:id/repeat", auth, admin, wrap(async req => {
+  const t = await visibleTest(req.user, req.params.id), scope = await campusScope(req.user);
+  const bids = new Set((await qa("SELECT batch_id FROM test_batches WHERE test_id=?", t.id)).map(r => r.batch_id));
+  const subject = String(req.query.subject || "").toLowerCase(), qtypes = String(req.query.qtype || "").split("|").filter(Boolean);
+  const stat = new Map();
+  for (const p of await batchPapers(t)) {
+    const links = new Map((await qa("SELECT qno, question_id FROM test_questions WHERE test_id=?", p.id)).map(r => [r.qno, r.question_id]));
+    if (!links.size) continue;
+    const { scored } = await scoredCached(p);
+    for (const x of scored) {
+      if (!bids.has(x.batch_id) || !inScope(scope, x.campus_id)) continue;
+      for (const d of x.detail) {
+        const qid = links.get(d.q); if (!qid || d.result === "nokey") continue;
+        const c = stat.get(qid) || { n: 0, right: 0, wrong: 0, blank: 0, partial: 0, papers: new Set(), date: "" };
+        c.n++; if (d.result === "wrong") c.wrong++; else if (d.result === "blank") c.blank++; else if (d.result === "partial") c.partial++; else c.right++;
+        c.papers.add(`${p.code} Q${d.q}`); c.date = p.test_date || c.date; stat.set(qid, c);
+      }
+    }
+  }
+  const ids = [...stat.keys()];
+  if (!ids.length) return { rows: [], papers: (await batchPapers(t)).map(p => p.code) };
+  const rows = await qa(`SELECT id, subject, chapter, topic, qtype, qstyle, difficulty, text, solution, image, options, answer, fmt, source, year, exam
+                         FROM questions WHERE ${inList("id", ids)} AND COALESCE(hidden,0)=0`);
+  const out = rows.filter(r => (!subject || String(r.subject).toLowerCase() === subject) && (!qtypes.length || qtypes.includes(r.qtype))).map(r => {
+    const c = stat.get(r.id);
+    return Object.assign(r, { options: JSON.parse(r.options || "[]"), stats: { n: c.n, right: c.right, wrong: c.wrong, blank: c.blank, partial: c.partial,
+      wrong_pct: Math.round((c.wrong / c.n) * 100), blank_pct: Math.round((c.blank / c.n) * 100), papers: [...c.papers], date: c.date } });
+  });
+  return { rows: out, papers: (await batchPapers(t)).map(p => p.code) };
+}));
 app.get("/api/tests/:id/discussion", auth, wrap(async req => {
   if (req.user.role === "student") forbid();
   const t = await visibleTest(req.user, req.params.id), scope = await campusScope(req.user), layout = layoutOf(t);

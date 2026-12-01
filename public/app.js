@@ -2217,6 +2217,7 @@ Chapter: Laws of Motion` });
 
   // ---- questions: pick from the bank, section by section
   const SEC_QTYPE = { single: "single", multi: "multi", integer: "integer", decimal: "decimal|integer" };
+  const nOf = (n, w) => `${n} ${n === 1 ? w : w + "s"}`;
   const titleCase = s => s.charAt(0) + s.slice(1).toLowerCase();
   function wideModal(build) {
     const close = modal(build);
@@ -2280,9 +2281,49 @@ Chapter: Laws of Motion` });
       const pyq = h("select", { "aria-label": "Past-year questions", id: "pk-pyq" }, h("option", { value: "" }, "All questions"), h("option", { value: "1" }, "Past-year only"), h("option", { value: "0" }, "Practice only"));
       const q = h("input", { placeholder: "Search words or exam (e.g. 2023)", "aria-label": "Search", id: "pk-q" });
       const list = h("div", { class: "qlist" }), pager = h("div", { class: "pager" }), status = h("span", { class: "pill warn shrink" }), count = h("span", { class: "small muted" });
-      let page = 0, matching = 0;
+      let page = 0, matching = 0, mode = "bank", usedMap = {}, repeatRows = null;
       const free = () => s.qnos.filter(qn => !links[qn]);
-      const params = () => { const p = new URLSearchParams(Object.entries({ subject, qtype, chapter: chap.value, difficulty: dif.value, year: yr.value, pyq: pyq.value, q: q.value.trim() }).filter(([, v]) => v)); return p; };
+      // questions these batches already had in other papers are hidden unless the switch is turned off
+      const hideUsed = h("input", { type: "checkbox", id: "pk-hide-used", checked: true });
+      const usedNote = h("span", {});
+      const params = () => { const p = new URLSearchParams(Object.entries({ subject, qtype, chapter: chap.value, difficulty: dif.value, year: yr.value, pyq: pyq.value, q: q.value.trim(), unused_for: hideUsed.checked ? t.id : "" }).filter(([, v]) => v)); return p; };
+      GET(`/api/tests/${t.id}/used`).then(r => { usedMap = r.used || {}; const n = Object.keys(usedMap).length;
+        usedNote.textContent = r.papers ? `Hide questions these batches already had (${n} in ${nOf(r.papers, "earlier paper")})` : "Hide questions these batches already had (no earlier papers yet)"; }).catch(() => {});
+      hideUsed.onchange = () => load(false);
+      // second view: repeat questions from earlier papers that many of these students got wrong or skipped
+      const repSort = h("select", { "aria-label": "Sort", id: "pk-rep-sort" }, [["both", "Most wrong + skipped"], ["wrong", "Most wrong"], ["blank", "Most skipped"]].map(([v, l]) => h("option", { value: v }, l)));
+      const repMin = h("select", { "aria-label": "At least", id: "pk-rep-min" }, [[0, "Any"], [30, "30% or more missed"], [50, "50% or more missed"], [70, "70% or more missed"]].map(([v, l]) => h("option", { value: v }, l)));
+      // a question written by only one or two students says little; by default only those written by 5 or more count
+      const repN = h("select", { "aria-label": "Students", id: "pk-rep-n" }, [[5, "Written by 5+ students"], [20, "Written by 20+ students"], [1, "Any number of students"]].map(([v, l]) => h("option", { value: v }, l)));
+      repSort.onchange = repMin.onchange = repN.onchange = () => drawRepeat();
+      const bankBar = h("div", { style: "display:grid;gap:10px" }), repBar = h("div", { class: "row", hidden: true }, repSort, repMin, repN);
+      const modeSeg = h("div", { class: "seg", role: "group", "aria-label": "Where to pick from" });
+      const drawMode = () => {
+        modeSeg.replaceChildren(...[["bank", "Question bank"], ["repeat", "Repeat from earlier papers"]].map(([k, l]) => h("button", { type: "button", class: mode === k ? "on" : "", "aria-pressed": String(mode === k), onclick: () => { mode = k; drawMode(); mode === "bank" ? load(false) : loadRepeat(); } }, l)));
+        bankBar.hidden = mode !== "bank"; repBar.hidden = mode !== "repeat"; pager.hidden = mode !== "bank" || pager.hidden; fillBtn.hidden = mode !== "bank";
+      };
+      async function loadRepeat() {
+        show(list, h("p", { class: "muted small" }, "Collecting earlier papers…")); count.textContent = "";
+        try { const r = await GET(`/api/tests/${t.id}/repeat?` + new URLSearchParams({ subject, qtype })); repeatRows = r; drawRepeat(); }
+        catch (e) { show(list, h("p", { class: "err" }, e.message)); }
+      }
+      function drawRepeat() {
+        if (!repeatRows) return;
+        const key = { both: x => x.stats.wrong_pct + x.stats.blank_pct, wrong: x => x.stats.wrong_pct, blank: x => x.stats.blank_pct }[repSort.value];
+        const rows = repeatRows.rows.filter(x => x.stats.n >= Number(repN.value) && x.stats.wrong_pct + x.stats.blank_pct >= Number(repMin.value)).sort((a, b) => key(b) - key(a) || b.stats.n - a.stats.n);
+        count.textContent = rows.length ? `${rows.length} question${rows.length === 1 ? "" : "s"} from ${nOf(repeatRows.papers.length, "earlier paper")}` : "";
+        pager.hidden = true;
+        show(list, rows.length ? rows.slice(0, 100).map((x, i) => h("div", { class: "rep-item" },
+            h("div", { class: "rep-stats small" },
+              h("span", { class: "rep-bar", title: `${x.stats.right} right · ${x.stats.wrong} wrong · ${x.stats.blank} skipped${x.stats.partial ? ` · ${x.stats.partial} partly right` : ""}` },
+                h("i", { class: "r", style: `width:${Math.round(x.stats.right / x.stats.n * 100)}%` }), h("i", { class: "p", style: `width:${Math.round(x.stats.partial / x.stats.n * 100)}%` }),
+                h("i", { class: "w", style: `width:${x.stats.wrong_pct}%` }), h("i", { class: "b", style: `width:${x.stats.blank_pct}%` })),
+              h("b", { class: "bad-t" }, `${x.stats.wrong_pct}% wrong`), " · ", h("b", { class: "warn-t" }, `${x.stats.blank_pct}% skipped`),
+              ` · ${nOf(x.stats.n, "student")} · was ${x.stats.papers.join(", ")}`),
+            questionCard(x, i + 1, [], actions)))
+          : h("p", { class: "empty" }, repeatRows.papers.length ? `No ${titleCase(s.sec.subject)} ${QT[s.sec.qtype].toLowerCase()} questions from earlier papers with these choices (try "Any number of students"). Earlier papers count here only if their questions were picked from the bank and results are uploaded.`
+            : "These batches have no earlier papers yet."));
+      }
       const syncStatus = () => { const f = free().length; status.textContent = f ? `${s.qnos.length - f} of ${s.qnos.length} picked · ${f} to go` : `All ${s.qnos.length} picked`; status.className = "pill shrink " + (f ? "warn" : "ok"); fillBtn.disabled = !f; fillBtn.textContent = f ? `Fill the remaining ${f} at random` : "Section full"; };
       async function add(x, btn) {
         const slot = free()[0]; if (!slot) { toast("This section is full."); return; }
@@ -2295,7 +2336,8 @@ Chapter: Laws of Motion` });
         if (at) return h("span", { class: "pill ok" }, `In this test as Q${at[0]}`);
         const b = h("button", { class: "btn gold small", type: "button" }, "Add");
         b.onclick = () => add(x, b);
-        return b;
+        const was = usedMap[x.id];
+        return was && mode === "bank" ? h("span", { class: "row shrink", style: "gap:8px;align-items:center" }, h("span", { class: "pill warn", title: "These batches already had this question" }, `Used in ${was.join(", ")}`), b) : b;
       };
       async function load(keep) {
         if (!keep) page = 0;
@@ -2317,7 +2359,7 @@ Chapter: Laws of Motion` });
       }
       const fillBtn = h("button", { class: "btn ghost small", type: "button", onclick: async () => {
         const slots = free(); if (!slots.length) return;
-        const p = params(); p.set("order", "random"); p.set("limit", slots.length); if (used().length) p.set("exclude", used().join(","));
+        const p = params(); p.set("order", "random"); p.set("limit", slots.length); p.set("unused_for", t.id); if (used().length) p.set("exclude", used().join(","));
         fillBtn.disabled = true;
         try {
           const r = await GET("/api/questions?" + p);
@@ -2332,9 +2374,11 @@ Chapter: Laws of Motion` });
         b.append(h("div", { class: "picker" },
           h("div", { class: "qv-head" }, h("b", {}, `Pick for ${s.sec.name}`), h("span", { class: "small" }), h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: close }, "✕")),
           h("p", { class: "small muted", style: "margin:0" }, `Showing ${titleCase(s.sec.subject)} questions of type “${QT[s.sec.qtype]}”${s.sec.qtype === "decimal" ? " (and integer)" : ""}. Each Add fills the next free question number.`),
-          h("div", { class: "row" }, chap, dif, yr, pyq), q, h("div", { class: "row", style: "align-items:center" }, status, count, h("span", { class: "shrink" }, fillBtn)),
+          modeSeg,
+          (bankBar.append(h("div", { class: "row" }, chap, dif, yr, pyq), q, h("label", { class: "chk-line small" }, hideUsed, usedNote)), bankBar), repBar,
+          h("div", { class: "row", style: "align-items:center" }, status, count, h("span", { class: "shrink" }, fillBtn)),
           list, pager, h("div", { class: "qv-foot" }, h("span", { style: "flex:1" }), h("button", { class: "btn small", type: "button", onclick: close }, "Done"))));
-        syncStatus(); load(false);
+        drawMode(); syncStatus(); load(false);
       });
     }
     draw();

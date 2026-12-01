@@ -265,6 +265,7 @@
     results: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
     mistakes: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/>',
     practice: '<path d="M14 4l6 6L9 21H3v-6z"/><path d="M12 6l6 6"/>',
+    quest: '<circle cx="12" cy="12" r="1.6"/><ellipse cx="12" cy="12" rx="10" ry="4"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(120 12 12)"/>',
   };
   const navIcon = k => h("span", { class: "nav-ic", "aria-hidden": "true", html: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${NAV_ICON[k]}</svg>` });
   const initials = s => String(s || "?").trim().split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join("").toUpperCase() || "?";
@@ -293,10 +294,10 @@
     document.body.classList.toggle("role-admin", !student);
     setMenu(false);
     loadBrand();
-    const items = student ? [["#/my", "My results", "results"], ["#/mistakes", "My mistakes", "mistakes"], ["#/practice", "Practice", "practice"], ["#/account", "Account", "account"]]
+    const items = student ? [["#/my", "My results", "results"], ["#/mistakes", "My mistakes", "mistakes"], ["#/practice", "Practice", "practice"], ["#/quest", "Physics Quest", "quest"], ["#/account", "Account", "account"]]
       : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/students", "Students", "students"],
         ...(me.role === "central" ? [["#/bank", "Question bank", "bank"], ["#/structure", "Zones & batches", "structure"], ["#/admins", "Admins", "admins"]] : [["#/structure", "Campuses & batches", "structure"]]),
-        ["#/account", "Account", "account"]];
+        ["#/quest", "Physics Quest", "quest"], ["#/account", "Account", "account"]];
     $("#nav").replaceChildren(...items.map(([href, t, ic]) => {
       const on = "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href) && !(href === "#/my" && hash.startsWith("/mistakes")));
       return h("a", { href, class: on ? "on" : "", "aria-current": on ? "page" : null }, navIcon(ic), h("span", {}, t));
@@ -3437,6 +3438,12 @@ Chapter: Laws of Motion` });
       location.hash = `#/practice/${r.id}`;
     } catch (e) { toast(e.message); }
   }
+  // Physics Quest: the play-to-solve physics games (a separate page, shown inside the portal)
+  route(/^\/quest$/, view => {
+    show(view, h("iframe", { class: "quest-frame", src: "/quest.html", title: "Physics Quest", allow: "fullscreen" }),
+      h("p", { class: "small muted", style: "margin:0" }, "Playing on a phone? ", h("a", { href: "/quest.html", target: "_blank", rel: "noopener" }, "Open Physics Quest full screen")));
+  });
+
   route(/^\/practice$/, async view => {
     const [rep, avail, past] = await Promise.all([GET("/api/my/chapters"), GET("/api/my/practice/chapters"), GET("/api/my/practice")]);
     const picked = new Map(rep.weak.map(w => [`${w.subject}|${w.chapter}`, { subject: w.subject, chapter: w.chapter }]));

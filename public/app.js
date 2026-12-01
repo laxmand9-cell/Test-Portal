@@ -919,6 +919,7 @@
   route(/^\/bank$/, async view => {
     const V = bankView;
     const chap = h("select", { id: "qb-chapter", "aria-label": "Chapter" });
+    const topicSel = h("select", { id: "qb-topic", "aria-label": "Subtopic", hidden: true });
     const yr = h("select", { id: "qb-year", "aria-label": "Year" });
     const paper = h("select", { id: "qb-paper", "aria-label": "Imported paper" });
     const typ = h("select", { id: "qb-type", "aria-label": "Question type" });
@@ -952,7 +953,7 @@
       box.hidden = matching <= +size.value;
     }
     const pick = (k, v) => { V[k] = v; if (k === "bank") { V.subject = ""; V.chapter = ""; V.pyq = v === "portal" ? "" : "1"; paper.value = ""; yr.value = ""; }
-      if (k === "pyq") { V.subject = ""; V.chapter = ""; yr.value = ""; } if (k === "subject") V.chapter = ""; load(false); };
+      if (k === "pyq") { V.subject = ""; V.chapter = ""; yr.value = ""; } if (k === "subject") V.chapter = ""; topicSel.value = ""; load(false); };
     async function load(keepPage) {
       if (!keepPage) page = 0;
       fillTypes();
@@ -964,7 +965,7 @@
     }
     function params() {
       const jee = V.bank !== "portal";
-      return new URLSearchParams(Object.entries({ bank: V.bank, pyq: jee ? V.pyq : "", subject: V.subject, chapter: V.chapter, qtype: typ.value.startsWith("style:") ? "" : typ.value, qstyle: typ.value.startsWith("style:") ? typ.value.slice(6) : "", difficulty: dif.value,
+      return new URLSearchParams(Object.entries({ bank: V.bank, pyq: jee ? V.pyq : "", subject: V.subject, chapter: V.chapter, topic: V.chapter && V.chapter !== "__none" ? topicSel.value : "", qtype: typ.value.startsWith("style:") ? "" : typ.value, qstyle: typ.value.startsWith("style:") ? typ.value.slice(6) : "", difficulty: dif.value,
         year: jee && V.pyq === "1" ? yr.value : "", paper: jee ? "" : paper.value, q: q.value.trim() }).filter(([, v]) => v));
     }
     function drawLoaded(r, F, n, keepPage) {
@@ -985,6 +986,9 @@
       const sv = V.subject.toLowerCase();
       fill(chap, V.subject ? `All ${nice(V.subject)} chapters` : "All chapters", [...F.chapters.filter(c => !sv || c.subject.toLowerCase() === sv).map(c => [c.chapter, `${c.chapter} (${c.n})`]),
         ...((F.untagged || []).some(x => !sv || x.toLowerCase() === sv) ? [["__none", "Not tagged yet"]] : [])], V.chapter);
+      // subtopics of the chosen chapter
+      const tps = V.chapter && V.chapter !== "__none" ? (F.topics || []).filter(x => x.chapter === V.chapter && (!sv || x.subject.toLowerCase() === sv)) : [];
+      fill(topicSel, "All subtopics", tps.map(x => [x.topic, `${x.topic} (${x.n})`]), topicSel.value); topicSel.hidden = !tps.length;
       fill(paper, "All imported papers", (F.papers || []).map(x => [x, x]), paper.value); paper.hidden = jee || !(F.papers || []).length;
       fill(yr, "Any year", F.years.map(y => [y, y]), yr.value); yr.hidden = !jee || V.pyq !== "1";
       matching = r.matching;
@@ -995,8 +999,8 @@
       drawPager(pager); drawPager(pagerTop);
       if (keepPage === true) list.scrollIntoView({ block: "start", behavior: "smooth" });
     }
-    chap.onchange = () => { V.chapter = chap.value; load("chap"); };
-    [yr, paper, typ, dif, size].forEach(x => (x.onchange = () => load(false)));
+    chap.onchange = () => { V.chapter = chap.value; topicSel.value = ""; load("chap"); };
+    [yr, paper, typ, dif, size, topicSel].forEach(x => (x.onchange = () => load(false)));
     let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => load(false), 300); };
     show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Question bank"), h("p", { class: "sub" }, "Choose a bank, then PYQ or Non-PYQ, subject and chapter.")),
       h("div", { class: "row" }, h("button", { class: "btn ghost", type: "button", onclick: () => findDuplicates(() => load(true)) }, "Find duplicates"),
@@ -1004,7 +1008,7 @@
         h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
       packsCard(() => load(false)), tabsBox,
       h("div", { class: "card bank-card" }, h("div", { class: "row", style: "align-items:center" }, pyqBox, paper), subjBox,
-        h("div", { class: "row" }, chap, yr, typ, dif), h("div", { class: "row", style: "align-items:center" }, q, count, h("span", { class: "shrink" }, size)), pagerTop, list, pager));
+        h("div", { class: "row" }, chap, topicSel, yr, typ, dif), h("div", { class: "row", style: "align-items:center" }, q, count, h("span", { class: "shrink" }, size)), pagerTop, list, pager));
     load(false);
   }, ["central"]);
 
@@ -2538,6 +2542,7 @@ Chapter: Laws of Motion` });
     function picker(s) {
       const subject = s.sec.subject.toLowerCase(), qtype = SEC_QTYPE[s.sec.qtype];
       const chap = h("select", { "aria-label": "Chapter", id: "pk-chapter" }), yr = h("select", { "aria-label": "Year", id: "pk-year" });
+      const ptopic = h("select", { "aria-label": "Subtopic", id: "pk-topic", hidden: true });
       const dif = h("select", { "aria-label": "Level", id: "pk-level" }, h("option", { value: "" }, "Any level"), QLEVELS.map(d => h("option", {}, d)));
       const pyq = h("select", { "aria-label": "Past-year questions", id: "pk-pyq" }, h("option", { value: "" }, "All questions"), h("option", { value: "1" }, "Past-year only"), h("option", { value: "0" }, "Practice only"));
       const q = h("input", { placeholder: "Search words or exam (e.g. 2023)", "aria-label": "Search", id: "pk-q" });
@@ -2547,7 +2552,7 @@ Chapter: Laws of Motion` });
       // questions these batches already had in other papers are hidden unless the switch is turned off
       const hideUsed = h("input", { type: "checkbox", id: "pk-hide-used", checked: true });
       const usedNote = h("span", {});
-      const params = () => { const p = new URLSearchParams(Object.entries({ subject, qtype, chapter: chap.value, difficulty: dif.value, year: yr.value, pyq: pyq.value, q: q.value.trim(), unused_for: hideUsed.checked ? t.id : "" }).filter(([, v]) => v)); return p; };
+      const params = () => { const p = new URLSearchParams(Object.entries({ subject, qtype, chapter: chap.value, topic: chap.value ? ptopic.value : "", difficulty: dif.value, year: yr.value, pyq: pyq.value, q: q.value.trim(), unused_for: hideUsed.checked ? t.id : "" }).filter(([, v]) => v)); return p; };
       GET(`/api/tests/${t.id}/used`).then(r => { usedMap = r.used || {}; const n = Object.keys(usedMap).length;
         usedNote.textContent = r.papers ? `Hide questions these batches already had (${n} in ${nOf(r.papers, "earlier paper")})` : "Hide questions these batches already had (no earlier papers yet)"; }).catch(() => {});
       hideUsed.onchange = () => load(false);
@@ -2628,6 +2633,8 @@ Chapter: Laws of Motion` });
         const r = await GET("/api/questions?" + p);
         const fill = (sel, first, vals) => { const v = sel.value; sel.replaceChildren(h("option", { value: "" }, first), ...vals.map(x => h("option", { value: x, selected: String(x) === v }, x))); };
         fill(chap, "All chapters", [...new Set(r.facets.chapters.filter(c => c.subject.toLowerCase() === subject).map(c => c.chapter))]);
+        const tps = chap.value ? [...new Set((r.facets.topics || []).filter(x => x.chapter === chap.value && x.subject.toLowerCase() === subject).map(x => x.topic))] : [];
+        fill(ptopic, "All subtopics", tps); ptopic.hidden = !tps.length;
         fill(yr, "Any year", r.facets.years);
         matching = r.matching;
         count.textContent = matching ? `${matching} matching · showing ${page * 10 + 1}–${page * 10 + r.rows.length}` : "";
@@ -2651,14 +2658,15 @@ Chapter: Laws of Motion` });
           await save(next); toast(`Added ${r.rows.length} question${r.rows.length === 1 ? "" : "s"}`); syncStatus(); load(true);
         } catch (x) { toast(x.message); syncStatus(); }
       } });
-      [chap, dif, yr, pyq].forEach(x => (x.onchange = () => load(false)));
+      [dif, yr, pyq, ptopic].forEach(x => (x.onchange = () => load(false)));
+      chap.onchange = () => { ptopic.value = ""; load(false); };
       let tm; q.oninput = () => { clearTimeout(tm); tm = setTimeout(() => load(false), 300); };
       wideModal((b, close) => {
         b.append(h("div", { class: "picker" },
           h("div", { class: "qv-head" }, h("b", {}, `Pick for ${s.sec.name}`), h("span", { class: "small" }), h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: close }, "✕")),
           h("p", { class: "small muted", style: "margin:0" }, `Showing ${titleCase(s.sec.subject)} questions of type “${QT[s.sec.qtype]}”${s.sec.qtype === "decimal" ? " (and integer)" : ""}. Each Add fills the next free question number.`),
           modeSeg,
-          (bankBar.append(h("div", { class: "row" }, chap, dif, yr, pyq), q, h("label", { class: "chk-line small" }, hideUsed, usedNote)), bankBar), repBar,
+          (bankBar.append(h("div", { class: "row" }, chap, ptopic, dif, yr, pyq), q, h("label", { class: "chk-line small" }, hideUsed, usedNote)), bankBar), repBar,
           h("div", { class: "row", style: "align-items:center" }, status, count, h("span", { class: "shrink" }, fillBtn)),
           list, pager, h("div", { class: "qv-foot" }, h("span", { style: "flex:1" }), h("button", { class: "btn small", type: "button", onclick: close }, "Done"))));
         drawMode(); syncStatus(); load(false);

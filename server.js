@@ -535,7 +535,7 @@ function questionFilter(qy) {
   if (Number(qy.tpl)) { where.push("tpl_id=?"); args.push(Number(qy.tpl)); } else if (qy.tplv !== "1") where.push("tpl_id IS NULL");
   if (qy.chapter === "__none") { where.push("COALESCE(chapter,'')=''"); qy = { ...qy, chapter: "" }; }
   if (qy.paper) { where.push("source=? AND ref LIKE 'imp:%'"); args.push(str(qy.paper, 60)); }
-  many("subject", "lower(subject)"); many("chapter"); many("qtype"); many("difficulty"); many("exam"); many("year", "year", true); many("ids", "id", true);
+  many("subject", "lower(subject)"); many("chapter"); many("topic"); many("qtype"); many("difficulty"); many("exam"); many("year", "year", true); many("ids", "id", true);
   const ex = String(qy.exclude || "").split(",").map(Number).filter(Boolean).slice(0, 500);
   if (ex.length) { where.push(`id NOT IN (${ex.map(() => "?").join(",")})`); args.push(...ex); }
   if (qy.pyq === "1") where.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
@@ -564,6 +564,7 @@ app.get("/api/questions", auth, admin, wrap(async req => {
   const facets = { subjects: (await qa(`SELECT subject, COUNT(*) AS n FROM questions WHERE ${B} GROUP BY subject ORDER BY subject`, ...ba)).map(r => r.subject),
                    subject_counts: Object.fromEntries((await qa(`SELECT subject, COUNT(*) AS n FROM questions WHERE ${B} GROUP BY subject`, ...ba)).map(r => [r.subject, Number(r.n)])),
                    chapters: await qa(`SELECT subject, chapter, COUNT(*) AS n FROM questions WHERE ${B} AND chapter != '' GROUP BY subject, chapter ORDER BY chapter`, ...ba),
+                   topics: await qa(`SELECT subject, chapter, topic, COUNT(*) AS n FROM questions WHERE ${B} AND tpl_id IS NULL AND COALESCE(topic,'') != '' GROUP BY subject, chapter, topic ORDER BY topic`, ...ba),
                    untagged: (await qa(`SELECT DISTINCT subject FROM questions WHERE ${B} AND COALESCE(chapter,'')=''`, ...ba)).map(r => r.subject),
                    papers: (await qa(`SELECT source, MIN(id) AS f FROM questions WHERE ${B} AND ref LIKE 'imp:%' GROUP BY source ORDER BY f DESC`, ...ba)).map(r => r.source),
                    years: (await qa(`SELECT DISTINCT year FROM questions WHERE ${B} AND year IS NOT NULL ORDER BY year DESC`, ...ba)).map(r => r.year),

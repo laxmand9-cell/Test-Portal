@@ -1364,6 +1364,9 @@ app.get("/api/templates", auth, admin, wrap(async req => {
   const chapters = await qa("SELECT subject, chapter, COUNT(*) AS n FROM templates WHERE COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter ORDER BY chapter");
   return { rows, chapters };
 }));
+// every chapter and subtopic in the question banks (generators use the same names)
+app.get("/api/bank-topics", auth, admin, wrap(async () => ({ rows: await qa(`SELECT subject, chapter, COALESCE(topic,'') AS topic, COUNT(*) AS n FROM questions
+  WHERE tpl_id IS NULL AND COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter, COALESCE(topic,'') ORDER BY subject, chapter, topic`) })));
 app.get("/api/templates/:id", auth, admin, wrap(async req => tplOut((await q1("SELECT * FROM templates WHERE id=?", req.params.id)) || bad("Not found."))));
 async function storeTplImage(t) { if (/^data:image\/(png|jpeg|webp);base64,/.test(t.image)) t.image = await saveImage(t.image); return t; }
 app.post("/api/templates", auth, central, wrap(async req => {
@@ -1377,6 +1380,8 @@ app.put("/api/templates/:id", auth, central, wrap(async req => {
   const t = await storeTplImage(cleanTemplate(req.body || {}));
   await run(`UPDATE templates SET title=?, subject=?, chapter=?, topic=?, qtype=?, difficulty=?, spec=?, image=?, updated_at=? WHERE id=?`,
     t.title, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, JSON.stringify(t.spec), t.image, Date.now(), req.params.id);
+  // questions already made from it move with it, so they stay under the same chapter and subtopic
+  await run("UPDATE questions SET subject=?, chapter=?, topic=?, difficulty=? WHERE tpl_id=?", t.subject, t.chapter, t.topic, t.difficulty, req.params.id);
   return { ok: true };
 }));
 // templates are switched off rather than deleted, so questions already made from them keep their link
@@ -1663,6 +1668,13 @@ app.get("*", (req, res) => res.sendFile(path.join(__dirname, "public", "index.ht
   for (const [from, to] of Object.entries(LEVEL_MAP)) await run("UPDATE questions SET difficulty=? WHERE difficulty=?", to, from);
   await sortBanks(); // questions from before the three banks get one
   // exits only warn by default: tests made while auto-submit was the default no longer submit
+  // four Physics chapter names came in with stray underscores (Newton_s, " _ " for "&")
+  if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.chapter-names-1'"))) {
+    const FIX = { "Calorimetry _ Thermal Expansion": "Calorimetry & Thermal Expansion", "KTG _ Thermodynamics": "KTG & Thermodynamics",
+      "Newton_s Laws of Motion": "Newton's Laws of Motion", "Work, Power _ Energy": "Work, Power & Energy" };
+    for (const [a, b] of Object.entries(FIX)) { await run("UPDATE questions SET chapter=? WHERE chapter=?", b, a); await run("UPDATE templates SET chapter=? WHERE chapter=?", b, a); }
+    await run("INSERT INTO settings (key, value) VALUES ('migr.chapter-names-1', ?)", String(Date.now()));
+  }
   // older questions kept their picture inside the question row; move each into the images table once
   if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.qimg-1'"))) {
     for (const r of await qa("SELECT id, image FROM questions WHERE image LIKE 'data:image/%'")) {

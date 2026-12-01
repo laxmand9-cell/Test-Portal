@@ -1392,6 +1392,47 @@
     done();
     return out;
   }
+  // ---- generators use the question bank's own chapter and subtopic names, so their questions sit with the bank's
+  let _bankTopics = null;
+  async function bankTopics() { if (!_bankTopics) _bankTopics = (await GET("/api/bank-topics")).rows.map(r => Object.assign(r, { n: Number(r.n) })); return _bankTopics; }
+  const MSTOP = new Set("and the with of on in for by to from between at into its their an as is are using single body concepts concept miscellaneous mixed general other".split(" "));
+  const mwords = t => new Set(String(t || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter(w => w.length > 2 && !MSTOP.has(w)).map(w => w.replace(/ies$/, "y").replace(/([^s])s$/, "$1")));
+  // the bank subtopic that best fits a generator (by its chapter, subtopic and name); null if nothing fits
+  // words rare in the bank (atwood, rough, pseudo) count more than common ones (block, force)
+  const MSYN = { floor: "horizontal", table: "horizontal", ground: "horizontal", hanging: "connected pulley string", rope: "string", lift: "elevator", maximum: "range time flight height", height: "maximum" };
+  function bankMatch(g, rows) {
+    const subj = String(g.subject || "").toLowerCase(), mine = rows.filter(r => r.subject.toLowerCase() === subj && r.topic);
+    const df = new Map(); for (const r of mine) for (const w of new Set([...mwords(r.topic), ...mwords(r.chapter)])) df.set(w, (df.get(w) || 0) + 1);
+    const idf = w => Math.log((mine.length + 1) / ((df.get(w) || 0) + 0.5));
+    const gt = mwords(`${g.topic} ${g.title}`), gc = mwords(g.chapter);
+    for (const w of [...gt]) if (MSYN[w]) MSYN[w].split(" ").forEach(x => gt.add(x));
+    let best = null, bs = 0;
+    for (const r of mine) {
+      const bt = mwords(r.topic), bc = mwords(r.chapter);
+      let sc = 0;
+      for (const w of new Set([...bt, ...bc])) { if (gt.has(w)) sc += idf(w) * (bt.has(w) ? 1 : 0.8); else if (gc.has(w)) sc += idf(w) * 0.5; }
+      sc = sc / Math.pow(bt.size + 1, 0.3) + (r.chapter === g.chapter ? 2 : 0) + (r.topic === g.topic ? 6 : 0) + Math.log10(r.n + 1) * 0.05;
+      if (sc > bs) { bs = sc; best = r; }
+    }
+    return bs >= 1.5 ? best : null;
+  }
+  const inBank = (g, rows) => rows.some(r => r.subject.toLowerCase() === String(g.subject || "").toLowerCase() && r.chapter === g.chapter && r.topic === g.topic);
+  // chapter + subtopic dropdowns filled from the bank; a name not in the bank stays choosable as "keep"
+  function placePick(g, rows, onchange) {
+    const subj = String(g.subject || "").toLowerCase(), mine = rows.filter(r => r.subject.toLowerCase() === subj);
+    const chap = h("select", { "aria-label": "Chapter" }), top = h("select", { "aria-label": "Subtopic" });
+    const fillTop = () => {
+      const ts = mine.filter(r => r.chapter === chap.value && r.topic).map(r => r.topic);
+      const keep = g.topic && !ts.includes(g.topic) ? [h("option", { value: g.topic, selected: true }, `${g.topic} (not in bank)`)] : [];
+      top.replaceChildren(h("option", { value: "" }, "— no subtopic —"), ...keep, ...ts.map(t => h("option", { value: t, selected: t === g.topic }, t)));
+    };
+    const chs = [...new Set(mine.map(r => r.chapter))];
+    chap.replaceChildren(...(g.chapter && !chs.includes(g.chapter) ? [h("option", { value: g.chapter }, `${g.chapter} (not in bank)`)] : []), ...chs.map(c => h("option", { value: c, selected: c === g.chapter }, c)));
+    fillTop();
+    chap.onchange = () => { g.chapter = chap.value; g.topic = ""; fillTop(); onchange && onchange(); };
+    top.onchange = () => { g.topic = top.value; onchange && onchange(); };
+    return h("div", { class: "place-pick" }, chap, top);
+  }
   function wordGenBox() {
     wideModal((b, close) => {
       let mode = "word", found = [];
@@ -1434,15 +1475,19 @@
           note.textContent = `${fromWord.length} filled generator${fromWord.length === 1 ? "" : "s"} found${withPic ? `, ${withPic} with a diagram` : ""} (examples and empty tables are skipped).`;
         } catch (e) { fromWord = []; note.textContent = "This Word file could not be read."; }
       };
-      function check() {
+      async function check() {
         err.textContent = "";
         found = mode === "word" ? fromWord : genFromText(ta.value);
+        const rows = await bankTopics().catch(() => []);
+        for (const g of found) if (!g._matched) { g._matched = true; g._was = `${g.chapter}${g.topic ? " / " + g.topic : ""}`; if (!inBank(g, rows)) { const m = bankMatch(g, rows); if (m) { g.chapter = m.chapter; g.topic = m.topic; } } }
         if (!found.length) { err.textContent = mode === "word" ? "Choose a filled Word file first." : "Nothing found. Each generator needs at least Name:, Question: and Answer formula: lines."; show(res); saveBtn.hidden = true; return; }
         const okN = found.filter(g => { g.errs = window.TPL.check(g); if (!g.title) g.errs.unshift("no Name"); if (!g.errs.length) { try { window.TPL.make(g); } catch (e) { g.errs.push(e.message); } } return !g.errs.length; }).length;
         show(res, h("p", { class: "small", style: "margin:0" }, h("b", {}, `${okN} of ${found.length} ready.`), okN < found.length ? " The red ones are skipped when saving; fix them in the file (or in the editor after saving the rest)." : " Check the sample numbers and answers, then save."),
           ...found.map((g, i) => h("div", { class: "bk-item" + (g.errs.length ? " bad" : "") },
             h("div", { class: "bk-meta small" }, h("b", {}, `${i + 1}. ${g.title || "(no name)"}`), ` · ${g.subject}${g.chapter ? " · " + g.chapter : ""} · ${TPL_TYPES.find(x => x[0] === g.qtype)[1].replace(/ \(.*/, "")} · ${g.difficulty}`),
-            g.errs.length ? h("p", { class: "err small", style: "margin:4px 0" }, "⚠ " + g.errs.join("; ")) : h("div", {}, h("p", { class: "small muted", style: "margin:2px 0" }, `${tplVariety(window.TPL.variety(g))} versions possible. One sample:`), tplSample(g, g.image || "")))));
+            g.errs.length ? h("p", { class: "err small", style: "margin:4px 0" }, "⚠ " + g.errs.join("; ")) : h("div", {},
+              h("div", { class: "small place-row" }, h("b", {}, "Bank chapter & subtopic: "), placePick(g, rows), g._was && g._was !== `${g.chapter}${g.topic ? " / " + g.topic : ""}` ? h("span", { class: "muted" }, ` (file said: ${g._was})`) : null),
+              h("p", { class: "small muted", style: "margin:2px 0" }, `${tplVariety(window.TPL.variety(g))} versions possible. One sample:`), tplSample(g, g.image || "")))));
         saveBtn.hidden = !okN; saveBtn.textContent = `Save ${okN} generator${okN === 1 ? "" : "s"}`;
       }
       saveBtn.onclick = async () => {
@@ -1456,7 +1501,7 @@
         window.dispatchEvent(new HashChangeEvent("hashchange"));
       };
       b.append(h("div", { style: "display:grid;gap:12px" }, h("h2", {}, "Add generators from Word or text"), seg, wordPane, textPane,
-        h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: check }, "Check"), saveBtn, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel")), err, res));
+        h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: () => check() }, "Check"), saveBtn, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel")), err, res));
     });
   }
   route(/^\/templates$/, async view => {
@@ -1464,17 +1509,46 @@
     const subj = h("select", { id: "tp-subject", "aria-label": "Subject" }, h("option", { value: "" }, "All subjects"), ["Physics", "Chemistry", "Mathematics"].map(x => h("option", {}, x)));
     const chap = h("select", { id: "tp-chapter", "aria-label": "Chapter" });
     const list = h("div", { class: "tpl-list" });
+    let all = [];
     async function load() {
       const r = await GET("/api/templates?" + new URLSearchParams(Object.entries({ subject: subj.value, chapter: chap.value }).filter(([, v]) => v)));
+      const bt = await bankTopics().catch(() => []);
+      all = r.rows; const off = r.rows.filter(t => !inBank(t, bt));
+      show(fixBox, off.length ? h("div", { class: "card fix-card" }, h("div", {}, h("b", {}, `${off.length} generator${off.length === 1 ? "" : "s"} use a chapter or subtopic that is not in the question bank. `),
+          h("span", { class: "small" }, "Match them so their questions sit with the bank's in filters, My mistakes and reports.")),
+        h("button", { class: "btn gold small", type: "button", onclick: () => matchBox(off, bt) }, "Match to question bank")) : null);
       const cv = chap.value;
       chap.replaceChildren(h("option", { value: "" }, "All chapters"), ...[...new Set(r.chapters.filter(c => !subj.value || c.subject.toLowerCase() === subj.value.toLowerCase()).map(c => c.chapter))].map(c => h("option", { selected: c === cv }, c)));
       show(list, r.rows.length ? r.rows.map(t => h("article", { class: "card tpl-card" },
-          h("div", { class: "tpl-card-h" }, h("div", { style: "min-width:0" }, h("h3", {}, t.title), h("p", { class: "small muted", style: "margin:0" }, [t.subject, t.chapter, t.topic, TPL_TYPES.find(x => x[0] === t.qtype)[1].replace(/ \(.*/, ""), t.difficulty].filter(Boolean).join(" · "))),
+          h("div", { class: "tpl-card-h" }, h("div", { style: "min-width:0" }, h("h3", {}, t.title), h("p", { class: "small muted", style: "margin:0" }, [t.subject, t.chapter, t.topic, TPL_TYPES.find(x => x[0] === t.qtype)[1].replace(/ \(.*/, ""), t.difficulty].filter(Boolean).join(" · "),
+              _bankTopics && !inBank(t, _bankTopics) ? h("span", { class: "pill warn", style: "margin-left:6px" }, "not in bank") : null)),
             h("div", { class: "row shrink" }, h("a", { class: "btn small ghost", href: `#/templates/${t.id}` }, "Edit"), h("button", { class: "btn small", type: "button", onclick: () => makeBox(t) }, "Make versions"))),
           h("p", { class: "small tpl-stats" }, `${tplVariety(t.variety)} different versions possible · ${t.made} made so far · used in ${t.papers} paper${t.papers === 1 ? "" : "s"}`),
           h("div", { class: "tpl-sample-h small muted" }, "A sample version:"), tplSample(t.spec, t.image)))
         : h("div", { class: "card" }, h("p", { class: "empty" }, "No generators yet. A generator is one question whose numbers change every time it is used. Easiest: Upload from Word (download the Word file, let AI fill it, upload it). Or press New generator.")));
     }
+    function matchBox(off, bt) {
+      wideModal((b, close) => {
+        const items = off.map(t => { const g = { subject: t.subject, chapter: t.chapter, topic: t.topic, title: t.title }; const m = bankMatch(g, bt); if (m) { g.chapter = m.chapter; g.topic = m.topic; } return { t, g }; });
+        const err = h("p", { class: "err small" }), go = h("button", { class: "btn gold", type: "button" }, `Save ${items.length}`);
+        go.onclick = async () => {
+          go.disabled = true; let n = 0;
+          try {
+            for (const { t, g } of items) {
+              if (g.chapter === t.chapter && g.topic === t.topic) continue;
+              go.textContent = `Saving ${++n}…`;
+              await PUT(`/api/templates/${t.id}`, Object.assign({}, t.spec, { title: t.title, subject: t.subject, chapter: g.chapter, topic: g.topic, difficulty: t.difficulty, image: t.image }));
+            }
+            close(); toast(`${n} generator${n === 1 ? "" : "s"} updated`); load();
+          } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = "Try again"; }
+        };
+        b.append(h("div", { style: "display:grid;gap:12px" }, h("h2", {}, "Match generators to the question bank"),
+          h("p", { class: "small", style: "margin:0" }, "The closest chapter and subtopic in the bank are chosen for each. Change any that are not right, then save. Questions already made from a generator move along with it."),
+          h("div", { class: "match-list" }, items.map(({ t, g }) => h("div", { class: "match-row" }, h("div", {}, h("b", {}, t.title), h("div", { class: "small muted" }, `was: ${t.chapter}${t.topic ? " / " + t.topic : ""}`)), placePick(g, bt)))),
+          err, h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+      });
+    }
+    const fixBox = h("div");
     function makeBox(t) {
       modal((b, close) => {
         const n = h("input", { type: "number", min: 1, max: 50, value: 10, id: "mk-n" }), err = h("p", { class: "err small" }), go = h("button", { class: "btn gold", type: "submit" }, "Make and save");
@@ -1498,7 +1572,7 @@
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Question generator"),
         h("p", { class: "sub" }, "Each generator is one question that gets new numbers every time. Use them in papers from the test's question picker (“Question generator”).")),
         h("div", { class: "row shrink" }, h("button", { class: "btn ghost", type: "button", onclick: wordGenBox }, "Upload from Word"), h("a", { class: "btn gold", href: "#/templates/new" }, "New generator"))),
-      h("div", { class: "row" }, subj, chap), list);
+      fixBox, h("div", { class: "row" }, subj, chap), list);
     await load();
   }, ["central"]);
 
@@ -1510,8 +1584,19 @@
     const S = t.spec;
     const title = h("input", { id: "tp-title", maxlength: 120, value: t.title || "", placeholder: "e.g. Projectile – maximum height" });
     const subject = h("select", { id: "tp-subj" }, ["Physics", "Chemistry", "Mathematics"].map(x => h("option", { selected: t.subject === x }, x)));
-    const chapter = h("input", { id: "tp-chap", maxlength: 120, value: t.chapter || "", placeholder: "e.g. Kinematics" });
-    const topic = h("input", { id: "tp-topic", maxlength: 120, value: t.topic || "", placeholder: "Optional" });
+    const chapter = h("input", { id: "tp-chap", maxlength: 120, value: t.chapter || "", placeholder: "Choose from the list", list: "tp-chap-list", autocomplete: "off" });
+    const topic = h("input", { id: "tp-topic", maxlength: 120, value: t.topic || "", placeholder: "Choose from the list", list: "tp-topic-list", autocomplete: "off" });
+    const chapList = h("datalist", { id: "tp-chap-list" }), topicList = h("datalist", { id: "tp-topic-list" }), placeNote = h("p", { class: "small", style: "margin:-6px 0 0" });
+    const BT = await bankTopics().catch(() => []);
+    const drawPlace = () => {
+      const sj = subject.value.toLowerCase(), mine = BT.filter(r => r.subject.toLowerCase() === sj);
+      chapList.replaceChildren(...[...new Set(mine.map(r => r.chapter))].map(c => h("option", { value: c })));
+      topicList.replaceChildren(...mine.filter(r => r.chapter === chapter.value && r.topic).map(r => h("option", { value: r.topic })));
+      const okC = mine.some(r => r.chapter === chapter.value), okT = !topic.value || mine.some(r => r.chapter === chapter.value && r.topic === topic.value);
+      placeNote.className = "small " + (okC && okT ? "muted" : "warn-t");
+      placeNote.textContent = !chapter.value ? "Pick the chapter and subtopic from the lists, so the questions sit with the bank's." : okC && okT ? "✓ Same chapter and subtopic as the question bank." : `⚠ ${okC ? "This subtopic" : "This chapter"} is not in the question bank. Pick one from the list.`;
+    };
+    [chapter, topic].forEach(f => f.addEventListener("input", drawPlace)); subject.addEventListener("change", drawPlace);
     const level = h("select", { id: "tp-level" }, QLEVELS.map(d => h("option", { selected: t.difficulty === d }, d)));
     const qtype = h("select", { id: "tp-type" }, TPL_TYPES.map(([v, l]) => h("option", { value: v, selected: t.qtype === v }, l)));
     const text = h("textarea", { id: "tp-text", rows: 4, placeholder: "A ball is thrown at {u} m/s at {theta}° above the horizontal. Find the maximum height. (g = {g} m/s²)" }, S.text || "");
@@ -1584,7 +1669,7 @@
         } },
         h("div", { class: "tpl-cols" },
           h("div", { class: "card", style: "display:grid;gap:12px;min-width:0" },
-            field("Template name", title, "Short, for your list"), h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Topic", topic)),
+            field("Generator name", title, "Short, for your list"), h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Subtopic", topic)), placeNote, chapList, topicList,
             h("div", { class: "row" }, field("Question type", qtype), field("Level", level)),
             h("label", { class: "f" }, "Question", h("span", { class: "h no-math" }, "Write {u} where a number should change. LaTeX maths works between \\( and \\)."), texBar(() => lastField), text),
             h("div", { class: "row" }, field("Diagram (optional)", imgIn, "A fixed picture: put the changing numbers in the text"), rmImg), imgPrev,
@@ -1602,7 +1687,7 @@
             h("div", { class: "row" }, saveBtn, h("a", { class: "btn ghost", href: "#/templates" }, "Cancel"), isNew ? null : h("span", { style: "flex:1" }),
               isNew ? null : h("button", { class: "link danger-link", type: "button", onclick: async () => { try { await DEL(`/api/templates/${id}`); toast("Generator switched off"); location.hash = "#/templates"; } catch (x) { toast(x.message); } } }, "Switch off generator"))),
           h("div", { class: "card tpl-prev-card" }, prevBox))));
-    drawVars(); showImg(); preview();
+    drawVars(); showImg(); preview(); drawPlace();
   }, ["central"]);
 
   route(/^\/bank\/bulk$/, async view => {

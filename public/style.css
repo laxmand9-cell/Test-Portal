@@ -915,3 +915,8 @@ body.menu-open .scrim { z-index: 55 }
 .tpl-help { background: var(--sunk); border-radius: 10px; padding: 8px 12px } .tpl-help ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.7 }
 .tpl-help code { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px }
 @media (max-width: 900px) { .tpl-cols { grid-template-columns: 1fr } .tpl-prev-card { position: static; max-height: none } }
+.place-pick { display: inline-flex; gap: 6px; flex-wrap: wrap } .place-pick select { max-width: 280px; padding: 5px 8px; font-size: 13px }
+.place-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0 }
+.fix-card { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; border-left: 4px solid var(--gold); margin-bottom: 12px }
+.match-list { display: grid; gap: 8px; max-height: 60vh; overflow: auto } .match-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 8px }
+@media (max-width: 700px) { .match-row { grid-template-columns: 1fr } }

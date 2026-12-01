@@ -1419,11 +1419,10 @@
   const inBank = (g, rows) => rows.some(r => r.subject.toLowerCase() === String(g.subject || "").toLowerCase() && r.chapter === g.chapter && r.topic === g.topic);
   // chapter + subtopic dropdowns filled from the bank; a name not in the bank stays choosable as "keep"
   // chapter + subtopic dropdowns filled from the bank; a name not in the bank stays choosable, and
-  // "+ New …" lets you type a chapter or subtopic the bank doesn't have yet
+  // "+ New subtopic…" lets you type a subtopic the bank doesn't have yet (chapters come only from the bank)
   function placePick(g, rows, onchange) {
     const subj = String(g.subject || "").toLowerCase(), mine = rows.filter(r => r.subject.toLowerCase() === subj);
     const chap = h("select", { "aria-label": "Chapter" }), top = h("select", { "aria-label": "Subtopic" });
-    const chapNew = h("input", { "aria-label": "New chapter", placeholder: "New chapter name", maxlength: 120, hidden: true, value: "" });
     const topNew = h("input", { "aria-label": "New subtopic", placeholder: "New subtopic name", maxlength: 120, hidden: true, value: "" });
     const NEW = "__new__";
     const fillTop = () => {
@@ -1434,19 +1433,17 @@
     };
     const chs = [...new Set(mine.map(r => r.chapter))];
     const fillChap = () => chap.replaceChildren(...(!g.chapter ? [h("option", { value: "", selected: true }, "— choose chapter —")] : []), ...(g.chapter && !chs.includes(g.chapter) ? [h("option", { value: g.chapter }, `${g.chapter} (not in bank)`)] : []),
-      ...chs.map(c => h("option", { value: c, selected: c === g.chapter }, c)), h("option", { value: NEW }, "+ New chapter…"));
+      ...chs.map(c => h("option", { value: c, selected: c === g.chapter }, c)));
     fillChap(); fillTop();
     chap.onchange = () => {
-      if (chap.value === NEW) { chapNew.hidden = false; chapNew.focus(); return; }
-      chapNew.hidden = true; g.chapter = chap.value; g.topic = ""; fillTop(); onchange && onchange();
+      g.chapter = chap.value; g.topic = ""; fillTop(); onchange && onchange();
     };
-    chapNew.oninput = () => { g.chapter = chapNew.value.trim(); g.topic = ""; fillTop(); onchange && onchange(); };
     top.onchange = () => {
       if (top.value === NEW) { topNew.hidden = false; topNew.focus(); return; }
       topNew.hidden = true; g.topic = top.value; onchange && onchange();
     };
     topNew.oninput = () => { g.topic = topNew.value.trim(); onchange && onchange(); };
-    return h("div", { class: "place-pick" }, chap, chapNew, top, topNew);
+    return h("div", { class: "place-pick" }, chap, top, topNew);
   }
   function wordGenBox() {
     wideModal((b, close) => {

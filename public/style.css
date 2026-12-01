@@ -900,7 +900,7 @@ body.menu-open .scrim { z-index: 55 }
 .bad-t { color: var(--bad) } .warn-t { color: var(--warn) }
 
 /* ---- question templates */
-.tpl-tab { text-decoration: none; color: inherit; border-left: 2px dashed var(--line) !important }
+.gen-tab b::before { content: "⚙ "; color: var(--gold) }
 .tpl-list { display: grid; gap: 14px }
 .tpl-card { display: grid; gap: 8px }
 .tpl-card-h { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap }

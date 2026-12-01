@@ -971,7 +971,7 @@
       const jee = V.bank !== "portal";
       tabsBox.replaceChildren(...BANK_TABS.map(([k, t]) => h("button", { type: "button", role: "tab", class: V.bank === k ? "on" : "", "aria-selected": String(V.bank === k), onclick: () => pick("bank", k) },
         h("b", {}, t), h("span", {}, `${(F.banks || {})[k] || 0} questions`))),
-        h("a", { role: "tab", class: "tpl-tab", href: "#/templates" }, h("b", {}, "Templates"), h("span", {}, "numbers change each time")));
+        h("button", { type: "button", role: "tab", class: "gen-tab", onclick: () => (location.hash = "#/templates") }, h("b", {}, "Question generator"), h("span", {}, "New numbers every time")));
       const pc = F.pyq_counts || {};
       pyqBox.hidden = !jee;
       pyqBox.replaceChildren(...[["1", "PYQ", pc.pyq], ["0", "Non-PYQ", pc.practice], ["", "All", (pc.pyq || 0) + (pc.practice || 0)]].map(([v, t, c]) =>
@@ -1343,6 +1343,103 @@
     } catch (e) { return h("p", { class: "err small" }, "⚠ " + e.message); }
   }
   const tplVariety = n => (n >= 1e6 ? "1,000,000+" : n.toLocaleString("en-IN"));
+  // ---- generators written in Word (tables) or as text (e.g. an AI's answer): "Label: value" parts
+  const GEN_LABELS = { name: "title", title: "title", subject: "subject", chapter: "chapter", topic: "topic", level: "difficulty", difficulty: "difficulty", type: "qtype", questiontype: "qtype",
+    question: "text", numbersthatchange: "vars", numbers: "vars", variables: "vars", workedoutvalues: "calcs", workedout: "calcs", calculations: "calcs",
+    answerformula: "answer", answer: "answer", unit: "unit", roundto: "decimals", decimals: "decimals", decimalplaces: "decimals",
+    wrongoption: "wrong", wrongoption1: "wrong1", wrongoption2: "wrong2", wrongoption3: "wrong3", wrongoptions: "wrongs", condition: "condition", solution: "solution" };
+  const genKey = l => GEN_LABELS[String(l || "").toLowerCase().replace(/[^a-z0-9]/g, "")];
+  // Word's own equations come through with escaped braces; turn \{u\} back into {u}
+  const unBrace = t => String(t || "").replace(/\\\{\s*(=?[^{}\\]*?)\s*\\\}/g, "{$1}");
+  function genFromPairs(pairs) {
+    const g = {};
+    for (const [label, value] of pairs) { const k = genKey(label); if (k && String(value || "").trim()) g[k] = (g[k] ? g[k] + "\n" : "") + String(value).trim(); }
+    if (!g.text && !g.answer && !g.title) return null;
+    const num = x => { const v = Number(String(x).trim()); return Number.isFinite(v) ? v : null; };
+    const vars = String(g.vars || "").split(/\n|;/).map(l => l.trim()).filter(Boolean).map(l => {
+      const m = /^([A-Za-z_]\w*)\s*[:=]\s*(.+)$/.exec(l); if (!m) return { name: l, bad: true };
+      const r = /^(-?[\d.]+(?:e[+-]?\d+)?)\s*(?:to|–|—|\.\.)\s*(-?[\d.]+(?:e[+-]?\d+)?)\s*(?:,?\s*(?:step|in steps of|steps? of)\s*(-?[\d.]+(?:e[+-]?\d+)?))?$/i.exec(m[2].trim());
+      return r ? { name: m[1], from: num(r[1]), to: num(r[2]), step: r[3] ? num(r[3]) : 1, list: "" } : { name: m[1], list: m[2].replace(/[^\d.,eE+\-\s]/g, "").trim() };
+    });
+    const calcs = String(g.calcs || "").split(/\n|;/).map(l => l.trim()).filter(Boolean).map(l => { const m = /^([A-Za-z_]\w*)\s*=\s*(.+)$/.exec(l); return m ? { name: m[1], formula: m[2] } : { name: "", formula: l }; });
+    const wrongs = [g.wrong1, g.wrong2, g.wrong3, ...String(g.wrong || g.wrongs || "").split("\n")].map(x => String(x || "").trim()).filter(Boolean).slice(0, 3);
+    const t = String(g.qtype || "").toLowerCase();
+    const qtype = /int|whole/.test(t) ? "integer" : /dec|num/.test(t) ? "decimal" : "single";
+    const level = /easy/i.test(g.difficulty) ? "Easy" : /diff|hard/i.test(g.difficulty) ? "Difficult" : "Medium";
+    const subj = /chem/i.test(g.subject) ? "Chemistry" : /math/i.test(g.subject) ? "Mathematics" : "Physics";
+    return { title: (g.title || "").trim(), subject: subj, chapter: (g.chapter || "").trim(), topic: (g.topic || "").trim(), difficulty: level, image: "",
+      qtype, text: unBrace(g.text), solution: unBrace(g.solution), vars, calcs, answer: (g.answer || "").trim(), wrongs, unit: (g.unit || "").trim(),
+      decimals: Math.max(0, Math.min(4, parseInt(g.decimals, 10) >= 0 ? parseInt(g.decimals, 10) : 2)), condition: (g.condition || "").trim() };
+  }
+  // text: generators separated by --- lines (or a new "Name:" line); a label starts a part, following lines continue it
+  function genFromText(src) {
+    const out = []; let pairs = [], cur = null;
+    const done = () => { if (cur) pairs.push(cur); cur = null; if (pairs.length) { const g = genFromPairs(pairs); if (g) out.push(g); } pairs = []; };
+    for (const raw of String(src || "").replace(/\r/g, "").split("\n")) {
+      const line = raw.replace(/^\s*[*#>-]+\s+(?=\S)/, "").replace(/\*\*/g, "");
+      if (/^\s*(-{3,}|={3,}|_{3,})\s*$/.test(line)) { done(); continue; }
+      const m = /^\s*([A-Za-z][A-Za-z0-9 \-]{1,30}?)\s*:\s*(.*)$/.exec(line);
+      if (m && genKey(m[1])) {
+        if (genKey(m[1]) === "title" && pairs.length + (cur ? 1 : 0) > 2) done();
+        if (cur) pairs.push(cur); cur = [m[1], m[2]]; continue;
+      }
+      if (cur) cur[1] += "\n" + line;
+    }
+    done();
+    return out;
+  }
+  function wordGenBox() {
+    wideModal((b, close) => {
+      let mode = "word", found = [];
+      const seg = h("div", { class: "seg", role: "group", "aria-label": "How" });
+      const fileIn = h("input", { type: "file", accept: ".docx", id: "gen-file" }), note = h("p", { class: "small" });
+      const ta = h("textarea", { id: "gen-text", rows: 12, class: "mono bk-text", spellcheck: "false", placeholder: "Paste the AI's answer here (Name: … Subject: … Question: … ---)" });
+      const wordPane = h("div", { style: "display:grid;gap:10px" },
+        h("div", { class: "bk-tpl" }, h("div", {}, h("b", {}, "1. "), "Download the Word file. It has the instructions to give the AI, two examples and empty tables."),
+          h("a", { class: "btn gold small", href: "/generator-template.docx", download: "question-generator.docx" }, "Download Word file")),
+        h("p", { class: "small", style: "margin:0" }, h("b", {}, "2. "), "Fill the tables (or let AI fill them), then choose the file:"), fileIn, note);
+      const textPane = h("div", { style: "display:grid;gap:8px", hidden: true },
+        h("p", { class: "small", style: "margin:0" }, "Paste the AI's answer as it is, in the layout from the Word file's “Instructions for AI” box. Several generators can be pasted at once, separated by ---."), ta);
+      const res = h("div", { class: "gen-res" }), err = h("p", { class: "err small" });
+      const saveBtn = h("button", { class: "btn gold", type: "button", hidden: true }, "Save");
+      const drawSeg = () => { seg.replaceChildren(...[["word", "Word file"], ["text", "Paste text"]].map(([k, l]) => h("button", { type: "button", class: mode === k ? "on" : "", "aria-pressed": String(mode === k), onclick: () => { mode = k; drawSeg(); } }, l)));
+        wordPane.hidden = mode !== "word"; textPane.hidden = mode !== "text"; };
+      drawSeg();
+      let fromWord = [];
+      fileIn.onchange = async () => {
+        const f = fileIn.files[0]; if (!f) return; note.textContent = "Reading…";
+        try {
+          await need("jszip", "katex", "docx");
+          const r = await window.DocxQ.read(await f.arrayBuffer());
+          fromWord = r.pairTables.filter(tb => !tb.example).map(tb => genFromPairs(tb.rows)).filter(g => g && (g.text || "").trim());
+          note.textContent = `${fromWord.length} filled generator${fromWord.length === 1 ? "" : "s"} found (examples and empty tables are skipped).`;
+        } catch (e) { fromWord = []; note.textContent = "This Word file could not be read."; }
+      };
+      function check() {
+        err.textContent = "";
+        found = mode === "word" ? fromWord : genFromText(ta.value);
+        if (!found.length) { err.textContent = mode === "word" ? "Choose a filled Word file first." : "Nothing found. Each generator needs at least Name:, Question: and Answer formula: lines."; show(res); saveBtn.hidden = true; return; }
+        const okN = found.filter(g => { g.errs = window.TPL.check(g); if (!g.title) g.errs.unshift("no Name"); if (!g.errs.length) { try { window.TPL.make(g); } catch (e) { g.errs.push(e.message); } } return !g.errs.length; }).length;
+        show(res, h("p", { class: "small", style: "margin:0" }, h("b", {}, `${okN} of ${found.length} ready.`), okN < found.length ? " The red ones are skipped when saving; fix them in the file (or in the editor after saving the rest)." : " Check the sample numbers and answers, then save."),
+          ...found.map((g, i) => h("div", { class: "bk-item" + (g.errs.length ? " bad" : "") },
+            h("div", { class: "bk-meta small" }, h("b", {}, `${i + 1}. ${g.title || "(no name)"}`), ` · ${g.subject}${g.chapter ? " · " + g.chapter : ""} · ${TPL_TYPES.find(x => x[0] === g.qtype)[1].replace(/ \(.*/, "")} · ${g.difficulty}`),
+            g.errs.length ? h("p", { class: "err small", style: "margin:4px 0" }, "⚠ " + g.errs.join("; ")) : h("div", {}, h("p", { class: "small muted", style: "margin:2px 0" }, `${tplVariety(window.TPL.variety(g))} versions possible. One sample:`), tplSample(g, "")))));
+        saveBtn.hidden = !okN; saveBtn.textContent = `Save ${okN} generator${okN === 1 ? "" : "s"}`;
+      }
+      saveBtn.onclick = async () => {
+        saveBtn.disabled = true; let saved = 0; const fails = [];
+        for (const g of found.filter(x => !x.errs.length)) {
+          saveBtn.textContent = `Saving ${saved + 1}…`;
+          try { await POST("/api/templates", g); saved++; } catch (e) { fails.push(`${g.title}: ${e.message}`); }
+        }
+        close(); toast(`${saved} generator${saved === 1 ? "" : "s"} saved`);
+        if (fails.length) modal((b2, c2) => b2.append(h("h2", {}, "Some were not saved"), h("ul", { class: "err small" }, fails.map(f => h("li", {}, f))), h("button", { class: "btn", type: "button", onclick: c2 }, "OK")));
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      };
+      b.append(h("div", { style: "display:grid;gap:12px" }, h("h2", {}, "Add generators from Word or text"), seg, wordPane, textPane,
+        h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: check }, "Check"), saveBtn, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel")), err, res));
+    });
+  }
   route(/^\/templates$/, async view => {
     await need("tpl");
     const subj = h("select", { id: "tp-subject", "aria-label": "Subject" }, h("option", { value: "" }, "All subjects"), ["Physics", "Chemistry", "Mathematics"].map(x => h("option", {}, x)));
@@ -1357,7 +1454,7 @@
             h("div", { class: "row shrink" }, h("a", { class: "btn small ghost", href: `#/templates/${t.id}` }, "Edit"), h("button", { class: "btn small", type: "button", onclick: () => makeBox(t) }, "Make versions"))),
           h("p", { class: "small tpl-stats" }, `${tplVariety(t.variety)} different versions possible · ${t.made} made so far · used in ${t.papers} paper${t.papers === 1 ? "" : "s"}`),
           h("div", { class: "tpl-sample-h small muted" }, "A sample version:"), tplSample(t.spec, t.image)))
-        : h("div", { class: "card" }, h("p", { class: "empty" }, "No templates yet. A template is one question whose numbers change every time it is used. Press New template to write the first one.")));
+        : h("div", { class: "card" }, h("p", { class: "empty" }, "No generators yet. A generator is one question whose numbers change every time it is used. Easiest: Upload from Word (download the Word file, let AI fill it, upload it). Or press New generator.")));
     }
     function makeBox(t) {
       modal((b, close) => {
@@ -1368,20 +1465,20 @@
               const r = await POST(`/api/templates/${t.id}/make`, { count: Number(n.value) });
               close(); load();
               modal((b2, close2) => b2.append(h("h2", {}, `${r.made} new version${r.made === 1 ? "" : "s"} made`),
-                h("p", {}, (r.made < r.asked ? `Only ${r.made} different versions were possible with these number ranges. ` : "") + "They are saved in the Portal bank, marked with the template's name."),
+                h("p", {}, (r.made < r.asked ? `Only ${r.made} different versions were possible with these number ranges. ` : "") + "They are saved in the Portal bank, marked with the generator's name."),
                 h("div", { class: "row" }, h("button", { class: "btn gold", type: "button", onclick: () => { close2(); wordBox(r.ids.length, new URLSearchParams({ ids: r.ids.join("|"), tplv: "1" }), t.title); } }, "Download them as Word"),
                   h("button", { class: "btn ghost", type: "button", onclick: close2 }, "Close"))));
             } catch (x) { err.textContent = x.message; go.disabled = false; }
           } },
           h("h2", {}, `Make versions: ${t.title}`),
-          h("p", { class: "small", style: "margin:0" }, "Each version gets new numbers and is saved to the Portal bank, ready for worksheets or the Word download. For a test paper, use “From templates” in the test's question picker instead: it never repeats numbers for the same batch."),
+          h("p", { class: "small", style: "margin:0" }, "Each version gets new numbers and is saved to the Portal bank, ready for worksheets or the Word download. For a test paper, use “Question generator” in the test's question picker instead: it never repeats numbers for the same batch."),
           field("How many (1–50)", n), err, h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
       });
     }
     subj.onchange = () => { chap.value = ""; load(); }; chap.onchange = load;
-    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Question templates"),
-        h("p", { class: "sub" }, "One question, new numbers every time. Use them in papers from the test's question picker (“From templates”).")),
-        h("a", { class: "btn gold", href: "#/templates/new" }, "New template")),
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Question generator"),
+        h("p", { class: "sub" }, "Each generator is one question that gets new numbers every time. Use them in papers from the test's question picker (“Question generator”).")),
+        h("div", { class: "row shrink" }, h("button", { class: "btn ghost", type: "button", onclick: wordGenBox }, "Upload from Word"), h("a", { class: "btn gold", href: "#/templates/new" }, "New generator"))),
       h("div", { class: "row" }, subj, chap), list);
     await load();
   }, ["central"]);
@@ -1451,7 +1548,7 @@
     let lastField = text;
     [text, solution].forEach(f => f.addEventListener("focus", () => (lastField = f)));
     const err = h("p", { class: "err small" });
-    const saveBtn = h("button", { class: "btn gold", type: "submit" }, isNew ? "Save template" : "Save changes");
+    const saveBtn = h("button", { class: "btn gold", type: "submit" }, isNew ? "Save generator" : "Save changes");
     const code = (t, math) => h("code", { class: math ? "" : "no-math" }, t);
     const help = h("details", { class: "tpl-help small" }, h("summary", {}, "How to write formulas"),
       h("ul", {},
@@ -1459,11 +1556,11 @@
         h("li", {}, code("sin cos tan"), " take angles in degrees; ", code("asin acos atan"), " give degrees. Also ", code("sqrt( )"), ", ", code("abs( )"), ", ", code("ln( )"), ", ", code("log( )"), " (base 10), ", code("exp( )"), ", ", code("pi"), ", and powers of ten like ", code("3e8"), " or ", code("1.6e-19"), "."),
         h("li", {}, "In the question and the solution, ", code("{u}"), " shows a number and ", code("{= u^2/(2*g)}"), " works one out. ", code("{ans}"), " is the answer. LaTeX maths works as usual."),
         h("li", {}, "Wrong options: formulas for common mistakes (forgot the 2, used cos for sin). Any missing are filled in automatically (double, half…).")));
-    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/templates" }, "‹ Templates"), h("h1", {}, isNew ? "New question template" : "Edit template"))),
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/templates" }, "‹ Question generator"), h("h1", {}, isNew ? "New question generator" : "Edit generator"))),
       h("form", { onsubmit: async e => {
           e.preventDefault(); err.textContent = ""; saveBtn.disabled = true;
           const body = Object.assign(spec(), { title: title.value, subject: subject.value, chapter: chapter.value, topic: topic.value, difficulty: level.value, image });
-          try { isNew ? await POST("/api/templates", body) : await PUT(`/api/templates/${id}`, body); toast("Template saved"); location.hash = "#/templates"; }
+          try { isNew ? await POST("/api/templates", body) : await PUT(`/api/templates/${id}`, body); toast("Generator saved"); location.hash = "#/templates"; }
           catch (x) { err.textContent = x.message; saveBtn.disabled = false; }
         } },
         h("div", { class: "tpl-cols" },
@@ -1484,7 +1581,7 @@
             h("label", { class: "f" }, "Solution (optional)", h("span", { class: "h no-math" }, "Use {u} and {= formula} here too."), solution),
             help, err,
             h("div", { class: "row" }, saveBtn, h("a", { class: "btn ghost", href: "#/templates" }, "Cancel"), isNew ? null : h("span", { style: "flex:1" }),
-              isNew ? null : h("button", { class: "link danger-link", type: "button", onclick: async () => { try { await DEL(`/api/templates/${id}`); toast("Template switched off"); location.hash = "#/templates"; } catch (x) { toast(x.message); } } }, "Switch off template"))),
+              isNew ? null : h("button", { class: "link danger-link", type: "button", onclick: async () => { try { await DEL(`/api/templates/${id}`); toast("Generator switched off"); location.hash = "#/templates"; } catch (x) { toast(x.message); } } }, "Switch off generator"))),
           h("div", { class: "card tpl-prev-card" }, prevBox))));
     drawVars(); showImg(); preview();
   }, ["central"]);
@@ -2463,16 +2560,16 @@ Chapter: Laws of Motion` });
       const bankBar = h("div", { style: "display:grid;gap:10px" }), repBar = h("div", { class: "row", hidden: true }, repSort, repMin, repN);
       const modeSeg = h("div", { class: "seg", role: "group", "aria-label": "Where to pick from" });
       const drawMode = () => {
-        modeSeg.replaceChildren(...[["bank", "Question bank"], ["repeat", "Repeat from earlier papers"], ["tpl", "From templates"]].map(([k, l]) => h("button", { type: "button", class: mode === k ? "on" : "", "aria-pressed": String(mode === k), onclick: () => { mode = k; drawMode(); mode === "bank" ? load(false) : mode === "repeat" ? loadRepeat() : loadTpl(); } }, l)));
+        modeSeg.replaceChildren(...[["bank", "Question bank"], ["repeat", "Repeat from earlier papers"], ["tpl", "Question generator"]].map(([k, l]) => h("button", { type: "button", class: mode === k ? "on" : "", "aria-pressed": String(mode === k), onclick: () => { mode = k; drawMode(); mode === "bank" ? load(false) : mode === "repeat" ? loadRepeat() : loadTpl(); } }, l)));
         bankBar.hidden = mode !== "bank"; repBar.hidden = mode !== "repeat"; pager.hidden = mode !== "bank" || pager.hidden; fillBtn.hidden = mode !== "bank";
       };
       // third view: templates for this subject and question type; each Add makes a version with numbers these batches have not had
       async function loadTpl() {
-        show(list, h("p", { class: "muted small" }, "Loading templates…")); count.textContent = ""; pager.hidden = true;
+        show(list, h("p", { class: "muted small" }, "Loading generators…")); count.textContent = ""; pager.hidden = true;
         try {
           await need("tpl");
           const r = await GET("/api/templates?" + new URLSearchParams({ subject, qtype }));
-          count.textContent = r.rows.length ? `${r.rows.length} template${r.rows.length === 1 ? "" : "s"}` : "";
+          count.textContent = r.rows.length ? `${r.rows.length} generator${r.rows.length === 1 ? "" : "s"}` : "";
           show(list, r.rows.length ? r.rows.map(tp => {
             const b = h("button", { class: "btn gold small", type: "button" }, "Add a version");
             b.onclick = async () => {
@@ -2485,7 +2582,7 @@ Chapter: Laws of Motion` });
             return h("article", { class: "qc" }, h("div", { class: "qc-head" }, h("b", {}, tp.title), h("span", { class: "small muted qc-meta" }, [tp.chapter, tp.topic, tp.difficulty].filter(Boolean).join(" · "))),
               h("p", { class: "small muted", style: "margin:0" }, `${tplVariety(tp.variety)} versions possible · used in ${tp.papers} paper${tp.papers === 1 ? "" : "s"}. A sample (the added one gets its own numbers):`),
               tplSample(tp.spec, tp.image), h("div", { class: "qc-foot" }, h("span", { style: "flex:1" }), b));
-          }) : h("p", { class: "empty" }, h("span", {}, `No ${titleCase(s.sec.subject)} templates of this question type yet. `), h("a", { href: "#/templates/new" }, "Write one")));
+          }) : h("p", { class: "empty" }, h("span", {}, `No ${titleCase(s.sec.subject)} generators of this question type yet. `), h("a", { href: "#/templates" }, "Add some")));
         } catch (e) { show(list, h("p", { class: "err" }, e.message)); }
       }
       async function loadRepeat() {

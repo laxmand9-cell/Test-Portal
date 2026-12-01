@@ -186,7 +186,7 @@
       answer: "answer", correctanswer: "answer", key: "answer", solution: "solution", explanation: "solution", subject: "subject", chapter: "chapter", topic: "topic",
       subtopic: "topic", level: "difficulty", difficulty: "difficulty", type: "type", questiontype: "type", exam: "exam" };
     const cellText = tc => kids(tc, W, "p").map(paraText).join("\n").replace(/\n{3,}/g, "\n\n").trim();
-    const questions = []; let lastPara = "", templateTables = 0;
+    const questions = [], pairTables = []; let lastPara = "", templateTables = 0;
     function templateTable(tbl) {
       const rows = kids(tbl, W, "tr").map(tr => kids(tr, W, "tc"));
       if (rows.length < 3 || rows.some(r => r.length !== 2)) return null;
@@ -206,6 +206,10 @@
           // the template's filled examples are not uploaded; empty tables are skipped
           if (!/^EXAMPLE\b/i.test(lastPara) && (q.text || "").trim()) { q.no = String(questions.length + 1); questions.push(q); }
           lastPara = "";
+        } else if (c.localName === "tbl" && kids(c, W, "tr").length >= 5 && kids(c, W, "tr").every(tr => kids(tr, W, "tc").length === 2)) {
+          // any other two-column table (e.g. question generators): label | value rows
+          pairTables.push({ example: /^EXAMPLE\b/i.test(lastPara), title: lastPara, rows: kids(c, W, "tr").map(tr => kids(tr, W, "tc").map(cellText)) });
+          lastPara = "";
         } else if (c.localName === "tbl") {
           // tables of options (A)(B)/(C)(D): each cell becomes its own line(s)
           for (const tr of kids(c, W, "tr")) for (const tc of kids(tr, W, "tc")) block(tc);
@@ -219,7 +223,7 @@
       im.blob = f ? new Blob([await f.async("uint8array")], { type: { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp" }[im.ext] || "application/octet-stream" }) : null;
       im.ok = !!im.blob && ["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(im.ext);
     }
-    return { text: lines.join("\n").replace(/\n{3,}/g, "\n\n"), images, equations, oldEquations, questions, templateTables };
+    return { text: lines.join("\n").replace(/\n{3,}/g, "\n\n"), images, equations, oldEquations, questions, templateTables, pairTables };
   }
   window.DocxQ = { read, ommlToTex: el => tidy(m(el)) };
 })();

@@ -921,3 +921,4 @@ body.menu-open .scrim { z-index: 55 }
 .match-list { display: grid; gap: 8px; max-height: 60vh; overflow: auto } .match-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 8px }
 @media (max-width: 700px) { .match-row { grid-template-columns: 1fr } }
 .btn.danger-t { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent) }
+.place-pick input { max-width: 220px; padding: 5px 8px; font-size: 13px }

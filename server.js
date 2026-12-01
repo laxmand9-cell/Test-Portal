@@ -1342,7 +1342,8 @@ function cleanTemplate(b) {
   const calcs = (Array.isArray(b.calcs) ? b.calcs : []).slice(0, 20).map(c => ({ name: str(c.name, 20).trim(), formula: str(c.formula, 300).trim() })).filter(c => c.name || c.formula);
   const spec = { qtype, text: str(b.text, 8000), solution: str(b.solution, 12000), vars, calcs, answer: str(b.answer, 300).trim(),
     wrongs: (Array.isArray(b.wrongs) ? b.wrongs : []).slice(0, 6).map(w => str(w, 300).trim()), unit: str(b.unit, 30).trim(),
-    decimals: Math.max(0, Math.min(4, Number.isFinite(+b.decimals) ? +b.decimals : 2)), condition: str(b.condition, 300).trim() };
+    decimals: Math.max(0, Math.min(4, Number.isFinite(+b.decimals) ? +b.decimals : 2)), condition: str(b.condition, 300).trim(),
+    placeChosen: !!b.placeChosen };   // chapter/subtopic confirmed by a person (may be new, not yet in the bank)
   const errs = TPL.check(spec); if (errs.length) bad(errs[0]);
   try { TPL.make(spec); } catch (e) { bad("This template can't make a question yet: " + e.message); }
   const image = str(b.image, 3_000_000);

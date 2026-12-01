@@ -1418,20 +1418,35 @@
   }
   const inBank = (g, rows) => rows.some(r => r.subject.toLowerCase() === String(g.subject || "").toLowerCase() && r.chapter === g.chapter && r.topic === g.topic);
   // chapter + subtopic dropdowns filled from the bank; a name not in the bank stays choosable as "keep"
+  // chapter + subtopic dropdowns filled from the bank; a name not in the bank stays choosable, and
+  // "+ New …" lets you type a chapter or subtopic the bank doesn't have yet
   function placePick(g, rows, onchange) {
     const subj = String(g.subject || "").toLowerCase(), mine = rows.filter(r => r.subject.toLowerCase() === subj);
     const chap = h("select", { "aria-label": "Chapter" }), top = h("select", { "aria-label": "Subtopic" });
+    const chapNew = h("input", { "aria-label": "New chapter", placeholder: "New chapter name", maxlength: 120, hidden: true, value: "" });
+    const topNew = h("input", { "aria-label": "New subtopic", placeholder: "New subtopic name", maxlength: 120, hidden: true, value: "" });
+    const NEW = "__new__";
     const fillTop = () => {
-      const ts = mine.filter(r => r.chapter === chap.value && r.topic).map(r => r.topic);
+      const ts = mine.filter(r => r.chapter === g.chapter && r.topic).map(r => r.topic);
       const keep = g.topic && !ts.includes(g.topic) ? [h("option", { value: g.topic, selected: true }, `${g.topic} (not in bank)`)] : [];
-      top.replaceChildren(h("option", { value: "" }, "— no subtopic —"), ...keep, ...ts.map(t => h("option", { value: t, selected: t === g.topic }, t)));
+      top.replaceChildren(h("option", { value: "" }, "— no subtopic —"), ...keep, ...ts.map(t => h("option", { value: t, selected: t === g.topic }, t)), h("option", { value: NEW }, "+ New subtopic…"));
+      topNew.hidden = true;
     };
     const chs = [...new Set(mine.map(r => r.chapter))];
-    chap.replaceChildren(...(g.chapter && !chs.includes(g.chapter) ? [h("option", { value: g.chapter }, `${g.chapter} (not in bank)`)] : []), ...chs.map(c => h("option", { value: c, selected: c === g.chapter }, c)));
-    fillTop();
-    chap.onchange = () => { g.chapter = chap.value; g.topic = ""; fillTop(); onchange && onchange(); };
-    top.onchange = () => { g.topic = top.value; onchange && onchange(); };
-    return h("div", { class: "place-pick" }, chap, top);
+    const fillChap = () => chap.replaceChildren(...(g.chapter && !chs.includes(g.chapter) ? [h("option", { value: g.chapter }, `${g.chapter} (not in bank)`)] : []),
+      ...chs.map(c => h("option", { value: c, selected: c === g.chapter }, c)), h("option", { value: NEW }, "+ New chapter…"));
+    fillChap(); fillTop();
+    chap.onchange = () => {
+      if (chap.value === NEW) { chapNew.hidden = false; chapNew.focus(); return; }
+      chapNew.hidden = true; g.chapter = chap.value; g.topic = ""; fillTop(); onchange && onchange();
+    };
+    chapNew.oninput = () => { g.chapter = chapNew.value.trim(); g.topic = ""; fillTop(); onchange && onchange(); };
+    top.onchange = () => {
+      if (top.value === NEW) { topNew.hidden = false; topNew.focus(); return; }
+      topNew.hidden = true; g.topic = top.value; onchange && onchange();
+    };
+    topNew.oninput = () => { g.topic = topNew.value.trim(); onchange && onchange(); };
+    return h("div", { class: "place-pick" }, chap, chapNew, top, topNew);
   }
   function wordGenBox() {
     wideModal((b, close) => {
@@ -1494,7 +1509,7 @@
         saveBtn.disabled = true; let saved = 0; const fails = [];
         for (const g of found.filter(x => !x.errs.length)) {
           saveBtn.textContent = `Saving ${saved + 1}…`;
-          try { await POST("/api/templates", g); saved++; } catch (e) { fails.push(`${g.title}: ${e.message}`); }
+          try { await POST("/api/templates", Object.assign({}, g, { placeChosen: true })); saved++; } catch (e) { fails.push(`${g.title}: ${e.message}`); }
         }
         close(); toast(`${saved} generator${saved === 1 ? "" : "s"} saved`);
         if (fails.length) modal((b2, c2) => b2.append(h("h2", {}, "Some were not saved"), h("ul", { class: "err small" }, fails.map(f => h("li", {}, f))), h("button", { class: "btn", type: "button", onclick: c2 }, "OK")));
@@ -1513,15 +1528,15 @@
     async function load() {
       const r = await GET("/api/templates?" + new URLSearchParams(Object.entries({ subject: subj.value, chapter: chap.value }).filter(([, v]) => v)));
       const bt = await bankTopics().catch(() => []);
-      const off = r.rows.filter(t => !inBank(t, bt));
-      show(fixBox, off.length ? h("div", { class: "card fix-card" }, h("div", {}, h("b", {}, `${off.length} generator${off.length === 1 ? "" : "s"} use a chapter or subtopic that is not in the question bank. `),
+      const off = r.rows.filter(t => !t.spec.placeChosen && !inBank(t, bt));
+      show(fixBox, off.length ? h("div", { class: "card fix-card" }, h("div", {}, h("b", {}, `${off.length} generator${off.length === 1 ? " uses" : "s use"} a chapter or subtopic that is not in the question bank. `),
           h("span", { class: "small" }, "Match them so their questions sit with the bank's in filters, My mistakes and reports.")),
         h("button", { class: "btn gold small", type: "button", onclick: () => matchBox(off, bt) }, "Match to question bank")) : null);
       const cv = chap.value;
       chap.replaceChildren(h("option", { value: "" }, "All chapters"), ...[...new Set(r.chapters.filter(c => !subj.value || c.subject.toLowerCase() === subj.value.toLowerCase()).map(c => c.chapter))].map(c => h("option", { selected: c === cv }, c)));
       show(list, r.rows.length ? r.rows.map(t => h("article", { class: "card tpl-card" },
           h("div", { class: "tpl-card-h" }, h("div", { style: "min-width:0" }, h("h3", {}, t.title), h("p", { class: "small muted", style: "margin:0" }, [t.subject, t.chapter, t.topic, TPL_TYPES.find(x => x[0] === t.qtype)[1].replace(/ \(.*/, ""), t.difficulty].filter(Boolean).join(" · "),
-              _bankTopics && !inBank(t, _bankTopics) ? h("span", { class: "pill warn", style: "margin-left:6px" }, "not in bank") : null)),
+              _bankTopics && !t.spec.placeChosen && !inBank(t, _bankTopics) ? h("span", { class: "pill warn", style: "margin-left:6px" }, "not in bank") : null)),
             h("div", { class: "row shrink" }, h("a", { class: "btn small ghost", href: `#/templates/${t.id}` }, "Edit"), h("button", { class: "btn small", type: "button", onclick: () => makeBox(t) }, "Make versions"))),
           h("p", { class: "small tpl-stats" }, `${tplVariety(t.variety)} different versions possible · ${t.made} made so far · used in ${t.papers} paper${t.papers === 1 ? "" : "s"}`),
           h("div", { class: "tpl-sample-h small muted" }, "A sample version:"), tplSample(t.spec, t.image)))
@@ -1535,9 +1550,9 @@
           go.disabled = true; let n = 0;
           try {
             for (const { t, g } of items) {
-              if (g.chapter === t.chapter && g.topic === t.topic) continue;
+              if (g.chapter === t.chapter && g.topic === t.topic && t.spec.placeChosen) continue;
               go.textContent = `Saving ${++n}…`;
-              await PUT(`/api/templates/${t.id}`, Object.assign({}, t.spec, { title: t.title, subject: t.subject, chapter: g.chapter, topic: g.topic, difficulty: t.difficulty, image: t.image }));
+              await PUT(`/api/templates/${t.id}`, Object.assign({}, t.spec, { title: t.title, subject: t.subject, chapter: g.chapter, topic: g.topic, difficulty: t.difficulty, image: t.image, placeChosen: true }));
             }
             close(); toast(`${n} generator${n === 1 ? "" : "s"} updated`); load();
           } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = "Try again"; }
@@ -1594,7 +1609,7 @@
       topicList.replaceChildren(...mine.filter(r => r.chapter === chapter.value && r.topic).map(r => h("option", { value: r.topic })));
       const okC = mine.some(r => r.chapter === chapter.value), okT = !topic.value || mine.some(r => r.chapter === chapter.value && r.topic === topic.value);
       placeNote.className = "small " + (okC && okT ? "muted" : "warn-t");
-      placeNote.textContent = !chapter.value ? "Pick the chapter and subtopic from the lists, so the questions sit with the bank's." : okC && okT ? "✓ Same chapter and subtopic as the question bank." : `⚠ ${okC ? "This subtopic" : "This chapter"} is not in the question bank. Pick one from the list.`;
+      placeNote.textContent = !chapter.value ? "Pick the chapter and subtopic from the lists, so the questions sit with the bank's." : okC && okT ? "✓ Same chapter and subtopic as the question bank." : `${okC ? "This subtopic" : "This chapter"} is new (not in the question bank yet). Fine if that's what you want; otherwise pick one from the list.`;
     };
     [chapter, topic].forEach(f => f.addEventListener("input", drawPlace)); subject.addEventListener("change", drawPlace);
     const level = h("select", { id: "tp-level" }, QLEVELS.map(d => h("option", { selected: t.difficulty === d }, d)));
@@ -1663,7 +1678,7 @@
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/templates" }, "‹ Question generator"), h("h1", {}, isNew ? "New question generator" : "Edit generator"))),
       h("form", { onsubmit: async e => {
           e.preventDefault(); err.textContent = ""; saveBtn.disabled = true;
-          const body = Object.assign(spec(), { title: title.value, subject: subject.value, chapter: chapter.value, topic: topic.value, difficulty: level.value, image });
+          const body = Object.assign(spec(), { title: title.value, subject: subject.value, chapter: chapter.value, topic: topic.value, difficulty: level.value, image, placeChosen: true });
           try { isNew ? await POST("/api/templates", body) : await PUT(`/api/templates/${id}`, body); toast("Generator saved"); location.hash = "#/templates"; }
           catch (x) { err.textContent = x.message; saveBtn.disabled = false; }
         } },

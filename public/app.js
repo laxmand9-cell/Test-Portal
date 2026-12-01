@@ -1522,7 +1522,8 @@
       show(list, r.rows.length ? r.rows.map(t => h("article", { class: "card tpl-card" },
           h("div", { class: "tpl-card-h" }, h("div", { style: "min-width:0" }, h("h3", {}, t.title), h("p", { class: "small muted", style: "margin:0" }, [t.subject, t.chapter, t.topic, TPL_TYPES.find(x => x[0] === t.qtype)[1].replace(/ \(.*/, ""), t.difficulty].filter(Boolean).join(" · "),
               _bankTopics && !inBank(t, _bankTopics) ? h("span", { class: "pill warn", style: "margin-left:6px" }, "not in bank") : null)),
-            h("div", { class: "row shrink" }, h("a", { class: "btn small ghost", href: `#/templates/${t.id}` }, "Edit"), h("button", { class: "btn small", type: "button", onclick: () => makeBox(t) }, "Make versions"))),
+            h("div", { class: "row shrink" }, h("a", { class: "btn small ghost", href: `#/templates/${t.id}` }, "Edit"), h("button", { class: "btn small", type: "button", onclick: () => makeBox(t) }, "Make versions"),
+              h("button", { class: "btn small ghost danger-t", type: "button", "aria-label": `Delete ${t.title}`, onclick: () => delBox([t]) }, "Delete"))),
           h("p", { class: "small tpl-stats" }, `${tplVariety(t.variety)} different versions possible · ${t.made} made so far · used in ${t.papers} paper${t.papers === 1 ? "" : "s"}`),
           h("div", { class: "tpl-sample-h small muted" }, "A sample version:"), tplSample(t.spec, t.image)))
         : h("div", { class: "card" }, h("p", { class: "empty" }, "No generators yet. A generator is one question whose numbers change every time it is used. Easiest: Upload from Word (download the Word file, let AI fill it, upload it). Or press New generator.")));
@@ -1549,6 +1550,28 @@
       });
     }
     const fixBox = h("div");
+    // delete one or many generators (e.g. all Maths ones: choose Mathematics, then Delete all shown)
+    function delBox(ts) {
+      modal((b, close) => {
+        const ok = h("input", { type: "checkbox", id: "del-ok" }), err = h("p", { class: "err small" });
+        const go = h("button", { class: "btn danger-solid", type: "button", disabled: true }, `Delete ${ts.length} generator${ts.length === 1 ? "" : "s"}`);
+        ok.onchange = () => (go.disabled = !ok.checked);
+        go.onclick = async () => {
+          go.disabled = true; err.textContent = "";
+          try {
+            const r = await POST("/api/templates/delete", { ids: ts.map(t => t.id) });
+            close(); toast(`${r.deleted} generator${r.deleted === 1 ? "" : "s"} deleted` + (r.kept_in_papers ? ` · ${r.kept_in_papers} questions stay in their papers` : ""));
+            load();
+          } catch (x) { err.textContent = x.message; go.disabled = false; }
+        };
+        const subjects = [...new Set(ts.map(t => t.subject))].join(", ");
+        b.append(h("div", { style: "display:grid;gap:12px" }, h("h2", {}, ts.length === 1 ? `Delete “${ts[0].title}”?` : `Delete ${ts.length} generators?`),
+          ts.length > 1 ? h("p", { class: "small", style: "margin:0" }, `Subjects: ${subjects}. `, h("span", { class: "muted" }, ts.slice(0, 6).map(t => t.title).join(" · ") + (ts.length > 6 ? ` … and ${ts.length - 6} more` : ""))) : null,
+          h("p", { class: "small", style: "margin:0" }, "Versions already used in test papers stay in those papers. Unused versions are deleted with the generator. This can't be undone."),
+          h("label", { class: "chk-line small" }, ok, "Yes, delete " + (ts.length === 1 ? "this generator" : "these generators")), err,
+          h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+      });
+    }
     function makeBox(t) {
       modal((b, close) => {
         const n = h("input", { type: "number", min: 1, max: 50, value: 10, id: "mk-n" }), err = h("p", { class: "err small" }), go = h("button", { class: "btn gold", type: "submit" }, "Make and save");
@@ -1572,7 +1595,8 @@
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Question generator"),
         h("p", { class: "sub" }, "Each generator is one question that gets new numbers every time. Use them in papers from the test's question picker (“Question generator”).")),
         h("div", { class: "row shrink" }, h("button", { class: "btn ghost", type: "button", onclick: wordGenBox }, "Upload from Word"), h("a", { class: "btn gold", href: "#/templates/new" }, "New generator"))),
-      fixBox, h("div", { class: "row" }, subj, chap), list);
+      fixBox, h("div", { class: "row", style: "align-items:center" }, subj, chap, h("span", { style: "flex:1" }),
+        h("button", { class: "btn small ghost danger-t", type: "button", onclick: () => all.length ? delBox(all) : toast("Nothing to delete") }, "Delete all shown")), list);
     await load();
   }, ["central"]);
 
@@ -1685,7 +1709,9 @@
             h("label", { class: "f" }, "Solution (optional)", h("span", { class: "h no-math" }, "Use {u} and {= formula} here too."), solution),
             help, err,
             h("div", { class: "row" }, saveBtn, h("a", { class: "btn ghost", href: "#/templates" }, "Cancel"), isNew ? null : h("span", { style: "flex:1" }),
-              isNew ? null : h("button", { class: "link danger-link", type: "button", onclick: async () => { try { await DEL(`/api/templates/${id}`); toast("Generator switched off"); location.hash = "#/templates"; } catch (x) { toast(x.message); } } }, "Switch off generator"))),
+              isNew ? null : h("button", { class: "link danger-link", type: "button", onclick: e => {
+                const btn = e.currentTarget; if (btn.dataset.sure !== "1") { btn.dataset.sure = "1"; btn.textContent = "Press again to delete"; return; }
+                DEL(`/api/templates/${id}`).then(() => { toast("Generator deleted"); location.hash = "#/templates"; }).catch(x => toast(x.message)); } }, "Delete generator"))),
           h("div", { class: "card tpl-prev-card" }, prevBox))));
     drawVars(); showImg(); preview(); drawPlace();
   }, ["central"]);

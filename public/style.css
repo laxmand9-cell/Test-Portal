@@ -920,3 +920,4 @@ body.menu-open .scrim { z-index: 55 }
 .fix-card { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; border-left: 4px solid var(--gold); margin-bottom: 12px }
 .match-list { display: grid; gap: 8px; max-height: 60vh; overflow: auto } .match-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 8px }
 @media (max-width: 700px) { .match-row { grid-template-columns: 1fr } }
+.btn.danger-t { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent) }

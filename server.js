@@ -1384,8 +1384,28 @@ app.put("/api/templates/:id", auth, central, wrap(async req => {
   await run("UPDATE questions SET subject=?, chapter=?, topic=?, difficulty=? WHERE tpl_id=?", t.subject, t.chapter, t.topic, t.difficulty, req.params.id);
   return { ok: true };
 }));
-// templates are switched off rather than deleted, so questions already made from them keep their link
-app.delete("/api/templates/:id", auth, central, wrap(async req => { await run("UPDATE templates SET hidden=1 WHERE id=?", req.params.id); return { ok: true }; }));
+// deleting generators: versions never used in a paper go too; versions already in papers stay with those papers
+async function deleteTemplates(ids) {
+  let gone = 0, kept = 0;
+  await tx(async () => {
+    for (const id of ids) {
+      if (!(await q1("SELECT id FROM templates WHERE id=?", id))) continue;
+      const unused = await qa("SELECT q.id FROM questions q WHERE q.tpl_id=? AND NOT EXISTS (SELECT 1 FROM test_questions tq WHERE tq.question_id=q.id)", id);
+      for (const r of unused) await run("DELETE FROM questions WHERE id=?", r.id);
+      kept += Number((await q1("SELECT COUNT(*) AS n FROM questions WHERE tpl_id=?", id)).n);
+      await run("DELETE FROM templates WHERE id=?", id); gone++;
+    }
+  });
+  return { deleted: gone, kept_in_papers: kept };
+}
+app.delete("/api/templates/:id", auth, central, wrap(async req => {
+  const r = await deleteTemplates([Number(req.params.id)]); await audit(req, "Deleted generators", String(r.deleted)); return r;
+}));
+app.post("/api/templates/delete", auth, central, wrap(async req => {
+  const ids = (Array.isArray((req.body || {}).ids) ? req.body.ids : []).map(Number).filter(Boolean).slice(0, 2000);
+  if (!ids.length) bad("Nothing chosen.");
+  const r = await deleteTemplates(ids); await audit(req, "Deleted generators", `${r.deleted} generators`); return r;
+}));
 // make versions and save them into the Portal bank. With test_id: numbers already given to that test's batches are not repeated.
 app.post("/api/templates/:id/make", auth, central, wrap(async req => {
   const t = tplOut((await q1("SELECT * FROM templates WHERE id=? AND COALESCE(hidden,0)=0", req.params.id)) || bad("Template not found."));

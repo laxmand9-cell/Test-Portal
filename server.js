@@ -13,6 +13,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 const { openDatabase } = require("./db");
 const OMR = require("./public/vendor/omr_core.js");
+const TPL = require("./public/vendor/tpl_core.js");
 
 const PORT = process.env.PORT || 3000;
 let db, q1, qa, run, insert, tx, TEMP_STORAGE = false, DATA_DIR = null;
@@ -73,7 +74,7 @@ async function saveImage(dataUrl) {
 app.use(express.static(path.join(__dirname, "public"), {
   index: "index.html", maxAge: "1h",
   // the app-update file must always be checked fresh, so phones pick up new versions
-  setHeaders: (res, file) => { if (/(sw\.js|index\.html|manifest\.webmanifest|[\\/]app\.js|[\\/]exam\.js|style\.css|import\.js|docx\.js|sheet_render\.js|omr_core\.js)$/.test(file)) res.set("Cache-Control", "no-cache"); },
+  setHeaders: (res, file) => { if (/(sw\.js|index\.html|manifest\.webmanifest|[\\/]app\.js|[\\/]exam\.js|style\.css|import\.js|docx\.js|tpl_core\.js|sheet_render\.js|omr_core\.js)$/.test(file)) res.set("Cache-Control", "no-cache"); },
 }));
 
 function cookies(req) {
@@ -530,9 +531,11 @@ function questionFilter(qy) {
     args.push(...vals.map(v => (num ? Number(v) || 0 : col.startsWith("lower(") ? str(v, 120).toLowerCase() : str(v, 120))));
   };
   if (qy.hidden !== "1") where.push("COALESCE(hidden,0)=0");
+  // versions made from templates are kept out of normal browsing (they are used through tests); tpl=<id> lists one template's
+  if (Number(qy.tpl)) { where.push("tpl_id=?"); args.push(Number(qy.tpl)); } else if (qy.tplv !== "1") where.push("tpl_id IS NULL");
   if (qy.chapter === "__none") { where.push("COALESCE(chapter,'')=''"); qy = { ...qy, chapter: "" }; }
   if (qy.paper) { where.push("source=? AND ref LIKE 'imp:%'"); args.push(str(qy.paper, 60)); }
-  many("subject", "lower(subject)"); many("chapter"); many("qtype"); many("difficulty"); many("exam"); many("year", "year", true);
+  many("subject", "lower(subject)"); many("chapter"); many("qtype"); many("difficulty"); many("exam"); many("year", "year", true); many("ids", "id", true);
   const ex = String(qy.exclude || "").split(",").map(Number).filter(Boolean).slice(0, 500);
   if (ex.length) { where.push(`id NOT IN (${ex.map(() => "?").join(",")})`); args.push(...ex); }
   if (qy.pyq === "1") where.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
@@ -1330,6 +1333,75 @@ app.get("/api/my/tests/:id", auth, wrap(async req => {
 
 // ------------------------------------------------------------------ paper discussion report (teachers, per campus / batch)
 // for each question: who skipped it, who got it wrong (and with which answer), how the whole institute did
+// ---- question templates: one question with changing numbers; versions are made on request and saved as bank questions
+function cleanTemplate(b) {
+  const qtype = ["single", "integer", "decimal"].includes(b.qtype) ? b.qtype : bad("Choose single correct, integer or decimal.");
+  const vars = (Array.isArray(b.vars) ? b.vars : []).slice(0, 20).map(v => ({ name: str(v.name, 20).trim(), from: v.from === "" || v.from == null ? null : Number(v.from),
+    to: v.to === "" || v.to == null ? null : Number(v.to), step: Number(v.step) || 1, list: str(v.list, 300).trim() })).filter(v => v.name);
+  const calcs = (Array.isArray(b.calcs) ? b.calcs : []).slice(0, 20).map(c => ({ name: str(c.name, 20).trim(), formula: str(c.formula, 300).trim() })).filter(c => c.name || c.formula);
+  const spec = { qtype, text: str(b.text, 8000), solution: str(b.solution, 12000), vars, calcs, answer: str(b.answer, 300).trim(),
+    wrongs: (Array.isArray(b.wrongs) ? b.wrongs : []).slice(0, 6).map(w => str(w, 300).trim()), unit: str(b.unit, 30).trim(),
+    decimals: Math.max(0, Math.min(4, Number.isFinite(+b.decimals) ? +b.decimals : 2)), condition: str(b.condition, 300).trim() };
+  const errs = TPL.check(spec); if (errs.length) bad(errs[0]);
+  try { TPL.make(spec); } catch (e) { bad("This template can't make a question yet: " + e.message); }
+  const image = str(b.image, 3_000_000);
+  if (image && !/^data:image\/(png|jpeg|webp);base64,/.test(image) && !/^\/qimg\/[0-9a-f]+\.(webp|jpg|png)$/.test(image)) bad("Picture must be PNG, JPG or WEBP.");
+  return { spec, image, title: str(b.title, 120).trim() || bad("Give the template a short name, e.g. Projectile – maximum height."),
+    subject: str(b.subject, 40) || bad("Choose a subject."), chapter: str(b.chapter, 120), topic: str(b.topic, 120), qtype,
+    difficulty: QLEVELS.includes(b.difficulty) ? b.difficulty : "Medium" };
+}
+const tplOut = r => Object.assign(r, { spec: JSON.parse(r.spec || "{}") });
+app.get("/api/templates", auth, admin, wrap(async req => {
+  const w = ["COALESCE(hidden,0)=0"], a = [];
+  if (req.query.subject) { w.push("lower(subject)=?"); a.push(String(req.query.subject).toLowerCase()); }
+  if (req.query.chapter) { w.push("chapter=?"); a.push(str(req.query.chapter, 120)); }
+  if (req.query.qtype) { const q = String(req.query.qtype).split("|").filter(x => ["single", "integer", "decimal"].includes(x)); if (q.length) { w.push(`qtype IN (${q.map(() => "?").join(",")})`); a.push(...q); } }
+  const rows = (await qa(`SELECT * FROM templates WHERE ${w.join(" AND ")} ORDER BY subject, chapter, title`, ...a)).map(tplOut);
+  const uses = new Map((await qa(`SELECT q.tpl_id, COUNT(DISTINCT q.id) AS made, COUNT(DISTINCT tq.test_id) AS papers FROM questions q LEFT JOIN test_questions tq ON tq.question_id=q.id
+                                   WHERE q.tpl_id IS NOT NULL GROUP BY q.tpl_id`)).map(r => [r.tpl_id, r]));
+  rows.forEach(r => { const u = uses.get(r.id) || {}; r.made = Number(u.made || 0); r.papers = Number(u.papers || 0); r.variety = TPL.variety(r.spec); });
+  const chapters = await qa("SELECT subject, chapter, COUNT(*) AS n FROM templates WHERE COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter ORDER BY chapter");
+  return { rows, chapters };
+}));
+app.get("/api/templates/:id", auth, admin, wrap(async req => tplOut((await q1("SELECT * FROM templates WHERE id=?", req.params.id)) || bad("Not found."))));
+async function storeTplImage(t) { if (/^data:image\/(png|jpeg|webp);base64,/.test(t.image)) t.image = await saveImage(t.image); return t; }
+app.post("/api/templates", auth, central, wrap(async req => {
+  const t = await storeTplImage(cleanTemplate(req.body || {}));
+  const id = await insert(`INSERT INTO templates (title, subject, chapter, topic, qtype, difficulty, spec, image, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    t.title, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, JSON.stringify(t.spec), t.image, req.user.id, Date.now(), Date.now());
+  return { id };
+}));
+app.put("/api/templates/:id", auth, central, wrap(async req => {
+  (await q1("SELECT id FROM templates WHERE id=?", req.params.id)) || bad("Not found.");
+  const t = await storeTplImage(cleanTemplate(req.body || {}));
+  await run(`UPDATE templates SET title=?, subject=?, chapter=?, topic=?, qtype=?, difficulty=?, spec=?, image=?, updated_at=? WHERE id=?`,
+    t.title, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, JSON.stringify(t.spec), t.image, Date.now(), req.params.id);
+  return { ok: true };
+}));
+// templates are switched off rather than deleted, so questions already made from them keep their link
+app.delete("/api/templates/:id", auth, central, wrap(async req => { await run("UPDATE templates SET hidden=1 WHERE id=?", req.params.id); return { ok: true }; }));
+// make versions and save them into the Portal bank. With test_id: numbers already given to that test's batches are not repeated.
+app.post("/api/templates/:id/make", auth, central, wrap(async req => {
+  const t = tplOut((await q1("SELECT * FROM templates WHERE id=? AND COALESCE(hidden,0)=0", req.params.id)) || bad("Template not found."));
+  const count = Math.max(1, Math.min(50, Number((req.body || {}).count) || 1)), testId = Number((req.body || {}).test_id) || 0;
+  const avoid = new Set((await qa(testId
+    ? `SELECT DISTINCT q.tpl_vals FROM questions q JOIN test_questions tq ON tq.question_id=q.id WHERE q.tpl_id=? AND tq.test_id IN
+         (SELECT tb2.test_id FROM test_batches tb2 WHERE tb2.batch_id IN (SELECT batch_id FROM test_batches WHERE test_id=?))`
+    : "SELECT tpl_vals FROM questions WHERE tpl_id=? AND ?=0", t.id, testId)).map(r => r.tpl_vals));
+  const made = [];
+  for (let i = 0; i < count; i++) {
+    let v; try { v = TPL.make(t.spec, { avoid }); } catch (e) { if (!made.length) bad(e.message); break; }
+    avoid.add(v.key); made.push(v);
+  }
+  const ids = await tx(async () => {
+    const out = [];
+    for (const v of made) out.push(await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, v.text, t.image, JSON.stringify(v.options || []), v.answer, v.solution,
+        req.user.id, "", "Template: " + t.title, "", "portal", "", t.id, v.key));
+    return out;
+  });
+  return { ids, made: ids.length, asked: count };
+}));
 // ---- choosing questions for a new paper: what these batches have already had, and how they did on it
 async function batchPapers(t) {
   return qa(`SELECT DISTINCT t2.* FROM tests t2 JOIN test_batches tb ON tb.test_id=t2.id

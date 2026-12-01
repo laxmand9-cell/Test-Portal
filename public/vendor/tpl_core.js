@@ -1,0 +1,235 @@
+// Question templates: one question written with blanks such as {u} and {theta}, number ranges for each blank,
+// and formulas for the answer and the wrong options. Each call to make() gives a fresh version with new numbers.
+// Used by the server (to make and save versions) and by the browser (live preview while writing a template).
+// Formulas are read by a small calculator of our own, never run as program code.
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.TPL = factory();
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  // ---------------------------------------------------------------- formula calculator
+  // + - * / ^ ( ) , numbers (2.5, 3e8), names; sin cos tan asin acos atan take/give DEGREES; sinr cosr tanr use radians.
+  const DEG = Math.PI / 180;
+  const FUNCS = {
+    sin: x => Math.sin(x * DEG), cos: x => Math.cos(x * DEG), tan: x => Math.tan(x * DEG),
+    asin: x => Math.asin(x) / DEG, acos: x => Math.acos(x) / DEG, atan: x => Math.atan(x) / DEG,
+    sinr: Math.sin, cosr: Math.cos, tanr: Math.tan, sqrt: Math.sqrt, cbrt: Math.cbrt, abs: Math.abs,
+    ln: Math.log, log: Math.log10, exp: Math.exp, floor: Math.floor, ceil: Math.ceil,
+    round: (x, d) => { const k = Math.pow(10, d || 0); return Math.round(x * k) / k; },
+    min: Math.min, max: Math.max, sq: x => x * x,
+  };
+  const CONSTS = { pi: Math.PI, e: Math.E };
+  const RESERVED = new Set([...Object.keys(FUNCS), ...Object.keys(CONSTS), "ans"]);
+
+  function tokens(src) {
+    const out = [], s = String(src || "");
+    let i = 0;
+    while (i < s.length) {
+      const c = s[i];
+      if (/\s/.test(c)) { i++; continue; }
+      const num = /^(\d+\.?\d*|\.\d+)(e[+-]?\d+)?/i.exec(s.slice(i));
+      if (num) { out.push({ t: "n", v: parseFloat(num[0]) }); i += num[0].length; continue; }
+      const id = /^[A-Za-z_][A-Za-z0-9_]*/.exec(s.slice(i));
+      if (id) { out.push({ t: "id", v: id[0] }); i += id[0].length; continue; }
+      if ("+-*/^(),×÷".includes(c)) { out.push({ t: "op", v: c === "×" ? "*" : c === "÷" ? "/" : c }); i++; continue; }
+      if (c === "π") { out.push({ t: "id", v: "pi" }); i++; continue; }
+      throw new Error(`"${c}" is not allowed in a formula`);
+    }
+    return out;
+  }
+  // recursive descent: expr = term (+|- term)*; term = power (*|/ power)* (also 2u = 2*u); power = unary (^ power)?
+  function parse(src) {
+    const tk = tokens(src); let p = 0;
+    const peek = () => tk[p], eat = v => { const t = tk[p]; if (!t || t.v !== v) throw new Error(`expected "${v}"`); p++; };
+    function expr() { let n = term(); while (peek() && (peek().v === "+" || peek().v === "-")) { const op = tk[p++].v; n = { op, a: n, b: term() }; } return n; }
+    function term() {
+      let n = power();
+      for (;;) {
+        const t = peek();
+        if (t && (t.v === "*" || t.v === "/")) { p++; n = { op: t.v, a: n, b: power() }; }
+        else if (t && (t.t === "n" || t.t === "id" || t.v === "(") && n) n = { op: "*", a: n, b: power() };   // 2u, 2(u+1)
+        else return n;
+      }
+    }
+    function power() { const a = unary(); if (peek() && peek().v === "^") { p++; return { op: "^", a, b: unaryPow() }; } return a; }
+    function unaryPow() { if (peek() && (peek().v === "-" || peek().v === "+")) { const s = tk[p++].v; const x = unaryPow(); return s === "-" ? { op: "neg", a: x } : x; } return power(); }
+    function unary() { if (peek() && (peek().v === "-" || peek().v === "+")) { const s = tk[p++].v; const x = unary(); return s === "-" ? { op: "neg", a: x } : x; } return atom(); }
+    function atom() {
+      const t = tk[p++];
+      if (!t) throw new Error("the formula ends too early");
+      if (t.t === "n") return { n: t.v };
+      if (t.v === "(") { const e = expr(); eat(")"); return e; }
+      if (t.t === "id") {
+        if (peek() && peek().v === "(") {
+          if (!FUNCS[t.v]) throw new Error(`"${t.v}" is not a known function`);
+          p++; const args = [];
+          if (peek() && peek().v !== ")") { args.push(expr()); while (peek() && peek().v === ",") { p++; args.push(expr()); } }
+          eat(")"); return { fn: t.v, args };
+        }
+        return { id: t.v };
+      }
+      throw new Error(`unexpected "${t.v}"`);
+    }
+    if (!tk.length) throw new Error("the formula is empty");
+    const n = expr();
+    if (p < tk.length) throw new Error(`unexpected "${tk[p].v}"`);
+    return n;
+  }
+  function run(n, scope) {
+    if ("n" in n) return n.n;
+    if ("id" in n) {
+      if (Object.prototype.hasOwnProperty.call(scope, n.id)) return scope[n.id];
+      if (n.id in CONSTS) return CONSTS[n.id];
+      throw new Error(`"${n.id}" is not defined`);
+    }
+    if ("fn" in n) return FUNCS[n.fn](...n.args.map(a => run(a, scope)));
+    const a = run(n.a, scope);
+    if (n.op === "neg") return -a;
+    const b = run(n.b, scope);
+    switch (n.op) { case "+": return a + b; case "-": return a - b; case "*": return a * b; case "/": return a / b; case "^": return Math.pow(a, b); }
+    throw new Error("bad formula");
+  }
+  const calc = (src, scope) => run(parse(src), scope || {});
+
+  // ---------------------------------------------------------------- numbers as text
+  // whole numbers stay whole; others are rounded to d decimal places (trailing zeros dropped);
+  // very large or small numbers use powers of ten
+  function fmt(v, d = 2, latex = true) {
+    if (!Number.isFinite(v)) return "?";
+    if (Math.abs(v - Math.round(v)) < 1e-9 && Math.abs(v) < 1e7) return String(Math.round(v));
+    const a = Math.abs(v);
+    if (a !== 0 && (a >= 1e5 || a < 1e-3)) {
+      let ex = Math.floor(Math.log10(a)), m = v / Math.pow(10, ex);
+      let ms = trim(m.toFixed(Math.max(1, d))); if (Math.abs(parseFloat(ms)) >= 10) { ex++; ms = trim((v / Math.pow(10, ex)).toFixed(Math.max(1, d))); }
+      return latex ? `${ms}\\times10^{${ex}}` : `${ms} × 10^${ex}`;
+    }
+    return trim(v.toFixed(d));
+  }
+  const trim = s => (s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s);
+
+  // ---------------------------------------------------------------- filling the text
+  // {u} -> the value of u; {= u^2/(2*g)} -> worked out. Inside maths (\( \), \[ \], $ $) numbers are written as LaTeX;
+  // outside, a power of ten is wrapped in \( \) so it still looks right.
+  function fill(text, scope, d) {
+    const s = String(text || ""), maths = [];
+    const MR = /\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$|\$[^$\n]*?\$/g; let m;
+    while ((m = MR.exec(s))) maths.push([m.index, m.index + m[0].length]);
+    const inMath = i => maths.some(([a, b]) => i > a && i < b);
+    return s.replace(/\{=\s*([^{}]+?)\s*\}|\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}/g, (all, ex, name, at) => {
+      let v;
+      if (name) { if (!Object.prototype.hasOwnProperty.call(scope, name)) return all; v = scope[name]; }
+      else { try { v = calc(ex, scope); } catch (e) { return `[${e.message}]`; } }
+      const t = fmt(v, d);
+      return t.includes("\\times") && !inMath(at) ? `\\(${t}\\)` : t;
+    });
+  }
+
+  // ---------------------------------------------------------------- one version
+  const RAND = Math.random;
+  function pickValue(v, rnd) {
+    if (v.list != null && String(v.list).trim()) {
+      const vals = String(v.list).split(/[,\s]+/).filter(Boolean).map(Number);
+      if (!vals.length || vals.some(x => !Number.isFinite(x))) throw new Error(`the list for ${v.name} has something that is not a number`);
+      return vals[Math.floor(rnd() * vals.length)];
+    }
+    const from = Number(v.from), to = Number(v.to), step = Number(v.step) || 1;
+    if (![from, to].every(Number.isFinite)) throw new Error(`give ${v.name} a "from" and "to" value`);
+    if (to < from) throw new Error(`for ${v.name}, "to" is smaller than "from"`);
+    const n = Math.floor((to - from) / step + 1e-9);
+    return +(from + step * Math.floor(rnd() * (n + 1))).toFixed(10);
+  }
+  // problems that can be found without making a version: names, formulas
+  function check(spec) {
+    const errs = [], names = new Set();
+    for (const v of spec.vars || []) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.name || "")) errs.push(`"${v.name || ""}" can't be a name: use letters, digits and _ (e.g. u, theta, m1)`);
+      else if (RESERVED.has(v.name)) errs.push(`"${v.name}" is a reserved word; choose another name`);
+      else if (names.has(v.name)) errs.push(`${v.name} is defined twice`);
+      names.add(v.name);
+    }
+    for (const c of spec.calcs || []) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.name || "")) errs.push(`"${c.name || ""}" can't be a name`);
+      else if (RESERVED.has(c.name) || names.has(c.name)) errs.push(`${c.name} is used twice or is reserved`);
+      names.add(c.name);
+      try { parse(c.formula); } catch (e) { errs.push(`${c.name}: ${e.message}`); }
+    }
+    try { parse(spec.answer); } catch (e) { errs.push(`answer formula: ${e.message}`); }
+    if (spec.qtype === "single") {
+      const w = (spec.wrongs || []).filter(x => String(x || "").trim());
+      w.forEach((f, i) => { try { parse(f); } catch (e) { errs.push(`wrong option ${i + 1}: ${e.message}`); } });
+    }
+    if (spec.condition && String(spec.condition).trim()) { try { parse(spec.condition); } catch (e) { errs.push(`condition: ${e.message}`); } }
+    if (!String(spec.text || "").trim()) errs.push("the question text is empty");
+    if (!(spec.vars || []).length) errs.push("add at least one number that changes (a variable)");
+    return errs;
+  }
+  // makes one version; avoid = set of value keys already used (skipped); throws if no new version can be made
+  function make(spec, opt = {}) {
+    const rnd = opt.random || RAND, avoid = opt.avoid || new Set(), d = Number.isFinite(+spec.decimals) ? +spec.decimals : 2;
+    const errs = check(spec); if (errs.length) throw new Error(errs[0]);
+    let lastErr = "no version fits the condition", tries = 0;
+    for (; tries < 400; tries++) {
+      const scope = {}, vals = {};
+      try {
+        for (const v of spec.vars) { scope[v.name] = vals[v.name] = pickValue(v, rnd); }
+        const key = JSON.stringify(vals);
+        if (avoid.has(key)) { lastErr = "every set of numbers has been used already"; continue; }
+        for (const c of spec.calcs || []) {
+          const x = calc(c.formula, scope);
+          if (!Number.isFinite(x)) { lastErr = `${c.name} comes out impossible (divide by zero or square root of a negative)`; throw 0; }
+          scope[c.name] = x;
+        }
+        if (spec.condition && String(spec.condition).trim() && !(calc(spec.condition, scope) > 0)) { lastErr = "the condition is not met for these numbers"; continue; }
+        let ans = calc(spec.answer, scope);
+        if (!Number.isFinite(ans)) { lastErr = "the answer comes out impossible (divide by zero or square root of a negative)"; continue; }
+        const out = { vals, key, qtype: spec.qtype };
+        if (spec.qtype === "integer") {
+          if (Math.abs(ans - Math.round(ans)) > 1e-6) { lastErr = `the answer (${fmt(ans, 4, false)}) is not a whole number for some values: change the ranges or add a condition`; continue; }
+          ans = Math.round(ans); out.answer = String(ans);
+        } else if (spec.qtype === "decimal") {
+          const k = Math.pow(10, d), r = Math.round(ans * k) / k, tol = 1 / k;
+          out.answer = Number.isInteger(r) && d === 0 ? String(r) : `${trim((r - tol).toFixed(d))}:${trim((r + tol).toFixed(d))}`;
+          out.exact = trim(r.toFixed(d));
+        } else {
+          // single correct: the right value plus wrong values from the teacher's formulas (or made up if too few)
+          const unit = spec.unit ? " " + spec.unit : "";
+          const show = x => fmt(x, d);
+          const right = show(ans), seen = new Set([right]), wrong = [];
+          for (const f of (spec.wrongs || []).filter(x => String(x || "").trim())) {
+            let w; try { w = calc(f, scope); } catch (e) { continue; }
+            if (!Number.isFinite(w)) continue;
+            const t = show(w); if (seen.has(t) || Math.abs(w - ans) <= Math.abs(ans) * 0.01) continue;
+            seen.add(t); wrong.push(t);
+            if (wrong.length === 3) break;
+          }
+          for (const k of [2, 0.5, 1.5, 4, 0.25, 3, 1 / 3, 0.75, 1.25]) {
+            if (wrong.length >= 3) break;
+            const t = show(ans * k); if (!seen.has(t) && ans !== 0) { seen.add(t); wrong.push(t); }
+          }
+          if (wrong.length < 3) { lastErr = "could not make 3 different wrong options"; continue; }
+          const opts = [right, ...wrong.slice(0, 3)];
+          for (let i = opts.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [opts[i], opts[j]] = [opts[j], opts[i]]; }
+          const wrap = t => (/\\times/.test(t) ? `\\(${t}\\)` : t) + unit;
+          out.options = opts.map(wrap); out.answer = "ABCD"[opts.indexOf(right)]; out.exact = wrap(right);
+        }
+        scope.ans = ans;
+        out.text = fill(spec.text, scope, d);
+        out.solution = fill(spec.solution, scope, d);
+        return out;
+      } catch (e) { if (e !== 0) lastErr = e.message || String(e); }
+    }
+    throw new Error(lastErr);
+  }
+  // how many different sets of numbers the ranges allow (capped)
+  function variety(spec) {
+    let n = 1;
+    for (const v of spec.vars || []) {
+      const c = v.list != null && String(v.list).trim() ? String(v.list).split(/[,\s]+/).filter(Boolean).length
+        : Math.max(1, Math.floor((Number(v.to) - Number(v.from)) / (Number(v.step) || 1) + 1e-9) + 1);
+      n *= Number.isFinite(c) ? c : 1; if (n > 1e6) return 1e6;
+    }
+    return n;
+  }
+  return { calc, parse, fmt, fill, make, check, variety, FUNCS: Object.keys(FUNCS) };
+});

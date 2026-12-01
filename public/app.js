@@ -4,7 +4,7 @@
   // Heavy tools (scanning, PDF, Excel) load only on the admin screens that use them, so student phones download little.
   const LIBS = { jsqr: "/vendor/jsQR.js", qrcode: "/vendor/qrcode.js", jspdf: "/vendor/jspdf.umd.min.js", jszip: "/vendor/jszip.min.js",
     pdf: "/vendor/pdf.min.js", pdfworker: "/vendor/pdf.worker.min.js", xlsx: "/vendor/xlsx.full.min.js",
-    katex: "/vendor/katex/katex.min.js", katexauto: "/vendor/katex/auto-render.min.js", exam: "/exam.js", importer: "/import.js", docx: "/docx.js" };
+    katex: "/vendor/katex/katex.min.js", katexauto: "/vendor/katex/auto-render.min.js", exam: "/exam.js", importer: "/import.js", docx: "/docx.js", tpl: "/vendor/tpl_core.js" };
   const libLoads = {};
   const loadLib = k => (libLoads[k] = libLoads[k] || new Promise((res, rej) => {
     const s = document.createElement("script"); s.src = LIBS[k];
@@ -970,7 +970,8 @@
     function drawLoaded(r, F, n, keepPage) {
       const jee = V.bank !== "portal";
       tabsBox.replaceChildren(...BANK_TABS.map(([k, t]) => h("button", { type: "button", role: "tab", class: V.bank === k ? "on" : "", "aria-selected": String(V.bank === k), onclick: () => pick("bank", k) },
-        h("b", {}, t), h("span", {}, `${(F.banks || {})[k] || 0} questions`))));
+        h("b", {}, t), h("span", {}, `${(F.banks || {})[k] || 0} questions`))),
+        h("a", { role: "tab", class: "tpl-tab", href: "#/templates" }, h("b", {}, "Templates"), h("span", {}, "numbers change each time")));
       const pc = F.pyq_counts || {};
       pyqBox.hidden = !jee;
       pyqBox.replaceChildren(...[["1", "PYQ", pc.pyq], ["0", "Non-PYQ", pc.practice], ["", "All", (pc.pyq || 0) + (pc.practice || 0)]].map(([v, t, c]) =>
@@ -1325,6 +1326,169 @@
       subject: pick(r, "subject"), chapter: pick(r, "chapter"), topic: pick(r, "topic", "subtopic"), type: pick(r, "type", "questiontype"), difficulty: pick(r, "level", "difficulty"), exam: pick(r, "exam") }))
       .filter(q => q.text || q.options.some(Boolean) || q.answer);
   }
+  // ================================================================ question templates
+  // A template is one question with blanks ({u}, {theta}), a range for each blank and formulas for the answer and
+  // the wrong options. The portal makes a fresh version whenever one is needed; versions used in papers are saved
+  // as ordinary Portal-bank questions.
+  const TPL_TYPES = [["single", "Single correct (options made automatically)"], ["integer", "Integer answer"], ["decimal", "Decimal answer"]];
+  function tplSample(spec, image) {
+    try {
+      const v = window.TPL.make(spec);
+      return h("div", { class: "tpl-sample" },
+        h("div", { style: "white-space:pre-wrap" }, v.text), image ? h("img", { src: image, alt: "Diagram", class: "qprev-img" }) : null,
+        v.options ? h("div", { class: "qprev-opts" }, v.options.map((o, i) => h("div", { class: "tpl-opt" + ("ABCD"[i] === v.answer ? " right" : "") }, h("b", {}, `(${"ABCD"[i]}) `), o))) : null,
+        h("p", { class: "small", style: "margin:6px 0 0" }, h("b", {}, "Answer: "), v.options ? `${v.answer} (${v.exact})` : v.exact || v.answer,
+          v.exact && v.answer.includes(":") ? h("span", { class: "muted" }, ` · accepted ${v.answer.replace(":", " to ")}`) : null),
+        v.solution ? h("details", {}, h("summary", { class: "small" }, "Solution"), h("div", { style: "white-space:pre-wrap" }, v.solution)) : null);
+    } catch (e) { return h("p", { class: "err small" }, "⚠ " + e.message); }
+  }
+  const tplVariety = n => (n >= 1e6 ? "1,000,000+" : n.toLocaleString("en-IN"));
+  route(/^\/templates$/, async view => {
+    await need("tpl");
+    const subj = h("select", { id: "tp-subject", "aria-label": "Subject" }, h("option", { value: "" }, "All subjects"), ["Physics", "Chemistry", "Mathematics"].map(x => h("option", {}, x)));
+    const chap = h("select", { id: "tp-chapter", "aria-label": "Chapter" });
+    const list = h("div", { class: "tpl-list" });
+    async function load() {
+      const r = await GET("/api/templates?" + new URLSearchParams(Object.entries({ subject: subj.value, chapter: chap.value }).filter(([, v]) => v)));
+      const cv = chap.value;
+      chap.replaceChildren(h("option", { value: "" }, "All chapters"), ...[...new Set(r.chapters.filter(c => !subj.value || c.subject.toLowerCase() === subj.value.toLowerCase()).map(c => c.chapter))].map(c => h("option", { selected: c === cv }, c)));
+      show(list, r.rows.length ? r.rows.map(t => h("article", { class: "card tpl-card" },
+          h("div", { class: "tpl-card-h" }, h("div", { style: "min-width:0" }, h("h3", {}, t.title), h("p", { class: "small muted", style: "margin:0" }, [t.subject, t.chapter, t.topic, TPL_TYPES.find(x => x[0] === t.qtype)[1].replace(/ \(.*/, ""), t.difficulty].filter(Boolean).join(" · "))),
+            h("div", { class: "row shrink" }, h("a", { class: "btn small ghost", href: `#/templates/${t.id}` }, "Edit"), h("button", { class: "btn small", type: "button", onclick: () => makeBox(t) }, "Make versions"))),
+          h("p", { class: "small tpl-stats" }, `${tplVariety(t.variety)} different versions possible · ${t.made} made so far · used in ${t.papers} paper${t.papers === 1 ? "" : "s"}`),
+          h("div", { class: "tpl-sample-h small muted" }, "A sample version:"), tplSample(t.spec, t.image)))
+        : h("div", { class: "card" }, h("p", { class: "empty" }, "No templates yet. A template is one question whose numbers change every time it is used. Press New template to write the first one.")));
+    }
+    function makeBox(t) {
+      modal((b, close) => {
+        const n = h("input", { type: "number", min: 1, max: 50, value: 10, id: "mk-n" }), err = h("p", { class: "err small" }), go = h("button", { class: "btn gold", type: "submit" }, "Make and save");
+        b.append(h("form", { style: "display:grid;gap:12px", onsubmit: async e => {
+            e.preventDefault(); go.disabled = true; err.textContent = "";
+            try {
+              const r = await POST(`/api/templates/${t.id}/make`, { count: Number(n.value) });
+              close(); load();
+              modal((b2, close2) => b2.append(h("h2", {}, `${r.made} new version${r.made === 1 ? "" : "s"} made`),
+                h("p", {}, (r.made < r.asked ? `Only ${r.made} different versions were possible with these number ranges. ` : "") + "They are saved in the Portal bank, marked with the template's name."),
+                h("div", { class: "row" }, h("button", { class: "btn gold", type: "button", onclick: () => { close2(); wordBox(r.ids.length, new URLSearchParams({ ids: r.ids.join("|"), tplv: "1" }), t.title); } }, "Download them as Word"),
+                  h("button", { class: "btn ghost", type: "button", onclick: close2 }, "Close"))));
+            } catch (x) { err.textContent = x.message; go.disabled = false; }
+          } },
+          h("h2", {}, `Make versions: ${t.title}`),
+          h("p", { class: "small", style: "margin:0" }, "Each version gets new numbers and is saved to the Portal bank, ready for worksheets or the Word download. For a test paper, use “From templates” in the test's question picker instead: it never repeats numbers for the same batch."),
+          field("How many (1–50)", n), err, h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+      });
+    }
+    subj.onchange = () => { chap.value = ""; load(); }; chap.onchange = load;
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Question templates"),
+        h("p", { class: "sub" }, "One question, new numbers every time. Use them in papers from the test's question picker (“From templates”).")),
+        h("a", { class: "btn gold", href: "#/templates/new" }, "New template")),
+      h("div", { class: "row" }, subj, chap), list);
+    await load();
+  }, ["central"]);
+
+  route(/^\/templates\/(new|\d+)$/, async (view, id) => {
+    await need("tpl");
+    const isNew = id === "new";
+    const t = isNew ? { subject: "Physics", qtype: "single", difficulty: "Medium", image: "",
+      spec: { vars: [{ name: "u", from: 10, to: 40, step: 5, list: "" }], calcs: [], wrongs: ["", "", ""], decimals: 2, text: "", answer: "", solution: "" } } : await GET(`/api/templates/${id}`);
+    const S = t.spec;
+    const title = h("input", { id: "tp-title", maxlength: 120, value: t.title || "", placeholder: "e.g. Projectile – maximum height" });
+    const subject = h("select", { id: "tp-subj" }, ["Physics", "Chemistry", "Mathematics"].map(x => h("option", { selected: t.subject === x }, x)));
+    const chapter = h("input", { id: "tp-chap", maxlength: 120, value: t.chapter || "", placeholder: "e.g. Kinematics" });
+    const topic = h("input", { id: "tp-topic", maxlength: 120, value: t.topic || "", placeholder: "Optional" });
+    const level = h("select", { id: "tp-level" }, QLEVELS.map(d => h("option", { selected: t.difficulty === d }, d)));
+    const qtype = h("select", { id: "tp-type" }, TPL_TYPES.map(([v, l]) => h("option", { value: v, selected: t.qtype === v }, l)));
+    const text = h("textarea", { id: "tp-text", rows: 4, placeholder: "A ball is thrown at {u} m/s at {theta}° above the horizontal. Find the maximum height. (g = {g} m/s²)" }, S.text || "");
+    const solution = h("textarea", { id: "tp-sol", rows: 4, placeholder: "H = (u sin θ)² / 2g = {=H} m" }, S.solution || "");
+    const answer = h("input", { id: "tp-ans", class: "mono", value: S.answer || "", placeholder: "e.g. (u*sin(theta))^2/(2*g)  or  H" });
+    const unit = h("input", { id: "tp-unit", value: S.unit || "", maxlength: 30, placeholder: "e.g. m, J, m/s" });
+    const decimals = h("select", { id: "tp-dec" }, [0, 1, 2, 3, 4].map(d => h("option", { value: d, selected: (S.decimals ?? 2) === d }, `${d} decimal place${d === 1 ? "" : "s"}`)));
+    const condition = h("input", { id: "tp-cond", class: "mono", value: S.condition || "", placeholder: "e.g. v - u" });
+    const wrongs = [0, 1, 2].map(i => h("input", { class: "mono", value: (S.wrongs || [])[i] || "", placeholder: ["e.g. u^2/(2*g)   (forgot sin)", "e.g. (u*cos(theta))^2/(2*g)   (used cos)", "e.g. (u*sin(theta))^2/g   (forgot the 2)"][i], "aria-label": `Wrong option ${i + 1}` }));
+    let image = t.image || "";
+    const vars = (S.vars || []).map(v => Object.assign({}, v)), calcs = (S.calcs || []).map(c => Object.assign({}, c));
+    const varBody = h("tbody"), calcBody = h("tbody");
+    const cell = (obj, k, ph, cls) => h("input", { value: obj[k] ?? "", placeholder: ph, class: cls || "", "aria-label": k, oninput: e => { obj[k] = e.target.value; preview(); } });
+    function drawVars() {
+      varBody.replaceChildren(...vars.map((v, i) => h("tr", {},
+        h("td", {}, cell(v, "name", "u", "mono")), h("td", {}, cell(v, "from", "10")), h("td", {}, cell(v, "to", "40")), h("td", {}, cell(v, "step", "5")),
+        h("td", {}, cell(v, "list", "or 30, 45, 60")),
+        h("td", {}, h("button", { class: "link danger", type: "button", "aria-label": "Remove", onclick: () => { vars.splice(i, 1); drawVars(); preview(); } }, "✕")))));
+      calcBody.replaceChildren(...calcs.map((c, i) => h("tr", {},
+        h("td", {}, cell(c, "name", "H", "mono")), h("td", {}, cell(c, "formula", "(u*sin(theta))^2/(2*g)", "mono")),
+        h("td", {}, h("button", { class: "link danger", type: "button", "aria-label": "Remove", onclick: () => { calcs.splice(i, 1); drawVars(); preview(); } }, "✕")))));
+    }
+    const imgPrev = h("img", { alt: "Diagram", class: "qprev-img", hidden: true });
+    const rmImg = h("button", { class: "btn small ghost", type: "button", hidden: true, onclick: () => { image = ""; showImg(); } }, "Remove diagram");
+    const imgIn = h("input", { type: "file", id: "tp-img", accept: "image/png,image/jpeg,image/webp" });
+    const showImg = () => { imgPrev.hidden = !image; rmImg.hidden = !image; if (image) imgPrev.src = image; preview(); };
+    imgIn.onchange = async () => { const f = imgIn.files[0]; if (f) { image = await shrinkImage(f); showImg(); } imgIn.value = ""; };
+    view.addEventListener("paste", async e => {
+      const it = [...(e.clipboardData || {}).items || []].find(i => i.type.startsWith("image/"));
+      if (it) { e.preventDefault(); image = await shrinkImage(it.getAsFile()); showImg(); toast("Diagram added from clipboard"); }
+    });
+    const spec = () => ({ qtype: qtype.value, text: text.value, solution: solution.value,
+      vars: vars.map(v => ({ name: String(v.name || "").trim(), from: v.from === "" ? null : v.from, to: v.to === "" ? null : v.to, step: v.step || 1, list: v.list || "" })).filter(v => v.name),
+      calcs: calcs.filter(c => String(c.name || "").trim() || String(c.formula || "").trim()).map(c => ({ name: String(c.name || "").trim(), formula: c.formula || "" })),
+      answer: answer.value, wrongs: wrongs.map(w => w.value), unit: unit.value, decimals: Number(decimals.value), condition: condition.value });
+    const prevBox = h("div", { class: "tpl-prev" }), wrongBox = h("div", { style: "display:grid;gap:6px" }), unitField = field("Unit (shown with options)", unit);
+    let pt;
+    function preview() {
+      clearTimeout(pt);
+      pt = setTimeout(() => {
+        wrongBox.hidden = qtype.value !== "single"; unitField.hidden = qtype.value !== "single";
+        const sp = spec(), errs = window.TPL.check(sp);
+        if (errs.length) { show(prevBox, h("div", { class: "qprev-h" }, "Sample versions"), h("ul", { class: "err small" }, errs.map(x => h("li", {}, x)))); return; }
+        const n = window.TPL.variety(sp);
+        show(prevBox, h("div", { class: "row", style: "align-items:center" }, h("div", { class: "qprev-h", style: "flex:1;margin:0" }, `3 sample versions · about ${tplVariety(n)} different versions possible`),
+            h("button", { class: "btn small ghost", type: "button", onclick: preview }, "↻ New samples")),
+          ...[1, 2, 3].map(k => h("div", { class: "tpl-prev-one" }, h("b", { class: "small" }, `Version ${k}`), tplSample(sp, image))),
+          n < 10 ? h("p", { class: "small warn-t" }, "Only a few different versions are possible. Widen the ranges for more variety.") : null);
+      }, 300);
+    }
+    for (const f of [text, solution, answer, unit, condition, ...wrongs]) f.addEventListener("input", preview);
+    [decimals, qtype].forEach(f => f.addEventListener("change", preview));
+    let lastField = text;
+    [text, solution].forEach(f => f.addEventListener("focus", () => (lastField = f)));
+    const err = h("p", { class: "err small" });
+    const saveBtn = h("button", { class: "btn gold", type: "submit" }, isNew ? "Save template" : "Save changes");
+    const code = (t, math) => h("code", { class: math ? "" : "no-math" }, t);
+    const help = h("details", { class: "tpl-help small" }, h("summary", {}, "How to write formulas"),
+      h("ul", {},
+        h("li", {}, "Use the names of your numbers: ", code("u^2/(2*g)"), ". ", code("^"), " is power, ", code("*"), " multiply, ", code("/"), " divide. ", code("2u"), " also means 2 × u."),
+        h("li", {}, code("sin cos tan"), " take angles in degrees; ", code("asin acos atan"), " give degrees. Also ", code("sqrt( )"), ", ", code("abs( )"), ", ", code("ln( )"), ", ", code("log( )"), " (base 10), ", code("exp( )"), ", ", code("pi"), ", and powers of ten like ", code("3e8"), " or ", code("1.6e-19"), "."),
+        h("li", {}, "In the question and the solution, ", code("{u}"), " shows a number and ", code("{= u^2/(2*g)}"), " works one out. ", code("{ans}"), " is the answer. LaTeX maths works as usual."),
+        h("li", {}, "Wrong options: formulas for common mistakes (forgot the 2, used cos for sin). Any missing are filled in automatically (double, half…).")));
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/templates" }, "‹ Templates"), h("h1", {}, isNew ? "New question template" : "Edit template"))),
+      h("form", { onsubmit: async e => {
+          e.preventDefault(); err.textContent = ""; saveBtn.disabled = true;
+          const body = Object.assign(spec(), { title: title.value, subject: subject.value, chapter: chapter.value, topic: topic.value, difficulty: level.value, image });
+          try { isNew ? await POST("/api/templates", body) : await PUT(`/api/templates/${id}`, body); toast("Template saved"); location.hash = "#/templates"; }
+          catch (x) { err.textContent = x.message; saveBtn.disabled = false; }
+        } },
+        h("div", { class: "tpl-cols" },
+          h("div", { class: "card", style: "display:grid;gap:12px;min-width:0" },
+            field("Template name", title, "Short, for your list"), h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Topic", topic)),
+            h("div", { class: "row" }, field("Question type", qtype), field("Level", level)),
+            h("label", { class: "f" }, "Question", h("span", { class: "h no-math" }, "Write {u} where a number should change. LaTeX maths works between \\( and \\)."), texBar(() => lastField), text),
+            h("div", { class: "row" }, field("Diagram (optional)", imgIn, "A fixed picture: put the changing numbers in the text"), rmImg), imgPrev,
+            h("div", {}, h("b", {}, "Numbers that change"), h("p", { class: "small muted", style: "margin:2px 0 6px" }, "For each blank: a range (from, to, step) or a list of values."),
+              h("div", { class: "tablebox" }, h("table", { class: "tpl-t" }, h("thead", {}, h("tr", {}, ["Name", "From", "To", "Step", "Or a list", ""].map(x => h("th", {}, x)))), varBody)),
+              h("button", { class: "btn small ghost", type: "button", onclick: () => { vars.push({ name: "", from: "", to: "", step: 1, list: "" }); drawVars(); } }, "+ Add a number")),
+            h("div", {}, h("b", {}, "Worked-out values (optional)"), h("p", { class: "small muted", style: "margin:2px 0 6px" }, "For long answers or for the solution: a name and its formula, worked out in order."),
+              h("div", { class: "tablebox" }, h("table", { class: "tpl-t" }, h("thead", {}, h("tr", {}, ["Name", "Formula", ""].map(x => h("th", {}, x)))), calcBody)),
+              h("button", { class: "btn small ghost", type: "button", onclick: () => { calcs.push({ name: "", formula: "" }); drawVars(); } }, "+ Add a worked-out value")),
+            h("div", { class: "row" }, field("Answer formula", answer), unitField, field("Round to", decimals)),
+            (wrongBox.append(h("b", {}, "Wrong options: formulas for common mistakes"), ...wrongs), wrongBox),
+            field("Condition (optional)", condition, "A version is used only when this works out above 0. E.g. v - u (v bigger than u), or 1 - x (x below 1)."),
+            h("label", { class: "f" }, "Solution (optional)", h("span", { class: "h no-math" }, "Use {u} and {= formula} here too."), solution),
+            help, err,
+            h("div", { class: "row" }, saveBtn, h("a", { class: "btn ghost", href: "#/templates" }, "Cancel"), isNew ? null : h("span", { style: "flex:1" }),
+              isNew ? null : h("button", { class: "link danger-link", type: "button", onclick: async () => { try { await DEL(`/api/templates/${id}`); toast("Template switched off"); location.hash = "#/templates"; } catch (x) { toast(x.message); } } }, "Switch off template"))),
+          h("div", { class: "card tpl-prev-card" }, prevBox))));
+    drawVars(); showImg(); preview();
+  }, ["central"]);
+
   route(/^\/bank\/bulk$/, async view => {
     const subject = h("select", { id: "bk-subject" }, ["Physics", "Chemistry", "Mathematics", "Botany", "Zoology"].map(x => h("option", {}, x)));
     const chapter = h("input", { id: "bk-chapter", maxlength: 120, placeholder: "e.g. Rotational Motion" });
@@ -2299,9 +2463,31 @@ Chapter: Laws of Motion` });
       const bankBar = h("div", { style: "display:grid;gap:10px" }), repBar = h("div", { class: "row", hidden: true }, repSort, repMin, repN);
       const modeSeg = h("div", { class: "seg", role: "group", "aria-label": "Where to pick from" });
       const drawMode = () => {
-        modeSeg.replaceChildren(...[["bank", "Question bank"], ["repeat", "Repeat from earlier papers"]].map(([k, l]) => h("button", { type: "button", class: mode === k ? "on" : "", "aria-pressed": String(mode === k), onclick: () => { mode = k; drawMode(); mode === "bank" ? load(false) : loadRepeat(); } }, l)));
+        modeSeg.replaceChildren(...[["bank", "Question bank"], ["repeat", "Repeat from earlier papers"], ["tpl", "From templates"]].map(([k, l]) => h("button", { type: "button", class: mode === k ? "on" : "", "aria-pressed": String(mode === k), onclick: () => { mode = k; drawMode(); mode === "bank" ? load(false) : mode === "repeat" ? loadRepeat() : loadTpl(); } }, l)));
         bankBar.hidden = mode !== "bank"; repBar.hidden = mode !== "repeat"; pager.hidden = mode !== "bank" || pager.hidden; fillBtn.hidden = mode !== "bank";
       };
+      // third view: templates for this subject and question type; each Add makes a version with numbers these batches have not had
+      async function loadTpl() {
+        show(list, h("p", { class: "muted small" }, "Loading templates…")); count.textContent = ""; pager.hidden = true;
+        try {
+          await need("tpl");
+          const r = await GET("/api/templates?" + new URLSearchParams({ subject, qtype }));
+          count.textContent = r.rows.length ? `${r.rows.length} template${r.rows.length === 1 ? "" : "s"}` : "";
+          show(list, r.rows.length ? r.rows.map(tp => {
+            const b = h("button", { class: "btn gold small", type: "button" }, "Add a version");
+            b.onclick = async () => {
+              const slot = free()[0]; if (!slot) { toast("This section is full."); return; }
+              b.disabled = true; b.textContent = "Making…";
+              try { const m = await POST(`/api/templates/${tp.id}/make`, { count: 1, test_id: t.id }); await save({ ...links, [slot]: m.ids[0] }); syncStatus();
+                b.disabled = false; b.textContent = `Added as Q${slot} · add another`; }
+              catch (e) { toast(e.message); b.disabled = false; b.textContent = "Add a version"; }
+            };
+            return h("article", { class: "qc" }, h("div", { class: "qc-head" }, h("b", {}, tp.title), h("span", { class: "small muted qc-meta" }, [tp.chapter, tp.topic, tp.difficulty].filter(Boolean).join(" · "))),
+              h("p", { class: "small muted", style: "margin:0" }, `${tplVariety(tp.variety)} versions possible · used in ${tp.papers} paper${tp.papers === 1 ? "" : "s"}. A sample (the added one gets its own numbers):`),
+              tplSample(tp.spec, tp.image), h("div", { class: "qc-foot" }, h("span", { style: "flex:1" }), b));
+          }) : h("p", { class: "empty" }, h("span", {}, `No ${titleCase(s.sec.subject)} templates of this question type yet. `), h("a", { href: "#/templates/new" }, "Write one")));
+        } catch (e) { show(list, h("p", { class: "err" }, e.message)); }
+      }
       async function loadRepeat() {
         show(list, h("p", { class: "muted small" }, "Collecting earlier papers…")); count.textContent = "";
         try { const r = await GET(`/api/tests/${t.id}/repeat?` + new URLSearchParams({ subject, qtype })); repeatRows = r; drawRepeat(); }

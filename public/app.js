@@ -1526,13 +1526,14 @@
     const chap = h("select", { id: "tp-chapter", "aria-label": "Chapter" });
     const list = h("div", { class: "tpl-list" });
     let all = [], dupOf = new Map();
+    const countEl = h("b", { class: "small", "aria-live": "polite" });
     // generators identical to an earlier one (oldest kept as the original)
     const tplDups = rows => { const first = new Map(), out = new Map();
       [...rows].sort((a, b) => a.id - b.id).forEach(t => { const k = window.TPL.key(t.spec); if (first.has(k)) out.set(t.id, first.get(k)); else first.set(k, t.title); }); return out; };
     async function load() {
       const r = await GET("/api/templates?" + new URLSearchParams(Object.entries({ subject: subj.value, chapter: chap.value }).filter(([, v]) => v)));
       const bt = await bankTopics().catch(() => []);
-      all = r.rows; dupOf = tplDups(r.rows); const off = r.rows.filter(t => !t.spec.placeChosen && !inBank(t, bt));
+      all = r.rows; dupOf = tplDups(r.rows); countEl.textContent = `${r.rows.length} generator${r.rows.length === 1 ? "" : "s"}${dupOf.size ? ` · ${dupOf.size} duplicate${dupOf.size === 1 ? "" : "s"}` : ""}`; const off = r.rows.filter(t => !t.spec.placeChosen && !inBank(t, bt));
       show(fixBox, off.length ? h("div", { class: "card fix-card" }, h("div", {}, h("b", {}, `${off.length} generator${off.length === 1 ? " uses" : "s use"} a chapter or subtopic that is not in the question bank. `),
           h("span", { class: "small" }, "Match them so their questions sit with the bank's in filters, My mistakes and reports.")),
         h("button", { class: "btn gold small", type: "button", onclick: () => matchBox(off, bt) }, "Match to question bank")) : null);
@@ -1615,7 +1616,7 @@
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Question generator"),
         h("p", { class: "sub" }, "Each generator is one question that gets new numbers every time. Use them in papers from the test's question picker (“Question generator”).")),
         h("div", { class: "row shrink" }, h("button", { class: "btn ghost", type: "button", onclick: wordGenBox }, "Upload from Word"), h("a", { class: "btn gold", href: "#/templates/new" }, "New generator"))),
-      fixBox, h("div", { class: "row", style: "align-items:center" }, subj, chap, h("span", { style: "flex:1" }),
+      fixBox, h("div", { class: "row", style: "align-items:center" }, subj, chap, countEl, h("span", { style: "flex:1" }),
         h("button", { class: "btn small ghost danger-t", type: "button", onclick: () => all.length ? delBox(all) : toast("Nothing to delete") }, "Delete all shown")), list);
     await load();
   }, ["central"]);

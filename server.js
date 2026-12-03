@@ -1335,14 +1335,16 @@ app.get("/api/my/tests/:id", auth, wrap(async req => {
 // ------------------------------------------------------------------ paper discussion report (teachers, per campus / batch)
 // for each question: who skipped it, who got it wrong (and with which answer), how the whole institute did
 // ---- question templates: one question with changing numbers; versions are made on request and saved as bank questions
+// long formulas must never be cut silently (a cut formula breaks, e.g. a missing ")")
+const strMax = (v, max, what) => { const t = String(v == null ? "" : v).trim(); return t.length > max ? bad(`${what} is too long (over ${max} characters).`) : t; };
 function cleanTemplate(b) {
   const qtype = ["single", "integer", "decimal"].includes(b.qtype) ? b.qtype : bad("Choose single correct, integer or decimal.");
   const vars = (Array.isArray(b.vars) ? b.vars : []).slice(0, 20).map(v => ({ name: str(v.name, 20).trim(), from: v.from === "" || v.from == null ? null : Number(v.from),
-    to: v.to === "" || v.to == null ? null : Number(v.to), step: Number(v.step) || 1, list: str(v.list, 300).trim() })).filter(v => v.name);
-  const calcs = (Array.isArray(b.calcs) ? b.calcs : []).slice(0, 20).map(c => ({ name: str(c.name, 20).trim(), formula: str(c.formula, 300).trim() })).filter(c => c.name || c.formula);
-  const spec = { qtype, text: str(b.text, 8000), solution: str(b.solution, 12000), vars, calcs, answer: str(b.answer, 300).trim(),
-    wrongs: (Array.isArray(b.wrongs) ? b.wrongs : []).slice(0, 6).map(w => str(w, 300).trim()), unit: str(b.unit, 30).trim(),
-    decimals: Math.max(0, Math.min(4, Number.isFinite(+b.decimals) ? +b.decimals : 2)), condition: str(b.condition, 300).trim(),
+    to: v.to === "" || v.to == null ? null : Number(v.to), step: Number(v.step) || 1, list: strMax(v.list, 2000, "A changing-number list").trim() })).filter(v => v.name);
+  const calcs = (Array.isArray(b.calcs) ? b.calcs : []).slice(0, 20).map(c => ({ name: str(c.name, 20).trim(), formula: strMax(c.formula, 2000, "A worked-out value").trim() })).filter(c => c.name || c.formula);
+  const spec = { qtype, text: str(b.text, 8000), solution: str(b.solution, 12000), vars, calcs, answer: strMax(b.answer, 2000, "The answer formula").trim(),
+    wrongs: (Array.isArray(b.wrongs) ? b.wrongs : []).slice(0, 6).map(w => strMax(w, 2000, "A wrong option").trim()), unit: str(b.unit, 30).trim(),
+    decimals: Math.max(0, Math.min(4, Number.isFinite(+b.decimals) ? +b.decimals : 2)), condition: strMax(b.condition, 2000, "The condition").trim(),
     placeChosen: !!b.placeChosen };   // chapter/subtopic confirmed by a person (may be new, not yet in the bank)
   const errs = TPL.check(spec); if (errs.length) bad(errs[0]);
   try { TPL.make(spec); } catch (e) { bad("This template can't make a question yet: " + e.message); }

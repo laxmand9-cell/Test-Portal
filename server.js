@@ -1370,15 +1370,25 @@ app.get("/api/bank-topics", auth, admin, wrap(async () => ({ rows: await qa(`SEL
   WHERE tpl_id IS NULL AND COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter, COALESCE(topic,'') ORDER BY subject, chapter, topic`) })));
 app.get("/api/templates/:id", auth, admin, wrap(async req => tplOut((await q1("SELECT * FROM templates WHERE id=?", req.params.id)) || bad("Not found."))));
 async function storeTplImage(t) { if (/^data:image\/(png|jpeg|webp);base64,/.test(t.image)) t.image = await saveImage(t.image); return t; }
+// the same generator must not be saved twice (e.g. one Word file uploaded twice)
+async function noDuplicate(spec, selfId) {
+  const k = TPL.key(spec);
+  for (const r of await qa("SELECT id, title, spec FROM templates WHERE COALESCE(hidden,0)=0")) {
+    if (String(r.id) === String(selfId)) continue;
+    try { if (TPL.key(JSON.parse(r.spec || "{}")) === k) bad(`This generator is already in the portal as “${r.title}”.`); } catch (e) { if (e.status) throw e; }
+  }
+}
 app.post("/api/templates", auth, central, wrap(async req => {
-  const t = await storeTplImage(cleanTemplate(req.body || {}));
+  const t0 = cleanTemplate(req.body || {}); await noDuplicate(t0.spec);
+  const t = await storeTplImage(t0);
   const id = await insert(`INSERT INTO templates (title, subject, chapter, topic, qtype, difficulty, spec, image, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     t.title, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, JSON.stringify(t.spec), t.image, req.user.id, Date.now(), Date.now());
   return { id };
 }));
 app.put("/api/templates/:id", auth, central, wrap(async req => {
   (await q1("SELECT id FROM templates WHERE id=?", req.params.id)) || bad("Not found.");
-  const t = await storeTplImage(cleanTemplate(req.body || {}));
+  const t0 = cleanTemplate(req.body || {}); await noDuplicate(t0.spec, req.params.id);
+  const t = await storeTplImage(t0);
   await run(`UPDATE templates SET title=?, subject=?, chapter=?, topic=?, qtype=?, difficulty=?, spec=?, image=?, updated_at=? WHERE id=?`,
     t.title, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, JSON.stringify(t.spec), t.image, Date.now(), req.params.id);
   // questions already made from it move with it, so they stay under the same chapter and subtopic

@@ -237,5 +237,14 @@
     }
     return n;
   }
-  return { calc, parse, fmt, fill, make, check, variety, FUNCS: Object.keys(FUNCS) };
+  // fingerprint of what a generator makes: same question, numbers, working and answer = the same generator
+  // (the name, chapter, level, picture and solution wording are ignored; spaces and capitals too)
+  function key(spec) {
+    const z = x => String(x == null ? "" : x).toLowerCase().replace(/\s+/g, "");
+    const vars = (spec.vars || []).map(v => [z(v.name), v.from, v.to, v.step, z(v.list)].join(":")).sort().join("|");
+    const calcs = (spec.calcs || []).map(c => z(c.name) + "=" + z(c.formula)).join("|");
+    const wrongs = (spec.wrongs || []).map(z).filter(Boolean).sort().join("|");
+    return [z(spec.qtype), z(spec.text), vars, calcs, z(spec.answer), wrongs, z(spec.unit), z(spec.condition)].join("#");
+  }
+  return { calc, parse, fmt, fill, make, check, variety, key, FUNCS: Object.keys(FUNCS) };
 });

@@ -1494,8 +1494,11 @@
         const rows = await bankTopics().catch(() => []);
         for (const g of found) if (!g._matched) { g._matched = true; g._was = `${g.chapter}${g.topic ? " / " + g.topic : ""}`; if (!inBank(g, rows)) { const m = bankMatch(g, rows); if (m) { g.chapter = m.chapter; g.topic = m.topic; } } }
         if (!found.length) { err.textContent = mode === "word" ? "Choose a filled Word file first." : "Nothing found. Each generator needs at least Name:, Question: and Answer formula: lines."; show(res); saveBtn.hidden = true; return; }
-        const okN = found.filter(g => { g.errs = window.TPL.check(g); if (!g.title) g.errs.unshift("no Name"); if (!g.errs.length) { try { window.TPL.make(g); } catch (e) { g.errs.push(e.message); } } return !g.errs.length; }).length;
-        show(res, h("p", { class: "small", style: "margin:0" }, h("b", {}, `${okN} of ${found.length} ready.`), okN < found.length ? " The red ones are skipped when saving; fix them in the file (or in the editor after saving the rest)." : " Check the sample numbers and answers, then save."),
+        // the same generator twice (already saved, or repeated in this file) is skipped
+        const have = new Map(((await GET("/api/templates").catch(() => ({ rows: [] }))).rows || []).map(r => [window.TPL.key(r.spec), r.title])), seen = new Map();
+        const okN = found.filter((g, i) => { g.errs = window.TPL.check(g); if (!g.title) g.errs.unshift("no Name"); if (!g.errs.length) { try { window.TPL.make(g); } catch (e) { g.errs.push(e.message); } }
+          const k = window.TPL.key(g); if (have.has(k)) g.errs.push(`already in the portal as “${have.get(k)}” — not saved again`); else if (seen.has(k)) g.errs.push(`same as no. ${seen.get(k)} above — not saved twice`); else seen.set(k, i + 1); return !g.errs.length; }).length;
+        show(res, h("p", { class: "small", style: "margin:0" }, h("b", {}, `${okN} of ${found.length} ready.`), okN < found.length ? (found.some(g => g.errs.some(e => !/not saved (again|twice)/.test(e))) ? " The red ones are skipped when saving; fix them in the file (or in the editor after saving the rest)." : " The red ones are duplicates and are skipped.") : " Check the sample numbers and answers, then save."),
           ...found.map((g, i) => h("div", { class: "bk-item" + (g.errs.length ? " bad" : "") },
             h("div", { class: "bk-meta small" }, h("b", {}, `${i + 1}. ${g.title || "(no name)"}`), ` · ${g.subject}${g.chapter ? " · " + g.chapter : ""} · ${TPL_TYPES.find(x => x[0] === g.qtype)[1].replace(/ \(.*/, "")} · ${g.difficulty}`),
             g.errs.length ? h("p", { class: "err small", style: "margin:4px 0" }, "⚠ " + g.errs.join("; ")) : h("div", {},

@@ -1712,7 +1712,7 @@ app.post("/api/my/practice", auth, wrap(async req => {
 }));
 app.get("/api/my/practice", auth, wrap(async req => {
   if (req.user.role !== "student") forbid();
-  return (await qa("SELECT id, created_at, title, qids, submitted_at, n_right, n_wrong, score, max FROM practice WHERE student_id=? ORDER BY id DESC LIMIT 50", req.user.id))
+  return (await qa("SELECT id, created_at, title, qids, submitted_at, n_right, n_wrong, score, max, COALESCE(kind,'') AS kind FROM practice WHERE student_id=? ORDER BY id DESC LIMIT 50", req.user.id))
     .map(({ qids, ...r }) => ({ ...r, count: JSON.parse(qids).length }));
 }));
 async function myPractice(req) {
@@ -1782,7 +1782,9 @@ app.get("/api/my/mistakes/:tid/:qno", auth, wrap(async req => {
 // Every generator is one concept. A student's answers to any version of it, in tests and in practice, show how well they know it.
 const DAY = 864e5;
 const okRes = r => r === "correct" || r === "bonus";
-const conceptName = t => (String(t || "").includes(" – ") ? String(t).split(" – ").slice(1).join(" – ") : String(t || ""));
+// "Ex-1 I A-2 – Third law – force by B on A" -> "Third law – force by B on A"; a title without a question code stays whole
+const conceptName = t => { const s = String(t || ""), parts = s.split(" – ");
+  return parts.length > 1 && /\d/.test(parts[0]) && parts[0].trim().split(/\s+/).length <= 4 ? parts.slice(1).join(" – ") : s; };
 // every answer the students gave on a generator version, oldest first: { student_id, tpl_id, ok, at, origin, vals }
 async function genEvents(studentIds, published) {
   if (!studentIds.length) return [];

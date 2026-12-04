@@ -466,12 +466,12 @@
     document.body.classList.toggle("role-admin", !student);
     setMenu(false);
     loadBrand();
-    const items = student ? [["#/my", "My results", "results"], ["#/concepts", "My concepts", "concepts"], ["#/errorbank", "Error bank", "retry"], ["#/mistakes", "My mistakes", "mistakes"], ["#/practice", "Practice", "practice"], ["#/account", "Account", "account"]]
-      : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/readiness", "Concept readiness", "concepts"], ["#/students", "Students", "students"], ["#/enquiries", "Enquiries", "enquiry"],
+    const items = student ? [["#/my", "Results", "results"], ["#/practice", "Practice", "practice"], ["#/account", "Account", "account"]]
+      : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/students", "Students", "students"], ["#/enquiries", "Enquiries", "enquiry"],
         ...(me.role === "central" ? [["#/bank", "Question bank", "bank"], ["#/structure", "Zones & batches", "structure"], ["#/admins", "Admins", "admins"]] : [["#/structure", "Campuses & batches", "structure"]]),
         ["#/account", "Account", "account"]];
     $("#nav").replaceChildren(...items.map(([href, t, ic]) => {
-      const on = "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href) && !(href === "#/my" && hash.startsWith("/mistakes")));
+      const on = "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href)) || (href === "#/dashboard" && hash.startsWith("/readiness")) || (href === "#/practice" && hash.startsWith("/mistakes"));
       return h("a", { href, class: on ? "on" : "", "aria-current": on ? "page" : null }, navIcon(ic), h("span", {}, t));
     }));
     const place = me.role === "zone" ? me.zone : me.role === "campus" ? me.campus : student ? `Roll ${me.roll}` : "";
@@ -2413,7 +2413,7 @@ Chapter: Laws of Motion` });
       if (st.campus_id) crumbs.push(" › ", (o.campuses.find(c => c.id === +st.campus_id) || {}).name || "");
       show(body, filters, crumbs.length ? h("p", { class: "small", style: "margin:0" }, crumbs) : null, kpis, chartCard, table, subjCard, testsCard);
     }
-    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Analysis"), h("p", { class: "sub" }, "How marks are moving from test to test, for the whole institute, each zone, campus or batch."))), body);
+    show(view, anaTabs("#/dashboard"), h("div", { class: "head" }, h("div", {}, h("h1", {}, "Analysis"), h("p", { class: "sub" }, "How marks are moving from test to test, for the whole institute, each zone, campus or batch."))), body);
     await draw();
   }, ["central", "zone", "campus"]);
 
@@ -3917,16 +3917,81 @@ Chapter: Laws of Motion` });
       details);
   }, ["central", "zone", "campus"]);
 
+  // ---- one Practice page: today's retries (error bank), my chapters (test accuracy + concepts), mistakes from tests, own practice tests, history
+  const pdDay = ms => { const d = Math.round((new Date(new Date(ms).toDateString()) - new Date(new Date().toDateString())) / 864e5);
+    return d <= 0 ? "today" : d === 1 ? "tomorrow" : new Date(ms).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" }); };
+  const ebState = i => i.state === "cleared" ? h("span", { class: "pill ok" }, "Cleared") : i.state === "due" ? h("span", { class: "pill bad" }, i.streak ? "1 more right to clear" : "Retry due")
+    : h("span", { class: "pill" }, `Retry ${pdDay(i.due_at)}`);
   route(/^\/practice$/, async view => {
-    const [rep, avail, past] = await Promise.all([GET("/api/my/chapters"), GET("/api/my/practice/chapters"), GET("/api/my/practice")]);
-    const picked = new Map(rep.weak.map(w => [`${w.subject}|${w.chapter}`, { subject: w.subject, chapter: w.chapter }]));
+    const none = { chapters: [], untouched: [] };
+    const [rep, avail, past, rd, rt, mk] = await Promise.all([GET("/api/my/chapters"), GET("/api/my/practice/chapters"), GET("/api/my/practice"),
+      GET("/api/my/readiness").catch(() => none), GET("/api/my/retries").catch(() => ({ items: [], due: 0, later: 0, cleared: 0 })), GET("/api/my/mistakes").catch(() => ({ items: [], tests: 0, noQuestion: [] }))]);
     const has = new Set(avail.map(a => `${a.subject}|${a.chapter}`));
+    const practiseBtn = (subject, chapter, cls) => has.has(`${subject}|${chapter}`)
+      ? h("button", { class: cls || "btn small", type: "button", onclick: e => { e.preventDefault(); e.stopPropagation(); startPractice([{ subject, chapter }]); } }, "Practise") : null;
+
+    // 1. today: the error bank
+    const byTpl = new Map(rt.items.map(i => [i.tpl_id, i]));
+    const next = rt.items.filter(i => i.state === "later").sort((x, y) => x.due_at - y.due_at)[0];
+    const todayCard = rt.items.length ? h("div", { class: "card pr-today" + (rt.due ? " due" : "") },
+      h("div", { class: "head" }, h("div", {}, h("h2", {}, rt.due ? `${rt.due} question${rt.due === 1 ? "" : "s"} to retry today` : "Nothing to retry today"),
+          h("p", { class: "small muted", style: "margin:2px 0 0" }, rt.due ? "Concepts you got wrong, back with new numbers. Get each right twice in a row to clear it."
+            : next ? `Next retry ${pdDay(next.due_at)}. ${rt.cleared} cleared so far.` : `All ${rt.cleared} cleared. Well done!`)),
+        rt.due ? h("button", { class: "btn gold", type: "button", onclick: startRetry }, `Start retry (${Math.min(20, rt.due)})`) : null),
+      h("details", { class: "pr-eb" }, h("summary", { class: "small" }, `What's in it: ${[rt.due && `${rt.due} due`, rt.later && `${rt.later} later`, rt.cleared && `${rt.cleared} cleared`].filter(Boolean).join(" · ")}`),
+        h("div", { class: "cr-list" }, ["due", "later", "cleared"].flatMap(st => rt.items.filter(i => i.state === st)).map(i =>
+          h("div", { class: "cr-row" }, h("span", { class: "cr-dot", style: `background:${i.state === "cleared" ? "var(--ok)" : i.state === "due" ? "var(--bad)" : "var(--gold)"}` }),
+            h("div", {}, h("b", {}, i.name), h("div", { class: "small muted" }, [i.chapter, i.topic].filter(Boolean).join(" · "), ` · wrong ${i.misses}×`)), ebState(i))))))
+      : null;
+
+    // 2. my chapters: how I did in tests, and (for chapters with generators) each concept
+    const chs = new Map();
+    const ch = (subject, chapter) => { const k = `${subject}|${chapter}`; if (!chs.has(k)) chs.set(k, { subject, chapter, test: null, cc: null }); return chs.get(k); };
+    for (const c of rep.chapters) ch(c.subject, c.chapter).test = c;
+    for (const c of rd.chapters) ch(c.subject, c.chapter).cc = c;
+    const score = c => (c.cc ? c.cc.readiness : c.test ? c.test.accuracy : 100);
+    const rows = [...chs.values()].sort((x, y) => score(x) - score(y) || x.chapter.localeCompare(y.chapter));
+    const accBar = pc => h("div", { class: "meter pr-meter" }, h("i", { style: `width:${Math.max(2, pc)}%;background:${pc < 40 ? "var(--bad)" : pc < 60 ? "var(--warn)" : "var(--ok)"}` }));
+    const chRow = c => {
+      const t = c.test, cc = c.cc, pc = score(c);
+      const facts = [capS(c.subject), cc ? `${cc.mastered} of ${cc.total} concepts mastered${cc.weak ? ` · ${cc.weak} weak` : ""}` : null,
+        t ? `${t.right} of ${t.n} right in tests` : null].filter(Boolean).join(" · ");
+      const concepts = cc ? cc.concepts.slice().sort((x, y) => ["weak", "learning", "new", "mastered"].indexOf(x.status) - ["weak", "learning", "new", "mastered"].indexOf(y.status)) : [];
+      return h("details", { class: "pr-chrow" + (pc < 40 ? " low" : pc < 60 ? " mid" : "") },
+        h("summary", {}, h("div", { class: "pr-ch-h" },
+          h("div", { class: "pr-ch-pc", title: cc ? "Readiness: mastered concepts count fully, learning ones half" : "Accuracy in tests" }, h("b", {}, `${pc}%`), h("span", {}, cc ? "ready" : "right")),
+          h("div", { class: "cr-ht" }, h("b", {}, c.chapter), h("span", { class: "small muted" }, facts), cc ? stackBar(cc) : accBar(pc)),
+          practiseBtn(c.subject, c.chapter, "btn small ghost"))),
+        h("div", { class: "pr-ch-body" },
+          concepts.length ? h("div", { class: "cr-list" }, concepts.map(x => { const eb = byTpl.get(x.id);
+            return h("div", { class: "cr-row" }, h("span", { class: "cr-dot", style: `background:${CST[x.status][2]}` }),
+              h("div", {}, h("b", {}, x.name), x.topic ? h("span", { class: "small muted" }, ` · ${x.topic}`) : null, x.tries ? h("div", { class: "small muted" }, `${x.right} of ${x.tries} right`) : null),
+              eb && eb.state !== "cleared" ? ebState(eb) : cstPill(x.status)); })) : null,
+          t ? h("p", { class: "small muted", style: "margin:8px 0 0" }, `In tests: ${t.right} right, ${t.wrong} wrong, ${t.blank + t.partial} skipped or partly right · ${t.lost} marks lost.`) : null));
+    };
+    const chaptersCard = h("div", { class: "card" }, h("div", { class: "head" }, h("div", {}, h("h2", {}, "My chapters"),
+        h("p", { class: "small muted", style: "margin:2px 0 0" }, rows.length ? "Weakest first. Tap a chapter to see its concepts; Practise makes a short test on it." : "")), rows.length ? crLegend() : null),
+      rows.length ? h("div", { class: "pr-chlist" }, rows.map(chRow))
+        : h("p", { class: "empty" }, "Your chapters appear here after your first results are published (for tests made from the question bank)."),
+      rd.untouched.length ? h("p", { class: "small muted", style: "margin:10px 0 0" }, "Concepts you haven't met yet: " + rd.untouched.map(c => `${c.chapter} (${c.total})`).join(", ")) : null);
+
+    // 3. mistakes from tests
+    const mcount = k => mk.items.filter(i => i.result === k).length;
+    const topCh = [...mk.items.reduce((m, i) => m.set(i.chapter || "Not tagged", (m.get(i.chapter || "Not tagged") || 0) + 1), new Map())].sort((x, y) => y[1] - x[1]).slice(0, 3);
+    const mistakesCard = h("div", { class: "card" }, h("div", { class: "head" }, h("div", {}, h("h2", {}, "Mistakes from tests"),
+        h("p", { class: "small muted", style: "margin:2px 0 0" }, mk.items.length
+          ? `${mcount("wrong")} wrong · ${mcount("blank")} skipped${mcount("partial") ? ` · ${mcount("partial")} partly right` : ""} in ${mk.tests} test${mk.tests === 1 ? "" : "s"}. Most in ${topCh.map(([c, n]) => `${c} (${n})`).join(", ")}.`
+          : "Questions you get wrong or skip in tests are listed here, with solutions.")),
+      mk.items.length ? h("a", { class: "btn", href: "#/practice/mistakes" }, "Review mistakes ›") : null));
+
+    // 4. make my own practice test (folded away)
+    const picked = new Map(rep.weak.map(w => [`${w.subject}|${w.chapter}`, { subject: w.subject, chapter: w.chapter }]));
     const chipsBox = h("div", { class: "qchips" }), startBtn = h("button", { class: "btn gold", type: "button" }, "Start practice");
     const count = h("select", { id: "pr-count", "aria-label": "Number of questions" }, [10, 15, 20, 25].map(n => h("option", { value: n }, `${n} questions`)));
     const level = h("select", { id: "pr-level", "aria-label": "Level" }, h("option", { value: "" }, "Any level"), QLEVELS.map(l => h("option", { value: l }, l)));
     const retry = h("input", { type: "checkbox", id: "pr-retry", checked: true });
     const subs = [...new Set(avail.map(a => a.subject))];
-    const addSub = h("select", { id: "pr-sub", "aria-label": "Subject" }, subs.map(s => h("option", { value: s }, capS(s))));
+    const addSub = h("select", { id: "pr-sub", "aria-label": "Subject" }, subs.map(x => h("option", { value: x }, capS(x))));
     const addCh = h("select", { id: "pr-ch", "aria-label": "Chapter to add" });
     const fillCh = () => addCh.replaceChildren(h("option", { value: "" }, "Add a chapter…"), ...avail.filter(a => a.subject === addSub.value).map(a => h("option", { value: a.chapter }, a.chapter)));
     addSub.onchange = fillCh; fillCh();
@@ -3938,38 +4003,27 @@ Chapter: Laws of Motion` });
     }
     startBtn.onclick = () => startPractice([...picked.values()].filter(c => has.has(`${c.subject}|${c.chapter}`)).length ? [...picked.values()] : [], { count: +count.value, level: level.value, retry: retry.checked });
     drawPicked();
-    const bar = pc => h("div", { class: "meter pr-meter" }, h("i", { style: `width:${Math.max(2, pc)}%;background:${pc < 40 ? "var(--bad)" : pc < 60 ? "var(--warn)" : "var(--ok)"}` }));
-    const weakCard = h("div", { class: "card" }, h("div", { class: "head" }, h("div", {}, h("h2", {}, "Your weakest chapters"),
-        h("p", { class: "small muted", style: "margin:2px 0 0" }, rep.weak.length ? "Revise in this order: the chapters where you lost the most marks come first." : "")),
-        rep.weak.length ? h("span", { class: "pill" }, `From ${rep.tests} test${rep.tests === 1 ? "" : "s"}`) : null),
-      rep.weak.length ? h("ol", { class: "pr-weak" }, rep.weak.map(w => h("li", {},
-        h("div", { class: "pr-weak-t" }, h("b", {}, w.chapter), h("span", { class: "small muted" }, `${capS(w.subject)} · ${w.right} of ${w.n} right · ${w.lost} marks lost`)),
-        bar(w.accuracy), h("span", { class: "pr-acc" }, `${w.accuracy}%`),
-        has.has(`${w.subject}|${w.chapter}`) ? h("button", { class: "btn small ghost", type: "button", onclick: () => startPractice([{ subject: w.subject, chapter: w.chapter }]) }, "Practise") : h("span", { class: "small muted" }, "No bank questions"))))
-        : h("p", { class: "empty" }, rep.chapters.length ? "No weak chapters right now: you're above 60% in every chapter with 2 or more questions. Pick any chapter below to keep practising." : "Your chapter report appears after your first results are published (for tests made from the question bank)."));
-    const allCard = rep.chapters.length ? h("details", { class: "card" }, h("summary", {}, h("b", {}, "All my chapters"), h("span", { class: "small muted" }, ` · ${rep.chapters.length}, weakest first`)),
-      h("div", { class: "tablebox", style: "margin-top:12px" }, h("table", {}, h("thead", {}, h("tr", {}, ["Chapter", "Subject", "Questions", "Right", "Wrong", "Skipped", "Accuracy", "Marks lost", ""].map((x, i) => h("th", { class: i >= 2 && i <= 7 ? "num" : "" }, x)))),
-        h("tbody", {}, rep.chapters.map(c => h("tr", {}, h("td", {}, h("b", {}, c.chapter)), h("td", {}, capS(c.subject)), h("td", { class: "num" }, c.n), h("td", { class: "num" }, c.right), h("td", { class: "num" }, c.wrong), h("td", { class: "num" }, c.blank + c.partial),
-          h("td", { class: "num" }, h("div", { class: "pr-acc-cell" }, bar(c.accuracy), h("span", {}, `${c.accuracy}%`))), h("td", { class: "num" }, c.lost),
-          h("td", {}, has.has(`${c.subject}|${c.chapter}`) ? h("button", { class: "link small", type: "button", onclick: () => startPractice([{ subject: c.subject, chapter: c.chapter }]) }, "Practise") : null))))))) : null;
-    const pastCard = h("div", { class: "card" }, h("h2", {}, "My practice tests"),
-      past.length ? h("div", { class: "pr-past" }, past.map(p => h("a", { class: "pr-row", href: `#/practice/${p.id}` },
-        h("div", { class: "pr-row-t" }, h("b", {}, p.title), h("span", { class: "small muted" }, `${new Date(p.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })} · ${p.count} questions`)),
+    const ownCard = h("details", { class: "card", open: !rows.length }, h("summary", {}, h("b", {}, "Make my own practice test"), h("span", { class: "small muted" }, " · choose chapters, number of questions and level")),
+      h("div", { style: "display:grid;gap:12px;margin-top:12px" }, chipsBox, h("div", { class: "row filters" }, addSub, addCh),
+        h("div", { class: "row filters" }, count, level, h("label", { class: "imp-check" }, retry, h("span", {}, "Include questions I got wrong in tests"))), h("div", { class: "row" }, startBtn)));
+
+    // 5. past practice
+    const pastCard = past.length ? h("details", { class: "card", open: past.some(p => !p.submitted_at) }, h("summary", {}, h("b", {}, "Past practice"), h("span", { class: "small muted" }, ` · ${past.length}`)),
+      h("div", { class: "pr-past", style: "margin-top:10px" }, past.map(p => h("a", { class: "pr-row", href: `#/practice/${p.id}` },
+        h("div", { class: "pr-row-t" }, h("b", {}, p.kind === "retry" ? "Retry with new numbers" : p.title), h("span", { class: "small muted" }, `${new Date(p.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })} · ${p.count} questions`)),
         p.submitted_at ? h("span", { class: "pr-score" }, h("b", {}, `${p.score} / ${p.max}`), h("span", { class: "small muted" }, `${p.n_right} right · ${p.n_wrong} wrong`)) : h("span", { class: "pill warn" }, "Continue"),
-        h("span", { class: "rr-go", "aria-hidden": "true" }, "›"))))
-        : h("p", { class: "empty" }, "Your practice tests will be listed here."));
-    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Practice"), h("p", { class: "sub" }, "Short tests from the question bank on the chapters you choose, marked as soon as you submit."))),
-      weakCard,
-      h("div", { class: "card" }, h("h2", {}, "Make a practice test"), chipsBox,
-        h("div", { class: "row filters" }, addSub, addCh),
-        h("div", { class: "row filters" }, count, level, h("label", { class: "imp-check" }, retry, h("span", {}, "Include questions I got wrong in tests"))),
-        h("div", { class: "row" }, startBtn)),
-      allCard, pastCard);
+        h("span", { class: "rr-go", "aria-hidden": "true" }, "›"))))) : null;
+
+    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Practice"),
+        h("p", { class: "sub" }, "Retry what you got wrong, master each chapter and review your test mistakes, all in one place."))),
+      todayCard, chaptersCard, mistakesCard, ownCard, pastCard);
   }, ["student"]);
+  // older links (bookmarks, notifications) land on the one Practice page
+  route(/^\/(concepts|errorbank)$/, () => { location.replace("#/practice"); }, ["student"]);
 
   route(/^\/practice\/(\d+)$/, async (view, id) => {
     const P = await GET(`/api/my/practice/${id}`);
-    const back = P.kind === "retry" ? h("a", { href: "#/errorbank" }, "‹ Error bank") : h("a", { href: "#/practice" }, "‹ Practice");
+    const back = h("a", { href: "#/practice" }, "‹ Practice");
     const Q = P.questions, A = { ...P.answers };
     const body = q => (q.fmt === "html" ? richNode(q.text) : h("div", { style: "white-space:pre-wrap" }, q.text));
     const RES = { correct: ["Right", "ok"], wrong: ["Wrong", "bad"], blank: ["Skipped", ""] };
@@ -3977,7 +4031,7 @@ Chapter: Laws of Motion` });
       const acc = P.n_right + P.n_wrong ? Math.round((P.n_right / (P.n_right + P.n_wrong)) * 100) : 0;
       const chapters = [...new Map(Q.map(q => [`${q.subject}|${q.chapter}`, { subject: q.subject, chapter: q.chapter }])).values()];
       show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, P.title), h("p", { class: "sub" }, `Practice · ${Q.length} questions · submitted ${new Date(P.submitted_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`)),
-          P.kind === "retry" ? h("a", { class: "btn gold", href: "#/errorbank" }, "Back to error bank")
+          P.kind === "retry" ? h("a", { class: "btn gold", href: "#/practice" }, "Back to practice")
             : h("button", { class: "btn gold", type: "button", onclick: () => startPractice(chapters, { count: Q.length }) }, "Practise again")),
         h("div", { class: "stats" }, h("div", { class: "stat gold" }, h("b", {}, `${P.score} / ${P.max}`), h("span", {}, "Score (+4 right, −1 wrong single-choice)")),
           h("div", { class: "stat ok" }, h("b", {}, P.n_right), h("span", {}, "Right")), h("div", { class: "stat warn" }, h("b", {}, P.n_wrong), h("span", {}, "Wrong")),
@@ -4020,7 +4074,7 @@ Chapter: Laws of Motion` });
   }, ["student"]);
 
   // ================================================================ my mistakes: every wrong / skipped question till date, by subject → chapter → topic
-  route(/^\/mistakes$/, async view => {
+  route(/^\/(?:practice\/)?mistakes$/, async view => {
     const r = await GET("/api/my/mistakes");
     const cap = x => (x ? x[0].toUpperCase() + x.slice(1).toLowerCase() : "");
     const RES = { wrong: ["Wrong", "bad"], blank: ["Skipped", ""], partial: ["Partly right", "warn"] };
@@ -4135,8 +4189,7 @@ Chapter: Laws of Motion` });
     fCh.onchange = () => { syncLists(fCh.value, ""); draw(); };
     fTp.onchange = draw;
     syncLists(pref.ch || "", pref.tp || "");
-    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "My mistakes"), h("p", { class: "sub" }, "Every question you got wrong or skipped, in all your tests so far. Tap one to try it again and see the solution.")),
-        h("a", { class: "btn gold", href: "#/practice" }, "Practise weak chapters")),
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/practice" }, "‹ Practice"), h("h1", {}, "Mistakes from tests"), h("p", { class: "sub" }, "Every question you got wrong or skipped, in all your tests so far. Tap one to try it again and see the solution."))),
       tiles,
       h("div", { class: "card" }, h("div", { class: "row filters" }, fType, fSub, fCh, fTp, fTest, fSort,
         h("label", { class: "imp-check" }, fHide, h("span", {}, "Hide the answer until I tap Show")))),
@@ -4153,43 +4206,9 @@ Chapter: Laws of Motion` });
   const cstPill = st => h("span", { class: "pill " + CST[st][1] }, CST[st][0]);
   const crLegend = () => h("div", { class: "cr-legend small" }, ["mastered", "learning", "weak", "new"].map(k => h("span", {}, h("i", { style: `background:${CST[k][2]}` }), CST[k][0])));
 
-  route(/^\/concepts$/, async view => {
-    const r = await GET("/api/my/readiness");
-    const card = c => h("details", { class: "card cr-ch" },
-      h("summary", {}, h("div", { class: "cr-head" }, ring(c.readiness, `${c.chapter} readiness ${c.readiness} percent`),
-        h("div", { class: "cr-ht" }, h("b", {}, c.chapter), h("span", { class: "small muted" }, `${capS(c.subject)} · ${c.mastered} of ${c.total} concepts mastered · ${c.weak} weak`), stackBar(c)))),
-      h("div", { class: "cr-list" }, c.concepts.slice().sort((a, b) => ["weak", "learning", "new", "mastered"].indexOf(a.status) - ["weak", "learning", "new", "mastered"].indexOf(b.status))
-        .map(x => h("div", { class: "cr-row" }, h("span", { class: "cr-dot", style: `background:${CST[x.status][2]}` }),
-          h("div", {}, h("b", {}, x.name), x.topic ? h("span", { class: "small muted" }, ` · ${x.topic}`) : null,
-            x.tries ? h("div", { class: "small muted" }, `${x.right} of ${x.tries} right`) : null), cstPill(x.status)))));
-    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "My concepts"),
-        h("p", { class: "sub" }, "Each chapter is split into concepts. Get a concept right twice in a row to master it. Weak ones come back in your error bank with new numbers.")),
-        h("a", { class: "btn gold", href: "#/errorbank" }, "Error bank")),
-      crLegend(),
-      r.chapters.length ? r.chapters.map(card) : h("div", { class: "card" }, h("p", { class: "empty" }, "Your concept map fills in as you answer generator questions in tests and practice.")),
-      r.untouched.length ? h("p", { class: "small muted" }, "Not started yet: " + r.untouched.map(c => `${c.chapter} (${c.total})`).join(", ")) : null);
-  }, ["student"]);
-
-  route(/^\/errorbank$/, async view => {
-    const r = await GET("/api/my/retries");
-    const day = ms => { const d = Math.round((new Date(new Date(ms).toDateString()) - new Date(new Date().toDateString())) / 864e5);
-      return d <= 0 ? "today" : d === 1 ? "tomorrow" : new Date(ms).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" }); };
-    const row = i => h("div", { class: "cr-row" }, h("span", { class: "cr-dot", style: `background:${i.state === "cleared" ? "var(--ok)" : i.state === "due" ? "var(--bad)" : "var(--gold)"}` }),
-      h("div", {}, h("b", {}, i.name), h("div", { class: "small muted" }, [i.chapter, i.topic].filter(Boolean).join(" · "), ` · wrong ${i.misses}×`)),
-      i.state === "cleared" ? h("span", { class: "pill ok" }, "Cleared") : i.state === "due" ? h("span", { class: "pill bad" }, i.streak ? "1 more right to clear" : "Due now")
-        : h("span", { class: "pill" }, `Back ${day(i.due_at)}`));
-    const group = (title, list, open) => list.length ? h("details", { class: "card", open }, h("summary", {}, h("b", {}, title), h("span", { class: "small muted" }, ` · ${list.length}`)), h("div", { class: "cr-list" }, list.map(row))) : null;
-    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Error bank"),
-        h("p", { class: "sub" }, "Every generator question you get wrong comes back the next day with new numbers. Get it right twice in a row (a few days apart) and it's cleared.")),
-        r.due ? h("button", { class: "btn gold", type: "button", onclick: startRetry }, `Start retry (${Math.min(20, r.due)})`) : null),
-      h("div", { class: "stats" }, h("div", { class: "stat warn" }, h("b", {}, r.due), h("span", {}, "Due now")), h("div", { class: "stat gold" }, h("b", {}, r.later), h("span", {}, "Coming back later")),
-        h("div", { class: "stat ok" }, h("b", {}, r.cleared), h("span", {}, "Cleared"))),
-      r.items.length ? [group("Due now", r.items.filter(i => i.state === "due"), true), group("Coming back later", r.items.filter(i => i.state === "later"), true),
-        group("Cleared", r.items.filter(i => i.state === "cleared").reverse(), false)]
-        : h("div", { class: "card" }, h("p", { class: "empty" }, "Nothing here yet. When you get a generator question wrong in a test or practice, it lands here.")),
-      !r.due && r.later ? h("p", { class: "small muted" }, `Next retry ${day(r.items.find(i => i.state === "later").due_at)}.`) : null);
-  }, ["student"]);
-
+  // Analysis has two tabs: marks across tests, and concept readiness
+  const anaTabs = cur => h("nav", { class: "seg ana-tabs", "aria-label": "Analysis" }, [["#/dashboard", "Marks"], ["#/readiness", "Concepts"]].map(([href, t]) =>
+    h("a", { href, class: cur === href ? "on" : "", "aria-current": cur === href ? "page" : null }, t)));
   // ---- teachers: concept readiness of a batch
   const crPick = { batch: "", chapter: "" };
   route(/^\/readiness$/, async view => {
@@ -4240,7 +4259,7 @@ Chapter: Laws of Motion` });
         crLegend(), conceptCard, grid);
     }
     bSel.onchange = () => { crPick.chapter = ""; load(); };
-    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Concept readiness"),
+    show(view, anaTabs("#/readiness"), h("div", { class: "head" }, h("div", {}, h("h1", {}, "Analysis · Concepts"),
         h("p", { class: "sub" }, "Every question generator is one concept. This shows, from tests and practice, which concepts each student has mastered and which are weak."))),
       h("div", { class: "card" }, h("div", { class: "row filters" }, bSel)), out);
     load();

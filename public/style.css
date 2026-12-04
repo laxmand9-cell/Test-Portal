@@ -1024,3 +1024,22 @@ math-field.ml-field::part(menu-toggle) { display: none }
 .cr-cell i{display:inline-block;width:14px;height:14px;border-radius:3px}
 tr.muted td{opacity:.6}
 @media (max-width:600px){.cr-trow{grid-template-columns:auto minmax(0,1fr)}.cr-trow>span:last-child{grid-column:2}}
+
+/* one Practice page (students) and Analysis tabs (teachers) */
+.ana-tabs { margin-bottom: 4px; justify-self: start; width: max-content }
+.ana-tabs a { font: 600 14px var(--font); color: var(--navy); padding: 7px 18px; text-decoration: none }
+.ana-tabs a.on { background: var(--navy); color: var(--on-navy) }
+.pr-today.due { border-left: 4px solid var(--gold) }
+.pr-eb summary { cursor: pointer; color: var(--muted); margin-top: 8px; min-height: 32px; display: flex; align-items: center }
+.pr-chlist { display: grid }
+.pr-chrow { border-top: 1px solid var(--line) }
+.pr-chrow:first-child { border-top: 0 }
+.pr-chrow > summary { list-style: none; cursor: pointer; padding: 12px 2px }
+.pr-chrow > summary::-webkit-details-marker { display: none }
+.pr-ch-h { display: flex; gap: 12px; align-items: center }
+.pr-ch-pc { flex: none; width: 58px; height: 58px; border-radius: 50%; display: grid; place-content: center; text-align: center; background: var(--sunk); border: 3px solid var(--ok); line-height: 1.1 }
+.pr-ch-pc b { font-size: 16px } .pr-ch-pc span { font-size: 11px; color: var(--muted) }
+.pr-chrow.low .pr-ch-pc { border-color: var(--bad) }
+.pr-ch-body { padding: 0 2px 12px 70px }
+@media (max-width: 600px) { .pr-ch-body { padding-left: 0 } .pr-ch-h .btn { padding: 6px 10px } }
+.pr-chrow.mid .pr-ch-pc { border-color: var(--gold) }

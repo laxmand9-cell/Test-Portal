@@ -1508,7 +1508,7 @@
     } catch (e) { return h("p", { class: "err small" }, "⚠ " + e.message); }
   }
   const tplVariety = n => (n >= 1e6 ? "1,000,000+" : n.toLocaleString("en-IN"));
-  // ---- generators written in Word (tables) or as text (e.g. an AI's answer): "Label: value" parts
+  // ---- generators written in Word (tables) or as text (pasted): "Label: value" parts
   const GEN_LABELS = { name: "title", title: "title", subject: "subject", chapter: "chapter", topic: "topic", level: "difficulty", difficulty: "difficulty", type: "qtype", questiontype: "qtype",
     question: "text", numbersthatchange: "vars", numbers: "vars", variables: "vars", workedoutvalues: "calcs", workedout: "calcs", calculations: "calcs",
     answerformula: "answer", answer: "answer", unit: "unit", roundto: "decimals", decimals: "decimals", decimalplaces: "decimals",
@@ -1611,13 +1611,13 @@
       let mode = "word", found = [];
       const seg = h("div", { class: "seg", role: "group", "aria-label": "How" });
       const fileIn = h("input", { type: "file", accept: ".docx", id: "gen-file" }), note = h("p", { class: "small" });
-      const ta = h("textarea", { id: "gen-text", rows: 12, class: "mono bk-text", spellcheck: "false", placeholder: "Paste the AI's answer here (Name: … Subject: … Question: … ---)" });
+      const ta = h("textarea", { id: "gen-text", rows: 12, class: "mono bk-text", spellcheck: "false", placeholder: "Paste generators here (Name: … Subject: … Question: … ---)" });
       const wordPane = h("div", { style: "display:grid;gap:10px" },
-        h("div", { class: "bk-tpl" }, h("div", {}, h("b", {}, "1. "), "Download the Word file. It has the instructions to give the AI, two examples and empty tables."),
+        h("div", { class: "bk-tpl" }, h("div", {}, h("b", {}, "1. "), "Download the Word file. It has short filling rules, two examples and empty tables."),
           h("a", { class: "btn gold small", href: "/generator-template.docx", download: "question-generator.docx" }, "Download Word file")),
-        h("p", { class: "small", style: "margin:0" }, h("b", {}, "2. "), "Fill the tables (or let AI fill them), then choose the file:"), fileIn, note);
+        h("p", { class: "small", style: "margin:0" }, h("b", {}, "2. "), "Fill the tables, then choose the file:"), fileIn, note);
       const textPane = h("div", { style: "display:grid;gap:8px", hidden: true },
-        h("p", { class: "small", style: "margin:0" }, "Paste the AI's answer as it is, in the layout from the Word file's “Instructions for AI” box. Several generators can be pasted at once, separated by ---."), ta);
+        h("p", { class: "small", style: "margin:0" }, "Paste generators written as “Label: value” lines (Name:, Subject:, Question:, Numbers that change:, Answer formula: …), the same labels as the Word tables. Several can be pasted at once, separated by ---."), ta);
       const res = h("div", { class: "gen-res" }), err = h("p", { class: "err small" });
       const saveBtn = h("button", { class: "btn gold", type: "button", hidden: true }, "Save");
       const drawSeg = () => { seg.replaceChildren(...[["word", "Word file"], ["text", "Paste text"]].map(([k, l]) => h("button", { type: "button", class: mode === k ? "on" : "", "aria-pressed": String(mode === k), onclick: () => { mode = k; drawSeg(); } }, l)));
@@ -1707,7 +1707,7 @@
               h("button", { class: "btn small ghost danger-t", type: "button", "aria-label": `Delete ${t.title}`, onclick: () => delBox([t]) }, "Delete"))),
           h("p", { class: "small tpl-stats" }, `${tplVariety(t.variety)} different versions possible · ${t.made} made so far · used in ${t.papers} paper${t.papers === 1 ? "" : "s"}`),
           h("div", { class: "tpl-sample-h small muted" }, "A sample version:"), tplSample(t.spec, t.image)))
-        : h("div", { class: "card" }, h("p", { class: "empty" }, "No generators yet. A generator is one question whose numbers change every time it is used. Easiest: Upload from Word (download the Word file, let AI fill it, upload it). Or press New generator.")));
+        : h("div", { class: "card" }, h("p", { class: "empty" }, "No generators yet. A generator is one question whose numbers change every time it is used. Easiest: Upload from Word (download the Word file, fill it, upload it). Or press New generator.")));
     }
     function matchBox(off, bt) {
       wideModal((b, close) => {

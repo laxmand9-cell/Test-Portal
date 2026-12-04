@@ -1515,11 +1515,14 @@ app.put("/api/templates/:id", auth, central, wrap(async req => {
 // deleting generators: versions never used in a paper go too; versions already in papers stay with those papers
 async function deleteTemplates(ids) {
   let gone = 0, kept = 0;
+  const inPractice = new Set((await qa("SELECT qids FROM practice")).flatMap(p => { try { return JSON.parse(p.qids || "[]").map(Number); } catch (e) { return []; } }));
   await tx(async () => {
     for (const id of ids) {
       if (!(await q1("SELECT id FROM templates WHERE id=?", id))) continue;
-      const unused = await qa("SELECT q.id FROM questions q WHERE q.tpl_id=? AND NOT EXISTS (SELECT 1 FROM test_questions tq WHERE tq.question_id=q.id)", id);
+      // versions in a paper or in a student's practice (incl. error-bank retries) stay, so their history keeps working
+      const unused = (await qa("SELECT q.id FROM questions q WHERE q.tpl_id=? AND NOT EXISTS (SELECT 1 FROM test_questions tq WHERE tq.question_id=q.id)", id)).filter(r => !inPractice.has(r.id));
       for (const r of unused) await run("DELETE FROM questions WHERE id=?", r.id);
+      await run("DELETE FROM retries WHERE tpl_id=?", id);
       kept += Number((await q1("SELECT COUNT(*) AS n FROM questions WHERE tpl_id=?", id)).n);
       await run("DELETE FROM templates WHERE id=?", id); gone++;
     }
@@ -1913,6 +1916,9 @@ app.get("/api/my/retries", auth, wrap(async req => {
 app.post("/api/my/retries/practice", auth, wrap(async req => {
   if (req.user.role !== "student") forbid();
   const now = Date.now();
+  // a retry already started today and not submitted is opened again, not made a second time
+  const open = await q1("SELECT id FROM practice WHERE student_id=? AND kind='retry' AND submitted_at IS NULL AND created_at > ? ORDER BY id DESC", req.user.id, now - DAY);
+  if (open) return { id: open.id, reopened: true };
   const due = (await syncRetries(req.user.id)).filter(r => r.state === "due" && r.due_at <= now).sort((a, b) => a.due_at - b.due_at).slice(0, 20);
   if (!due.length) bad("Nothing is due for retry right now.");
   const qids = [];

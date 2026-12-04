@@ -4244,7 +4244,7 @@ Chapter: Laws of Motion` });
         h("p", { class: "sub" }, "Every question generator is one concept. This shows, from tests and practice, which concepts each student has mastered and which are weak."))),
       h("div", { class: "card" }, h("div", { class: "row filters" }, bSel)), out);
     load();
-  });
+  }, ["central", "zone", "campus"]);
 
   // ================================================================ account
   route(/^\/account$/, async view => {

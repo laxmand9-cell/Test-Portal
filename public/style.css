@@ -1002,3 +1002,25 @@ math-field.ml-field::part(menu-toggle) { display: none }
 @media (pointer: coarse) { .ml-keys { display: none } }
 .tpl-cols > .card { grid-template-columns: minmax(0, 1fr) }
 .tpl-cols .tablebox { max-width: 100%; overflow-x: auto }
+
+/* concept readiness and error bank */
+.cr-stack{display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--sunk);margin-top:6px;min-width:120px}
+.cr-stack i{display:block;height:100%}
+.cr-legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted)}
+.cr-legend span{display:inline-flex;align-items:center;gap:6px}
+.cr-legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.cr-ch summary{list-style:none;cursor:pointer}
+.cr-ch summary::-webkit-details-marker{display:none}
+.cr-head{display:flex;gap:14px;align-items:center}
+.cr-head .ring{flex:none}
+.cr-ht{display:grid;gap:2px;flex:1;min-width:0}
+.cr-list{display:grid;gap:2px;margin-top:10px}
+.cr-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 4px;border-top:1px solid var(--line)}
+.cr-row:first-child{border-top:0}
+.cr-dot{width:10px;height:10px;border-radius:50%}
+.cr-grid td,.cr-grid th{padding:4px 6px}
+.cr-cn{font-size:11px;text-align:center;color:var(--muted);min-width:18px}
+.cr-cell{text-align:center}
+.cr-cell i{display:inline-block;width:14px;height:14px;border-radius:3px}
+tr.muted td{opacity:.6}
+@media (max-width:600px){.cr-trow{grid-template-columns:auto minmax(0,1fr)}.cr-trow>span:last-child{grid-column:2}}

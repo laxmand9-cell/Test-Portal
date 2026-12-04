@@ -52,6 +52,9 @@ const TABLES = [
      mobile TEXT NOT NULL DEFAULT '', mobile2 TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', klass TEXT NOT NULL DEFAULT '', board TEXT NOT NULL DEFAULT '',
      school TEXT NOT NULL DEFAULT '', course TEXT NOT NULL DEFAULT '', area TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '',
      status TEXT NOT NULL DEFAULT 'new', follow_up TEXT NOT NULL DEFAULT '', visits INTEGER DEFAULT 1, created_by INTEGER, created_at BIGINT, updated_at BIGINT)`,
+  `retries (id {ID}, student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, tpl_id INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'due',
+     due_at BIGINT NOT NULL, streak INTEGER NOT NULL DEFAULT 0, misses INTEGER NOT NULL DEFAULT 0, since BIGINT NOT NULL, seen TEXT NOT NULL DEFAULT '[]', done TEXT NOT NULL DEFAULT '[]',
+     updated_at BIGINT, UNIQUE(student_id, tpl_id))`,
   `enquiry_notes (id {ID}, enquiry_id INTEGER NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE, user_id INTEGER, who TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', created_at BIGINT)`,
 ];
 const TABLE_NAMES = TABLES.map(t => t.split(" ")[0]);
@@ -60,8 +63,8 @@ const ADDED_COLUMNS = [["questions", "fmt", "TEXT DEFAULT ''"], ["questions", "s
   ["tests", "mode", "TEXT DEFAULT 'omr'"], ["tests", "duration", "INTEGER"], ["tests", "opens_at", "BIGINT"], ["tests", "closes_at", "BIGINT"],
   ["tests", "max_exits", "INTEGER DEFAULT 0"], ["attempts", "exits", "TEXT DEFAULT '[]'"],
   ["questions", "hidden", "INTEGER DEFAULT 0"], ["questions", "bank", "TEXT DEFAULT ''"], ["questions", "qstyle", "TEXT DEFAULT ''"],
-  ["campuses", "code", "TEXT DEFAULT ''"], ["batches", "type_id", "INTEGER"], ["batches", "section", "INTEGER"], ["batch_types", "next_id", "INTEGER"], ["questions", "tpl_id", "INTEGER"], ["questions", "tpl_vals", "TEXT DEFAULT ''"]];
-const INDEXES = ["CREATE INDEX IF NOT EXISTS enquiries_mobile ON enquiries (mobile)", "CREATE INDEX IF NOT EXISTS enquiries_campus ON enquiries (campus_id, status)", "CREATE INDEX IF NOT EXISTS enquiry_notes_e ON enquiry_notes (enquiry_id)", "CREATE INDEX IF NOT EXISTS questions_ref ON questions (ref)", "CREATE INDEX IF NOT EXISTS questions_bank ON questions (bank, subject)", "CREATE INDEX IF NOT EXISTS questions_chapter ON questions (subject, chapter)"];
+  ["campuses", "code", "TEXT DEFAULT ''"], ["batches", "type_id", "INTEGER"], ["batches", "section", "INTEGER"], ["batch_types", "next_id", "INTEGER"], ["questions", "tpl_id", "INTEGER"], ["questions", "tpl_vals", "TEXT DEFAULT ''"], ["practice", "kind", "TEXT DEFAULT ''"]];
+const INDEXES = ["CREATE INDEX IF NOT EXISTS enquiries_mobile ON enquiries (mobile)", "CREATE INDEX IF NOT EXISTS enquiries_campus ON enquiries (campus_id, status)", "CREATE INDEX IF NOT EXISTS enquiry_notes_e ON enquiry_notes (enquiry_id)", "CREATE INDEX IF NOT EXISTS questions_ref ON questions (ref)", "CREATE INDEX IF NOT EXISTS questions_bank ON questions (bank, subject)", "CREATE INDEX IF NOT EXISTS questions_chapter ON questions (subject, chapter)", "CREATE INDEX IF NOT EXISTS questions_tpl ON questions (tpl_id)", "CREATE INDEX IF NOT EXISTS practice_student ON practice (student_id)"];
 const PG_NOW = "to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS')";
 
 // PostgreSQL error -> the same messages the SQLite backend gives, so callers handle one kind

@@ -1722,7 +1722,7 @@ async function myPractice(req) {
 }
 app.get("/api/my/practice/:id", auth, wrap(async req => {
   const { p, qs } = await myPractice(req), done = !!p.submitted_at, answers = JSON.parse(p.answers || "{}");
-  return { id: p.id, title: p.title, created_at: p.created_at, submitted_at: p.submitted_at, score: p.score, max: p.max, n_right: p.n_right, n_wrong: p.n_wrong, answers,
+  return { id: p.id, kind: p.kind || "", title: p.title, created_at: p.created_at, submitted_at: p.submitted_at, score: p.score, max: p.max, n_right: p.n_right, n_wrong: p.n_wrong, answers,
     questions: qs.map(q => ({ id: q.id, subject: q.subject, chapter: q.chapter, topic: q.topic, qtype: q.qtype, level: q.difficulty, text: q.text, image: q.image, options: JSON.parse(q.options || "[]"), fmt: q.fmt,
       ...(done ? { answer: q.answer, solution: q.solution, result: practiceMark(q, answers[q.id]) } : {}) })) };
 }));
@@ -1773,6 +1773,165 @@ app.get("/api/my/mistakes/:tid/:qno", auth, wrap(async req => {
   const q = await q1(`SELECT q.text, q.image, q.options, q.solution, q.fmt, q.qtype FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=? AND tq.qno=?`, t.id, Number(req.params.qno));
   if (!q) throw new HttpError(404, "Not found.");
   return { ...q, options: JSON.parse(q.options || "[]") };
+}));
+
+// ------------------------------------------------------------------ generators: concept readiness and the error bank
+// Every generator is one concept. A student's answers to any version of it, in tests and in practice, show how well they know it.
+const DAY = 864e5;
+const okRes = r => r === "correct" || r === "bonus";
+const conceptName = t => (String(t || "").includes(" – ") ? String(t).split(" – ").slice(1).join(" – ") : String(t || ""));
+// every answer the students gave on a generator version, oldest first: { student_id, tpl_id, ok, at, origin, vals }
+async function genEvents(studentIds, published) {
+  if (!studentIds.length) return [];
+  const want = new Set(studentIds.map(Number)), out = [];
+  const tests = await qa(`SELECT t.* FROM tests t WHERE ${published ? "t.published=1 AND " : ""}EXISTS (SELECT 1 FROM results r WHERE r.test_id=t.id AND ${inList("r.student_id", studentIds)})
+                          AND EXISTS (SELECT 1 FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=t.id AND q.tpl_id IS NOT NULL)`);
+  for (const t of tests) {
+    const linked = new Map((await qa(`SELECT tq.qno, q.tpl_id, q.tpl_vals FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=? AND q.tpl_id IS NOT NULL`, t.id)).map(r => [r.qno, r]));
+    const at = Date.parse(t.test_date || "") || Date.parse(String(t.created_at || "").replace(" ", "T") + "Z") || 0;
+    const { scored } = await scoredCached(t);
+    for (const s of scored) {
+      if (!want.has(Number(s.student_id))) continue;
+      for (const d of s.detail) {
+        const q = linked.get(d.q);
+        if (!q || ["dropped", "nokey", "badkey"].includes(d.result)) continue;
+        out.push({ student_id: Number(s.student_id), tpl_id: q.tpl_id, ok: okRes(d.result), at, origin: `t${t.id}.${d.q}`, vals: q.tpl_vals || "" });
+      }
+    }
+  }
+  const prs = await qa(`SELECT id, student_id, qids, answers, submitted_at FROM practice WHERE ${inList("student_id", studentIds)} AND submitted_at IS NOT NULL`);
+  const ids = [...new Set(prs.flatMap(p => JSON.parse(p.qids)))];
+  const qs = new Map();
+  for (let i = 0; i < ids.length; i += 500)
+    for (const q of await qa(`SELECT id, qtype, answer, tpl_id, tpl_vals FROM questions WHERE ${inList("id", ids.slice(i, i + 500))} AND tpl_id IS NOT NULL`)) qs.set(q.id, q);
+  for (const p of prs) {
+    const a = JSON.parse(p.answers || "{}");
+    for (const id of JSON.parse(p.qids)) {
+      const q = qs.get(id); if (!q) continue;
+      out.push({ student_id: Number(p.student_id), tpl_id: q.tpl_id, ok: practiceMark(q, a[id]) === "correct", at: Number(p.submitted_at), origin: `p${p.id}.${id}`, vals: q.tpl_vals || "" });
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+// one concept for one student: last answer wrong = weak; last two right = mastered; otherwise learning
+function conceptStatus(evs) {
+  if (!evs || !evs.length) return "new";
+  const last = evs[evs.length - 1], prev = evs[evs.length - 2];
+  return !last.ok ? "weak" : prev && prev.ok ? "mastered" : "learning";
+}
+const readinessPct = c => (c.total ? Math.round(((c.mastered + c.learning * 0.5) / c.total) * 100) : 0);
+async function liveTemplates() {
+  return qa("SELECT id, title, subject, chapter, topic FROM templates WHERE COALESCE(hidden,0)=0 AND chapter != '' ORDER BY subject, chapter, id");
+}
+// for one student: chapter by chapter, each concept's status
+async function studentReadiness(studentId) {
+  const tpls = await liveTemplates(), evs = await genEvents([studentId], true);
+  const byTpl = new Map(); for (const e of evs) { if (!byTpl.has(e.tpl_id)) byTpl.set(e.tpl_id, []); byTpl.get(e.tpl_id).push(e); }
+  const ch = new Map();
+  for (const t of tpls) {
+    const k = `${t.subject}|${t.chapter}`;
+    if (!ch.has(k)) ch.set(k, { subject: t.subject, chapter: t.chapter, total: 0, mastered: 0, learning: 0, weak: 0, new: 0, concepts: [] });
+    const c = ch.get(k), e = byTpl.get(t.id) || [], st = conceptStatus(e);
+    c.total++; c[st]++;
+    c.concepts.push({ id: t.id, name: conceptName(t.title), topic: t.topic || "", status: st, tries: e.length, right: e.filter(x => x.ok).length });
+  }
+  const chapters = [...ch.values()].map(c => ({ ...c, tried: c.total - c.new, readiness: readinessPct(c) }));
+  return { chapters: chapters.filter(c => c.tried).sort((a, b) => a.readiness - b.readiness), untouched: chapters.filter(c => !c.tried).map(c => ({ subject: c.subject, chapter: c.chapter, total: c.total })) };
+}
+app.get("/api/my/readiness", auth, wrap(async req => { if (req.user.role !== "student") forbid(); return studentReadiness(req.user.id); }));
+
+// for teachers: one batch, chapter by chapter, or one chapter concept by concept and student by student
+app.get("/api/readiness", auth, admin, wrap(async req => {
+  const scope = await campusScope(req.user), batchId = Number(req.query.batch_id);
+  const b = batchId && await q1("SELECT id, name, campus_id FROM batches WHERE id=?", batchId);
+  if (!b || !inScope(scope, b.campus_id)) bad("Choose a batch.");
+  const students = await qa("SELECT id, name, roll FROM users WHERE role='student' AND active=1 AND batch_id=? ORDER BY roll, name", b.id);
+  const tpls = await liveTemplates(), evs = await genEvents(students.map(s => s.id), false);
+  const ev = new Map(); for (const e of evs) { const k = `${e.student_id}|${e.tpl_id}`; if (!ev.has(k)) ev.set(k, []); ev.get(k).push(e); }
+  const status = (sid, tid) => conceptStatus(ev.get(`${sid}|${tid}`));
+  const subject = String(req.query.subject || ""), chapter = String(req.query.chapter || "");
+  if (!chapter) {
+    const ch = new Map();
+    for (const t of tpls) { const k = `${t.subject}|${t.chapter}`; if (!ch.has(k)) ch.set(k, { subject: t.subject, chapter: t.chapter, tpls: [] }); ch.get(k).tpls.push(t); }
+    const rows = [...ch.values()].map(c => {
+      let tried = 0, sum = 0, weak = 0, mastered = 0, answers = 0;
+      for (const s of students) {
+        const n = { total: c.tpls.length, mastered: 0, learning: 0, weak: 0, new: 0 };
+        for (const t of c.tpls) { const st = status(s.id, t.id); n[st]++; answers += (ev.get(`${s.id}|${t.id}`) || []).length; }
+        if (n.new < n.total) { tried++; sum += readinessPct(n); }
+        weak += n.weak; mastered += n.mastered;
+      }
+      return { subject: c.subject, chapter: c.chapter, concepts: c.tpls.length, students_tried: tried, avg_readiness: tried ? Math.round(sum / tried) : 0, weak, mastered, answers };
+    });
+    return { batch: b, students: students.length, chapters: rows.sort((x, y) => (y.answers > 0) - (x.answers > 0) || x.chapter.localeCompare(y.chapter)) };
+  }
+  const list = tpls.filter(t => t.chapter === chapter && (!subject || t.subject === subject));
+  const concepts = list.map(t => { const n = { mastered: 0, learning: 0, weak: 0, new: 0 }; for (const s of students) n[status(s.id, t.id)]++;
+    return { id: t.id, name: conceptName(t.title), topic: t.topic || "", ...n }; });
+  const rows = students.map(s => {
+    const n = { total: list.length, mastered: 0, learning: 0, weak: 0, new: 0 }, cells = list.map(t => { const st = status(s.id, t.id); n[st]++; return st[0]; }).join("");
+    return { id: s.id, name: s.name, roll: s.roll, ...n, readiness: readinessPct(n), cells };   // cells: one letter per concept (m, l, w, n)
+  });
+  return { batch: b, subject, chapter, concepts, students: rows };
+}));
+
+// ---- error bank: a generator question answered wrong comes back the next day with new numbers;
+// right twice in a row and it is cleared, a wrong answer brings it back again
+async function syncRetries(studentId) {
+  const evs = await genEvents([studentId], true), now = Date.now();
+  const rows = new Map((await qa("SELECT * FROM retries WHERE student_id=?", studentId)).map(r => [r.tpl_id, r]));
+  const changed = new Set();
+  for (const e of evs) {
+    let r = rows.get(e.tpl_id);
+    if (!r) { if (e.ok) continue;
+      r = { id: 0, student_id: studentId, tpl_id: e.tpl_id, state: "due", due_at: e.at + DAY, streak: 0, misses: 0, since: e.at, seen: "[]", done: "[]" }; rows.set(e.tpl_id, r); }
+    const done = new Set(JSON.parse(r.done)); if (done.has(e.origin) || e.at < r.since) continue;
+    done.add(e.origin); r.done = JSON.stringify([...done].slice(-200));
+    const seen = new Set(JSON.parse(r.seen)); if (e.vals) seen.add(e.vals); r.seen = JSON.stringify([...seen].slice(-200));
+    if (!e.ok) { r.misses++; r.streak = 0; r.state = "due"; r.due_at = e.at + DAY; }
+    else if (r.state === "due") { r.streak++; if (r.streak >= 2) r.state = "mastered"; else r.due_at = e.at + 3 * DAY; }
+    changed.add(e.tpl_id);
+  }
+  for (const k of changed) {
+    const r = rows.get(k);
+    if (r.id) await run("UPDATE retries SET state=?, due_at=?, streak=?, misses=?, seen=?, done=?, updated_at=? WHERE id=?", r.state, r.due_at, r.streak, r.misses, r.seen, r.done, now, r.id);
+    else r.id = await insert("INSERT INTO retries (student_id, tpl_id, state, due_at, streak, misses, since, seen, done, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+      studentId, r.tpl_id, r.state, r.due_at, r.streak, r.misses, r.since, r.seen, r.done, now);
+  }
+  return [...rows.values()].filter(r => r.id);
+}
+app.get("/api/my/retries", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const rows = await syncRetries(req.user.id), now = Date.now();
+  const tpls = new Map((await qa(`SELECT id, title, subject, chapter, topic FROM templates WHERE ${inList("id", rows.map(r => r.tpl_id))}`)).map(t => [t.id, t]));
+  const items = rows.filter(r => tpls.has(r.tpl_id)).map(r => { const t = tpls.get(r.tpl_id);
+    return { tpl_id: r.tpl_id, name: conceptName(t.title), subject: t.subject, chapter: t.chapter, topic: t.topic || "", state: r.state === "mastered" ? "cleared" : r.due_at <= now ? "due" : "later",
+      due_at: Number(r.due_at), misses: r.misses, streak: r.streak }; }).sort((a, b) => a.due_at - b.due_at);
+  return { now, items, due: items.filter(i => i.state === "due").length, later: items.filter(i => i.state === "later").length, cleared: items.filter(i => i.state === "cleared").length };
+}));
+// a practice test of everything due, each with numbers the student has not met before
+app.post("/api/my/retries/practice", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const now = Date.now();
+  const due = (await syncRetries(req.user.id)).filter(r => r.state === "due" && r.due_at <= now).sort((a, b) => a.due_at - b.due_at).slice(0, 20);
+  if (!due.length) bad("Nothing is due for retry right now.");
+  const qids = [];
+  for (const r of due) {
+    const t = await q1("SELECT * FROM templates WHERE id=? AND COALESCE(hidden,0)=0", r.tpl_id); if (!t) continue;
+    const seen = new Set(JSON.parse(r.seen));
+    // an existing version not met before and not in a paper that is still to be written; otherwise make a fresh one
+    const pool = (await qa(`SELECT q.id, q.tpl_vals FROM questions q WHERE q.tpl_id=? AND COALESCE(q.hidden,0)=0
+                              AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=q.id AND x.published=0)`, t.id))
+      .filter(q => !seen.has(q.tpl_vals));
+    if (pool.length) { qids.push(pool[Math.floor(Math.random() * pool.length)].id); continue; }
+    const T = tplOut(t);
+    let v; try { v = TPL.make(T.spec, { avoid: seen }); } catch (e) { continue; }
+    qids.push(await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, T.subject, T.chapter, T.topic, T.qtype, T.difficulty, v.text, T.image, JSON.stringify(v.options || []), v.answer, v.solution,
+      null, "", "Template: " + T.title, "", "portal", "", T.id, v.key));
+  }
+  if (!qids.length) bad("These questions can't be made right now.");
+  return { id: await insert("INSERT INTO practice (student_id, created_at, title, qids, kind) VALUES (?,?,?,?,?)", req.user.id, now, "Error bank – retry with new numbers", JSON.stringify(qids.sort(() => Math.random() - 0.5)), "retry") };
 }));
 
 // ------------------------------------------------------------------ health, backup, dashboard counts

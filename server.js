@@ -1116,6 +1116,113 @@ async function paperSettings() {
   return out;
 }
 app.get("/api/settings/paper", auth, admin, wrap(() => paperSettings()));
+// ================================================================ enquiries (admission leads)
+// Anyone can fill the enquiry form (reception tablet or a QR code); admins track the leads of their own campuses.
+const ENQ_STATUS = ["new", "contacted", "visit", "visited", "admitted", "not_interested", "lost"];
+const ENQ_LABEL = { new: "New", contacted: "Contacted", visit: "Visit / demo fixed", visited: "Visited", admitted: "Admitted", not_interested: "Not interested", lost: "Joined elsewhere" };
+const ENQ_FIELDS = { student: 80, father: 80, mother: 80, mobile: 15, mobile2: 15, email: 120, klass: 40, board: 40, school: 160, course: 60, area: 120, source: 60, message: 1000 };
+const enqTries = new Map();
+const cleanMobile = v => String(v || "").replace(/\D/g, "").replace(/^(91|0)(?=\d{10}$)/, "");
+function cleanEnquiry(b, partial) {
+  const e = {};
+  for (const [k, max] of Object.entries(ENQ_FIELDS)) if (!partial || k in b) e[k] = str(b[k], max);
+  if ("mobile" in e) { e.mobile = cleanMobile(e.mobile); if (!/^[6-9]\d{9}$/.test(e.mobile)) bad("Enter a valid 10-digit mobile number."); }
+  if ("mobile2" in e && e.mobile2) { e.mobile2 = cleanMobile(e.mobile2); if (!/^[6-9]\d{9}$/.test(e.mobile2)) bad("The other mobile number is not a valid 10-digit number."); }
+  if ("email" in e && e.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e.email)) bad("The email address doesn't look right.");
+  if (!partial || "student" in e) if (!e.student) bad("Enter the student's name.");
+  if (!partial || "father" in e) if (!e.father) bad("Enter the father's or guardian's name.");
+  if (!partial || "klass" in e) if (!e.klass) bad("Choose the present class.");
+  return e;
+}
+const enqWho = u => (u ? u.name || u.username : "Enquiry form");
+async function enqNote(id, u, text) { await run("INSERT INTO enquiry_notes (enquiry_id, user_id, who, text, created_at) VALUES (?,?,?,?,?)", id, u ? u.id : null, enqWho(u), String(text).slice(0, 2000), Date.now()); }
+// the same student (same mobile and name) enquiring again is added to the first enquiry, not made a new one
+async function saveEnquiry(e, campusId, u) {
+  const now = Date.now();
+  const same = (await qa("SELECT * FROM enquiries WHERE mobile=? ORDER BY id", e.mobile)).find(r => r.student.trim().toLowerCase().replace(/\s+/g, " ") === e.student.trim().toLowerCase().replace(/\s+/g, " "));
+  if (same) {
+    const fill = Object.keys(ENQ_FIELDS).filter(k => e[k] && !same[k] && k !== "message");
+    const reopen = ["not_interested", "lost"].includes(same.status);
+    await run(`UPDATE enquiries SET ${fill.map(k => `${k}=?, `).join("")}visits=COALESCE(visits,1)+1, updated_at=?${reopen ? ", status='new'" : ""}${!same.campus_id && campusId ? ", campus_id=?" : ""} WHERE id=?`,
+      ...fill.map(k => e[k]), now, ...(!same.campus_id && campusId ? [campusId] : []), same.id);
+    await enqNote(same.id, u, `Enquired again${e.message ? `: ${e.message}` : "."}${reopen ? " (re-opened)" : ""}`);
+    return { id: same.id, again: true };
+  }
+  const id = await insert(`INSERT INTO enquiries (campus_id, ${Object.keys(ENQ_FIELDS).join(", ")}, status, follow_up, visits, created_by, created_at, updated_at)
+    VALUES (?, ${Object.keys(ENQ_FIELDS).map(() => "?").join(", ")}, 'new', '', 1, ?, ?, ?)`, campusId || null, ...Object.keys(ENQ_FIELDS).map(k => e[k] || ""), u ? u.id : null, now, now);
+  return { id, again: false };
+}
+// public: what the form needs (institute name/logo and the campuses)
+app.get("/api/enquiry-form", wrap(async () => {
+  const p = await paperSettings();
+  return { institute: p.institute, tagline: p.tagline, logo: p.logo, campuses: await qa("SELECT id, name, COALESCE(code,'') AS code FROM campuses ORDER BY name") };
+}));
+// public: send the form (a hidden "website" box catches robots; at most 20 forms an hour from one place)
+app.post("/api/enquiry-form", wrap(async req => {
+  const b = req.body || {}, now = Date.now();
+  if (b.website) return { ok: true };
+  const t = (enqTries.get(req.ip) || []).filter(x => now - x < 3600e3);
+  if (t.length >= 20) throw new HttpError(429, "Too many forms from this device. Please ask at the front desk.");
+  enqTries.set(req.ip, [...t, now]);
+  if (!b.consent) bad("Please tick the box to agree to be contacted.");
+  const e = cleanEnquiry(b);
+  const campuses = await qa("SELECT id FROM campuses");
+  let campusId = Number(b.campus_id) || null;
+  if (campusId && !campuses.some(c => c.id === campusId)) campusId = null;
+  if (!campusId && campuses.length === 1) campusId = campuses[0].id;
+  if (!campusId && campuses.length > 1) bad("Choose the campus.");
+  await saveEnquiry(e, campusId, null);
+  return { ok: true };
+}));
+async function enqGet(req, id) {
+  const e = await q1("SELECT * FROM enquiries WHERE id=?", id);
+  if (!e) throw new HttpError(404, "This enquiry was not found.");
+  const scope = await campusScope(req.user);
+  if (scope !== null && !(e.campus_id && scope.includes(Number(e.campus_id)))) forbid();
+  return e;
+}
+app.get("/api/enquiries", auth, admin, wrap(async req => {
+  const scope = await campusScope(req.user);
+  const rows = await qa(`SELECT e.*, c.name AS campus, (SELECT COUNT(*) FROM enquiries x WHERE x.mobile=e.mobile AND x.id<>e.id) AS same_mobile,
+      (SELECT n.text FROM enquiry_notes n WHERE n.enquiry_id=e.id ORDER BY n.id DESC LIMIT 1) AS last_note
+    FROM enquiries e LEFT JOIN campuses c ON c.id=e.campus_id WHERE ${scope === null ? "1=1" : inList("e.campus_id", scope)} ORDER BY e.updated_at DESC, e.id DESC`);
+  return { rows, campuses: await qa(`SELECT id, name FROM campuses WHERE ${inList("id", scope)} ORDER BY name`) };
+}));
+app.get("/api/enquiries/:id", auth, admin, wrap(async req => {
+  const e = await enqGet(req, req.params.id);
+  const c = e.campus_id ? await q1("SELECT name FROM campuses WHERE id=?", e.campus_id) : null;
+  return { enquiry: Object.assign(e, { campus: c ? c.name : "" }), notes: await qa("SELECT id, who, text, created_at FROM enquiry_notes WHERE enquiry_id=? ORDER BY id DESC", e.id),
+    same_mobile: await qa("SELECT id, student, klass, status, created_at FROM enquiries WHERE mobile=? AND id<>? ORDER BY id", e.mobile, e.id) };
+}));
+// staff add an enquiry (phone call, walk-in typed by the front desk)
+app.post("/api/enquiries", auth, admin, wrap(async req => {
+  const b = req.body || {}, e = cleanEnquiry(b), scope = await campusScope(req.user);
+  let campusId = Number(b.campus_id) || (req.user.role === "campus" ? req.user.campus_id : null);
+  if (!campusId) bad("Choose the campus.");
+  if (!inScope(scope, campusId)) forbid();
+  return saveEnquiry(e, campusId, req.user);
+}));
+app.put("/api/enquiries/:id", auth, admin, wrap(async req => {
+  const old = await enqGet(req, req.params.id), b = req.body || {};
+  const e = cleanEnquiry(b, true), sets = Object.keys(e), vals = sets.map(k => e[k]), log = [];
+  if ("status" in b) { if (!ENQ_STATUS.includes(b.status)) bad("Unknown status."); if (b.status !== old.status) { sets.push("status"); vals.push(b.status); log.push(`Status: ${ENQ_LABEL[b.status]}`); } }
+  if ("follow_up" in b) { const f = String(b.follow_up || ""); if (f && !/^\d{4}-\d{2}-\d{2}$/.test(f)) bad("Choose a proper follow-up date."); if (f !== old.follow_up) { sets.push("follow_up"); vals.push(f); log.push(f ? `Follow-up on ${new Date(f + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : "Follow-up cleared"); } }
+  if ("campus_id" in b && Number(b.campus_id) !== Number(old.campus_id)) { const scope = await campusScope(req.user); if (!b.campus_id || !inScope(scope, b.campus_id)) forbid(); sets.push("campus_id"); vals.push(Number(b.campus_id)); log.push("Campus changed"); }
+  if (!sets.length && !b.note) return { ok: true };
+  if (sets.length) await run(`UPDATE enquiries SET ${sets.map(k => `${k}=?`).join(", ")}, updated_at=? WHERE id=?`, ...vals, Date.now(), old.id);
+  const changed = Object.keys(e).filter(k => String(e[k]) !== String(old[k]));
+  if (changed.length) log.push("Details edited");
+  if (b.note && String(b.note).trim()) log.unshift(String(b.note).trim());
+  if (log.length) await enqNote(old.id, req.user, log.join(" · "));
+  return { ok: true };
+}));
+app.delete("/api/enquiries/:id", auth, admin, wrap(async req => {
+  const e = await enqGet(req, req.params.id);
+  await run("DELETE FROM enquiry_notes WHERE enquiry_id=?", e.id);
+  await run("DELETE FROM enquiries WHERE id=?", e.id);
+  return { ok: true };
+}));
+
 // logo and name for the login page (shown before anyone logs in)
 app.get("/api/brand", wrap(async () => { const p = await paperSettings(); return { institute: p.institute, tagline: p.tagline, logo: p.logo }; }));
 app.put("/api/settings/paper", auth, central, wrap(async req => {

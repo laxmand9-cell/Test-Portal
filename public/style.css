@@ -926,3 +926,65 @@ body.menu-open .scrim { z-index: 55 }
 /* Physics Quest inside the portal */
 .quest-frame { width: 100%; height: calc(100dvh - 150px); min-height: 520px; border: 1px solid var(--line, #ddd); border-radius: 14px; background: #fff; display: block }
 @media (max-width: 700px) { .quest-frame { height: calc(100dvh - 120px); border-radius: 10px } }
+
+/* ===== Enquiries (admission leads) ===== */
+body.public-mode #app { padding-left: 0 !important }
+body.public-mode .view { max-width: 760px; margin: 0 auto; padding: 16px max(12px, env(safe-area-inset-left)) 40px }
+.enq-card { gap: 14px }
+.enq-card h1 { margin: 0; font-size: clamp(24px, 5vw, 30px) }
+.enq-card .sub { margin: -6px 0 0 }
+.enq-brand { display: flex; gap: 12px; align-items: center; padding-bottom: 10px; border-bottom: 1px solid var(--line) }
+.enq-brand img { max-height: 54px; max-width: 180px; object-fit: contain }
+.enq-org { font-weight: 800; font-size: 18px; color: var(--navy) }
+@media (prefers-color-scheme: dark) { .enq-org { color: var(--fg) } }
+.enq-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px }
+.enq-grid .enq-sec { grid-column: 1 / -1; margin: 6px 0 -4px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted) }
+.enq-grid .enq-wide { grid-column: 1 / -1 }
+.enq-grid input, .enq-grid select, .enq-grid textarea { font-size: 16px }
+@media (max-width: 600px) { .enq-grid { grid-template-columns: minmax(0, 1fr) } }
+.enq-trap { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0 }
+.enq-consent { align-items: flex-start; font-size: 14px } .enq-consent input { margin-top: 3px }
+.enq-go { font-size: 17px; padding: 12px 28px; justify-self: start }
+.enq-done { text-align: center; justify-items: center }
+.enq-done .enq-brand { justify-self: stretch }
+.enq-tick { width: 64px; height: 64px; border-radius: 50%; background: var(--ok); color: #fff; font-size: 34px; display: grid; place-items: center }
+.stat.enq-stat { text-align: left; font: inherit; color: inherit; cursor: pointer; background: var(--surface) }
+.stat.enq-stat:hover { border-color: var(--navy) }
+.stat.enq-stat.warn { border-left-color: var(--warn) } .stat.enq-stat.ok { border-left-color: var(--ok) }
+.enq-filters { align-items: center; gap: 8px; flex-wrap: wrap }
+.enq-filters input[type=search] { flex: 1 1 220px; min-width: 0 }
+.enq-filters select { flex: 0 1 auto; width: auto }
+.enq-list { display: grid; gap: 8px }
+.enq-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 14px; flex-wrap: wrap }
+.enq-row.late { border-left: 4px solid var(--warn) }
+.enq-main { flex: 1 1 320px; min-width: 0; display: grid; gap: 3px; color: inherit; text-decoration: none }
+.enq-main:hover .enq-name b { text-decoration: underline }
+.enq-name { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 16px }
+.enq-note1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: italic }
+.enq-late { color: var(--warn); font-weight: 700 }
+.enq-acts { display: flex; gap: 6px; flex-wrap: wrap }
+.enq-due { border-left: 4px solid var(--warn); background: var(--warn-soft); display: block }
+.enq-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start }
+@media (max-width: 800px) { .enq-two { grid-template-columns: minmax(0, 1fr) } }
+.enq-info { gap: 6px } .enq-info h2, .enq-upd h2 { margin: 0 0 4px }
+.enq-kv { display: grid; grid-template-columns: 9.5em minmax(0, 1fr); gap: 8px; padding: 4px 0; border-bottom: 1px dashed var(--line) }
+.enq-kv span { color: var(--muted); font-size: 14px } .enq-kv b { overflow-wrap: anywhere; font-weight: 600 }
+.enq-msg { display: grid; gap: 4px; margin-top: 6px } .enq-msg p { margin: 0 }
+.chip-btn { border: 1px solid var(--line); background: var(--sunk); color: var(--fg); border-radius: 999px; padding: 4px 12px; font: inherit; font-size: 13px; cursor: pointer; min-height: 32px }
+.chip-btn:hover { border-color: var(--navy) }
+.enq-tl { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid var(--line); display: grid; gap: 10px }
+.enq-tl li { position: relative } .enq-tl li::before { content: ""; position: absolute; left: -20px; top: 6px; width: 10px; height: 10px; border-radius: 50%; background: var(--navy); }
+.enq-edit summary { cursor: pointer; min-height: 32px; display: flex; align-items: center }
+.enq-qr { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 14px; align-items: center }
+.enq-qr-img svg { width: 100%; height: auto; display: block; background: #fff; border-radius: 8px }
+.enq-qr-txt { display: grid; gap: 8px } .enq-qr-txt input { font-size: 13px }
+@media (max-width: 520px) { .enq-qr { grid-template-columns: minmax(0, 1fr) } .enq-qr-img { max-width: 220px; justify-self: center; width: 100% } }
+.enq-poster { background: #fff; color: #132a55; border: 1px solid var(--line); border-radius: 12px; max-width: 680px; margin: 0 auto; padding: 36px 28px; text-align: center; display: grid; gap: 10px; justify-items: center }
+.enq-poster img { max-height: 90px; max-width: 280px; object-fit: contain }
+.enq-p-org { font-size: 22px; font-weight: 800 } .enq-p-campus { font-size: 18px; color: #a87d16; font-weight: 700 }
+.enq-poster h1 { font-size: 44px; margin: 10px 0 0; color: #132a55 } .enq-p-sub { font-size: 18px; max-width: 30em; margin: 0; color: #333 }
+.enq-p-qr { width: min(340px, 80%) } .enq-p-qr svg { width: 100%; height: auto; display: block }
+.enq-p-url { font-size: 13px; color: #555; overflow-wrap: anywhere; margin: 0 }
+@media print { body .enq-poster { border: 0; max-width: none; padding-top: 10mm } }
+.enq-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px }
+.enq-consent input[type=checkbox] { width: 20px; height: 20px; flex: none; accent-color: var(--navy) }

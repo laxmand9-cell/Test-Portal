@@ -210,6 +210,14 @@
   const route = (re, fn, who) => routes.push({ re, fn, who });
   async function render() {
     const hash = location.hash.slice(1) || "/";
+    // the public enquiry form: no login, no menu
+    const pub = hash.match(/^\/enquiry(?:\/([\w-]+))?$/);
+    document.body.classList.toggle("public-mode", !!pub);
+    if (pub) {
+      $("#bar").hidden = true; document.body.classList.remove("role-admin", "role-student", "login-mode");
+      try { await enquiryPublic($("#view"), pub[1]); } catch (e) { show($("#view"), h("div", { class: "card enq-card" }, h("h2", {}, "The form could not open"), h("p", { class: "err" }, e.message))); }
+      return;
+    }
     if (!state.me && hash !== "/login") {
       try { state.me = await GET("/api/me"); } catch (e) { return; }
     }
@@ -265,6 +273,7 @@
     results: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
     mistakes: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/>',
     practice: '<path d="M14 4l6 6L9 21H3v-6z"/><path d="M12 6l6 6"/>',
+    enquiry: '<path d="M4 4h16v12H8l-4 4z"/><path d="M8 9h8M8 12h5"/>',
     quest: '<circle cx="12" cy="12" r="1.6"/><ellipse cx="12" cy="12" rx="10" ry="4"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(120 12 12)"/>',
   };
   const navIcon = k => h("span", { class: "nav-ic", "aria-hidden": "true", html: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${NAV_ICON[k]}</svg>` });
@@ -295,7 +304,7 @@
     setMenu(false);
     loadBrand();
     const items = student ? [["#/my", "My results", "results"], ["#/mistakes", "My mistakes", "mistakes"], ["#/practice", "Practice", "practice"], ["#/quest", "Physics Quest", "quest"], ["#/account", "Account", "account"]]
-      : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/students", "Students", "students"],
+      : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/students", "Students", "students"], ["#/enquiries", "Enquiries", "enquiry"],
         ...(me.role === "central" ? [["#/bank", "Question bank", "bank"], ["#/structure", "Zones & batches", "structure"], ["#/admins", "Admins", "admins"]] : [["#/structure", "Campuses & batches", "structure"]]),
         ["#/quest", "Physics Quest", "quest"], ["#/account", "Account", "account"]];
     $("#nav").replaceChildren(...items.map(([href, t, ic]) => {
@@ -3473,6 +3482,257 @@ Chapter: Laws of Motion` });
       location.hash = `#/practice/${r.id}`;
     } catch (e) { toast(e.message); }
   }
+  // ================================================================ enquiries (admission leads)
+  const ENQ_ST = [["new", "New", "navy"], ["contacted", "Contacted", ""], ["visit", "Visit / demo fixed", "warn"], ["visited", "Visited", ""],
+    ["admitted", "Admitted", "ok"], ["not_interested", "Not interested", "bad"], ["lost", "Joined elsewhere", "bad"]];
+  const ENQ_OPEN = ["new", "contacted", "visit", "visited"];
+  const enqSt = k => ENQ_ST.find(s => s[0] === k) || ENQ_ST[0];
+  const enqPill = k => h("span", { class: "pill " + enqSt(k)[2] }, enqSt(k)[1]);
+  const ENQ_CLASS = ["Class 6", "Class 7", "Class 8", "Class 9", "Class 10", "Class 11", "Class 12", "12th passed (long term)", "Other"];
+  const ENQ_BOARD = ["CBSE", "State Board", "ICSE", "IB / IGCSE", "Other"];
+  const ENQ_COURSE = ["JEE (Main + Advanced)", "JEE Main", "NEET", "EAPCET", "Foundation (Class 6–10)", "Olympiads", "Not decided"];
+  const ENQ_SOURCE = ["Friend / relative", "Our student", "School seminar", "Banner / hoarding", "Newspaper", "Instagram / Facebook / YouTube", "Google search", "Walked in", "Phone call", "Other"];
+  const ymd = (d = new Date()) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  const addDays = n => { const d = new Date(); d.setDate(d.getDate() + n); return ymd(d); };
+  const ago = t => { const d = Math.floor((new Date(ymd()) - new Date(ymd(new Date(Number(t))))) / 864e5);
+    return d <= 0 ? "Today" : d === 1 ? "Yesterday" : d < 7 ? `${d} days ago` : new Date(Number(t)).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: d > 300 ? "numeric" : undefined }); };
+  const waLink = m => `https://wa.me/91${m}`;
+  // the form boxes, shared by the public form and staff "Add enquiry"
+  function enqFields(v, campuses, opts = {}) {
+    v = v || {};
+    const inp = (name, attrs) => h("input", Object.assign({ id: "enq-" + name, name, value: v[name] || "", autocomplete: "off" }, attrs));
+    const sel = (name, list, ph, attrs) => { const s = h("select", Object.assign({ id: "enq-" + name, name }, attrs), h("option", { value: "" }, ph), list.map(x => h("option", { value: x }, x)));
+      if (v[name] && !list.includes(v[name])) s.append(h("option", { value: v[name] }, v[name])); s.value = v[name] || ""; return s; };
+    const els = {
+      student: inp("student", { required: true, maxlength: 80, autocapitalize: "words" }),
+      father: inp("father", { required: true, maxlength: 80, autocapitalize: "words" }),
+      mother: inp("mother", { maxlength: 80, autocapitalize: "words" }),
+      mobile: inp("mobile", { required: true, type: "tel", inputmode: "numeric", maxlength: 14, pattern: "[0-9 +]{10,14}", autocomplete: "tel" }),
+      mobile2: inp("mobile2", { type: "tel", inputmode: "numeric", maxlength: 14 }),
+      email: inp("email", { type: "email", maxlength: 120, autocomplete: "email" }),
+      klass: sel("klass", ENQ_CLASS, "Choose class", { required: true }),
+      board: sel("board", ENQ_BOARD, "Choose board"),
+      school: inp("school", { required: true, maxlength: 160 }),
+      course: sel("course", ENQ_COURSE, "Choose course"),
+      area: inp("area", { maxlength: 120 }),
+      source: sel("source", ENQ_SOURCE, "Choose one"),
+      message: h("textarea", { id: "enq-message", name: "message", rows: 3, maxlength: 1000 }, v.message || "")
+    };
+    let campus = null;
+    if (campuses.length > 1 && !opts.fixedCampus) {
+      campus = h("select", { id: "enq-campus", required: true }, h("option", { value: "" }, "Choose campus"), campuses.map(c => h("option", { value: c.id }, c.name)));
+      campus.value = v.campus_id ? String(v.campus_id) : "";
+    }
+    const el = h("div", { class: "enq-grid" },
+      h("h3", { class: "enq-sec" }, "Student"),
+      field("Student's name *", els.student), field("Present class *", els.klass),
+      field("School / college *", els.school), field("Board", els.board),
+      field("Course interested in", els.course), campus ? field("Campus *", campus) : null,
+      h("h3", { class: "enq-sec" }, "Parents and contact"),
+      field("Father's / guardian's name *", els.father), field("Mother's name", els.mother),
+      field("Mobile number *", els.mobile, "10 digits. We'll call or WhatsApp on this."), field("Other mobile number", els.mobile2),
+      field("Email", els.email), field("Area / locality", els.area),
+      opts.noSource ? null : field("How did you hear about us?", els.source),
+      opts.noMessage ? null : h("label", { class: "f enq-wide" }, "Any question or message", els.message));
+    const read = () => { const o = {}; for (const [k, e] of Object.entries(els)) o[k] = e.value.trim(); if (campus) o.campus_id = campus.value; return o; };
+    return { el, read, els };
+  }
+  // ---- the public form (no login): #/enquiry or #/enquiry/<campus code>
+  async function enquiryPublic(view, code) {
+    const F = await GET("/api/enquiry-form");
+    const pre = code ? F.campuses.find(c => (c.code && c.code.toUpperCase() === code.toUpperCase()) || String(c.id) === code) : null;
+    const brand = h("div", { class: "enq-brand" }, F.logo ? h("img", { src: F.logo, alt: F.institute || "Logo" }) : null,
+      h("div", {}, h("div", { class: "enq-org" }, F.institute || "Admissions"), pre ? h("div", { class: "small" }, pre.name + " campus") : F.tagline ? h("div", { class: "small" }, F.tagline) : null));
+    const draw = () => {
+      const f = enqFields(pre ? { campus_id: pre.id } : {}, F.campuses, { fixedCampus: !!pre });
+      const consent = h("input", { type: "checkbox", id: "enq-consent", required: true });
+      const trap = h("input", { name: "website", tabindex: "-1", autocomplete: "off", "aria-hidden": "true", class: "enq-trap" });
+      const err = h("p", { class: "err", role: "alert" }), go = h("button", { class: "btn gold enq-go", type: "submit" }, "Send enquiry");
+      const form = h("form", { class: "card enq-card", novalidate: true, onsubmit: async e => {
+        e.preventDefault(); err.textContent = "";
+        const v = f.read(), miss = [["student", "the student's name"], ["klass", "the present class"], ["school", "the school"], ["father", "the father's / guardian's name"], ["mobile", "the mobile number"]].find(([k]) => !v[k]);
+        if (miss) { err.textContent = `Please fill ${miss[1]}.`; f.els[miss[0]].focus(); return; }
+        if (!/^[6-9]\d{9}$/.test(v.mobile.replace(/\D/g, "").replace(/^(91|0)(?=\d{10}$)/, ""))) { err.textContent = "Please enter a valid 10-digit mobile number."; f.els.mobile.focus(); return; }
+        if (F.campuses.length > 1 && !pre && !v.campus_id) { err.textContent = "Please choose the campus."; $("#enq-campus").focus(); return; }
+        if (!consent.checked) { err.textContent = "Please tick the box to agree to be contacted."; consent.focus(); return; }
+        go.disabled = true; go.textContent = "Sending…";
+        try { await POST("/api/enquiry-form", Object.assign(v, { campus_id: pre ? pre.id : v.campus_id, consent: true, website: trap.value })); done(v); }
+        catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = "Send enquiry"; }
+      } }, brand, h("h1", {}, "Admission enquiry"), h("p", { class: "sub" }, "Please fill in the student's details. Our counsellor will contact you soon."),
+        f.el, trap, h("label", { class: "chk-line enq-consent" }, consent, "I agree to be contacted by the institute by phone, SMS or WhatsApp about admissions."), err, go);
+      show(view, form); window.scrollTo(0, 0);
+    };
+    const done = v => {
+      let n = 30;
+      const left = h("span", {}, String(n));
+      const again = h("button", { class: "btn gold", type: "button", onclick: () => { clearInterval(tk); draw(); } }, "Fill another enquiry");
+      show(view, h("div", { class: "card enq-card enq-done" }, brand, h("div", { class: "enq-tick", "aria-hidden": "true" }, "✓"),
+        h("h1", {}, "Thank you!"), h("p", {}, `We have received the enquiry for `, h("b", {}, v.student), `. Our team will contact you on `, h("b", {}, v.mobile.replace(/\D/g, "").slice(-10)), "."),
+        again, h("p", { class: "small muted" }, "A fresh form opens in ", left, " seconds.")));
+      const tk = setInterval(() => { n--; left.textContent = String(n); if (n <= 0 || !left.isConnected) { clearInterval(tk); if (left.isConnected) draw(); } }, 1000);
+      window.scrollTo(0, 0);
+    };
+    draw();
+  }
+  // ---- staff: the tracker
+  const enqFilter = { q: "", st: "open", campus: "", klass: "", when: "" };
+  route(/^\/enquiries$/, async view => {
+    const r = await GET("/api/enquiries"), rows = r.rows, today = ymd();
+    const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
+    const due = rows.filter(e => ENQ_OPEN.includes(e.status) && e.follow_up && e.follow_up <= today);
+    const thisMonth = rows.filter(e => Number(e.created_at) >= monthStart.getTime());
+    const admittedM = thisMonth.filter(e => e.status === "admitted").length;
+    const tile = (n, label, tone, onclick) => h("button", { type: "button", class: "stat enq-stat " + (tone || ""), onclick }, h("b", {}, n), h("span", {}, label));
+    const f = enqFilter;
+    const q = h("input", { type: "search", placeholder: "Search name, mobile, school…", value: f.q, "aria-label": "Search", oninput: () => { f.q = q.value; draw(); } });
+    const mk = (key, first, list) => { const s = h("select", { "aria-label": first, onchange: () => { f[key] = s.value; draw(); } }, h("option", { value: "" }, first), list.map(([v, t]) => h("option", { value: v }, t))); s.value = f[key]; return s; };
+    const stSel = mk("st", "All statuses", [["open", "Open (not closed)"], ["due", "Follow-up due"], ...ENQ_ST.map(s => [s[0], s[1]])]);
+    const cSel = r.campuses.length > 1 ? mk("campus", "All campuses", r.campuses.map(c => [String(c.id), c.name])) : null;
+    const kSel = mk("klass", "All classes", ENQ_CLASS.map(c => [c, c]));
+    const wSel = mk("when", "Any date", [["0", "Today"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["month", "This month"]]);
+    const setSt = v => () => { f.st = v; stSel.value = v; draw(); };
+    const list = h("div", { class: "enq-list" }), count = h("p", { class: "small muted", style: "margin:0" });
+    let shown = [];
+    function draw() {
+      const s = f.q.toLowerCase().replace(/\s+/g, " ").trim(), digits = s.replace(/\D/g, "");
+      const since = f.when === "month" ? monthStart.getTime() : f.when !== "" ? new Date(addDays(-Number(f.when)) + "T00:00").getTime() : 0;
+      shown = rows.filter(e => (f.st === "" || (f.st === "open" ? ENQ_OPEN.includes(e.status) : f.st === "due" ? due.includes(e) : e.status === f.st))
+        && (!f.campus || String(e.campus_id) === f.campus) && (!f.klass || e.klass === f.klass) && Number(e.created_at) >= since
+        && (!s || [e.student, e.father, e.mother, e.school, e.area].some(x => String(x || "").toLowerCase().includes(s)) || (digits.length >= 3 && (e.mobile.includes(digits) || e.mobile2.includes(digits)))));
+      count.textContent = `${shown.length} enquir${shown.length === 1 ? "y" : "ies"} shown`;
+      show(list, shown.length ? shown.map(e => {
+        const late = ENQ_OPEN.includes(e.status) && e.follow_up && e.follow_up <= today;
+        return h("article", { class: "card enq-row" + (late ? " late" : "") },
+          h("a", { class: "enq-main", href: `#/enquiries/${e.id}` },
+            h("div", { class: "enq-name" }, h("b", {}, e.student), " ", enqPill(e.status), e.visits > 1 ? h("span", { class: "pill warn" }, `came ${e.visits}×`) : null),
+            h("div", { class: "small muted" }, [e.father ? "Father: " + e.father : "", e.klass, e.school, e.course].filter(Boolean).join(" · ")),
+            h("div", { class: "small" }, ago(e.created_at), r.campuses.length > 1 && e.campus ? ` · ${e.campus}` : "",
+              e.follow_up && ENQ_OPEN.includes(e.status) ? h("span", { class: late ? "enq-late" : "" }, ` · Follow-up ${e.follow_up === today ? "today" : fmtDate(e.follow_up)}`) : null),
+            e.last_note ? h("div", { class: "small muted enq-note1" }, "“", e.last_note, "”") : null),
+          h("div", { class: "enq-acts" }, h("a", { class: "btn small", href: `tel:${e.mobile}` }, "Call ", e.mobile),
+            h("a", { class: "btn small ghost", href: waLink(e.mobile), target: "_blank", rel: "noopener" }, "WhatsApp")));
+      }) : h("div", { class: "card" }, h("p", { class: "empty" }, rows.length ? "No enquiries match these filters." : "No enquiries yet. Open the reception form (button above) on a tablet at the front desk, or print its QR code poster.")));
+    }
+    const xl = async () => {
+      if (!shown.length) return toast("Nothing to download");
+      await need("xlsx");
+      const data = shown.map(e => ({ Date: new Date(Number(e.created_at)).toLocaleDateString("en-IN"), Student: e.student, "Father / guardian": e.father, Mother: e.mother, Mobile: e.mobile, "Other mobile": e.mobile2, Email: e.email,
+        Class: e.klass, Board: e.board, School: e.school, Course: e.course, Campus: e.campus || "", Area: e.area, "Heard from": e.source, Message: e.message, Status: enqSt(e.status)[1], "Follow-up": e.follow_up, "Times enquired": e.visits, "Last note": e.last_note || "" }));
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data), "Enquiries"); XLSX.writeFile(wb, `enquiries-${ymd()}.xlsx`);
+    };
+    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Enquiries"), h("p", { class: "sub" }, "Admission enquiries from the reception form and phone calls. Open one to update its status, plan a follow-up and add notes.")),
+        h("div", { class: "row shrink" }, h("button", { class: "btn ghost", type: "button", onclick: () => receptionBox(r.campuses) }, "Reception form & QR"),
+          h("a", { class: "btn gold", href: "#/enquiries/new" }, "+ Add enquiry"))),
+      h("div", { class: "stats" }, tile(rows.filter(e => e.status === "new").length, "New — not yet called", "t-blue", setSt("new")),
+        tile(due.length, "Follow-ups due today or missed", due.length ? "warn" : "", setSt("due")),
+        tile(thisMonth.length, "Enquiries this month", "", () => { f.when = "month"; f.st = ""; wSel.value = "month"; stSel.value = ""; draw(); }),
+        tile(admittedM, `Admitted from this month's (${thisMonth.length ? Math.round(admittedM * 100 / thisMonth.length) : 0}%)`, "ok", setSt("admitted"))),
+      h("div", { class: "row enq-filters" }, q, stSel, cSel, kSel, wSel, h("span", { style: "flex:1" }), h("button", { class: "btn small ghost", type: "button", onclick: xl }, "Download Excel")),
+      count, list);
+    draw();
+  }, ["central", "zone", "campus"]);
+  // reception: the form's link and QR code for each campus
+  async function receptionBox(campuses) {
+    await need("qrcode");
+    const all = campuses.length ? campuses : [{ id: "", name: "" }];
+    const one = campuses.length === 1;
+    const pick = h("select", { "aria-label": "Campus" }, all.map(c => h("option", { value: c.id }, c.name || "All campuses")));
+    const box = h("div", { class: "enq-qr" });
+    const drawQ = async () => {
+      const c = all.find(x => String(x.id) === pick.value) || all[0];
+      let code = "";
+      if (c.id) { const s = await structure(); const cc = s.campuses.find(x => x.id === c.id); code = (cc && cc.code) || String(c.id); }
+      const url = `${location.origin}/#/enquiry${code ? "/" + code : ""}`;
+      const qr = qrcode(0, "M"); qr.addData(url); qr.make();
+      show(box, h("div", { class: "enq-qr-img", html: qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true, alt: "QR code for the enquiry form" }) }),
+        h("div", { class: "enq-qr-txt" }, h("p", { class: "small", style: "margin:0" }, h("b", {}, c.name ? c.name + " campus" : "Enquiry form")),
+          h("input", { readonly: true, value: url, "aria-label": "Form link", onclick: e => e.target.select() }),
+          h("div", { class: "row" }, h("button", { class: "btn small", type: "button", onclick: async () => { try { await navigator.clipboard.writeText(url); toast("Link copied"); } catch (e) { toast("Select the link and copy it"); } } }, "Copy link"),
+            h("a", { class: "btn small ghost", href: url, target: "_blank", rel: "noopener" }, "Open the form"),
+            h("a", { class: "btn small gold", href: `#/enquiries/poster/${encodeURIComponent(code || "all")}` }, "Print QR poster"))));
+    };
+    pick.onchange = drawQ;
+    modal((b, close) => {
+      b.append(h("div", { style: "display:grid;gap:12px" }, h("h2", {}, "Reception form"),
+        h("p", { class: "small", style: "margin:0" }, "Parents fill this form themselves — no login needed. Keep it open on a tablet at the front desk (it clears itself 30 seconds after each enquiry), or print the QR poster so parents can fill it on their own phones. Every enquiry lands here."),
+        one ? null : field("Campus", pick), box, h("button", { class: "btn ghost", type: "button", onclick: close }, "Close")));
+      drawQ();
+    });
+  }
+  route(/^\/enquiries\/poster\/([\w-]+)$/, async (view, code) => {
+    await need("qrcode");
+    const F = await GET("/api/enquiry-form");
+    const c = code === "all" ? null : F.campuses.find(x => (x.code && x.code.toUpperCase() === code.toUpperCase()) || String(x.id) === code);
+    const url = `${location.origin}/#/enquiry${c ? "/" + (c.code || c.id) : ""}`;
+    const qr = qrcode(0, "M"); qr.addData(url); qr.make();
+    document.body.classList.add("print-mode");
+    const leave = () => { document.body.classList.remove("print-mode"); window.removeEventListener("hashchange", leave); };
+    window.addEventListener("hashchange", leave);
+    show(view, h("div", { class: "no-print row", style: "margin-bottom:12px" }, h("a", { href: "#/enquiries" }, "‹ Enquiries"), h("span", { style: "flex:1" }),
+        h("button", { class: "btn gold", type: "button", onclick: () => window.print() }, "Print / Save as PDF")),
+      h("div", { class: "enq-poster" }, F.logo ? h("img", { src: F.logo, alt: F.institute || "Logo" }) : null,
+        h("div", { class: "enq-p-org" }, F.institute || ""), c ? h("div", { class: "enq-p-campus" }, c.name + " campus") : null,
+        h("h1", {}, "Admission enquiry"), h("p", { class: "enq-p-sub" }, "Scan with your phone camera and fill in the student's details. Our counsellor will call you."),
+        h("div", { class: "enq-p-qr", html: qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true, alt: "QR code" }) }),
+        h("p", { class: "enq-p-url" }, url)));
+  }, ["central", "zone", "campus"]);
+  // ---- staff: add an enquiry (phone call or walk-in typed by staff)
+  route(/^\/enquiries\/new$/, async view => {
+    const r = await GET("/api/enquiries");
+    const f = enqFields({ source: "Phone call" }, r.campuses, { fixedCampus: r.campuses.length === 1 });
+    const err = h("p", { class: "err" }), go = h("button", { class: "btn gold", type: "submit" }, "Save enquiry");
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/enquiries" }, "‹ Enquiries"), h("h1", {}, "Add enquiry"), h("p", { class: "sub" }, "For phone calls, or when the front desk fills it for the parent."))),
+      h("form", { class: "card", onsubmit: async e => {
+        e.preventDefault(); err.textContent = ""; go.disabled = true;
+        try { const v = f.read(); if (r.campuses.length === 1) v.campus_id = r.campuses[0].id;
+          const x = await POST("/api/enquiries", v); toast(x.again ? "Already enquired before — added to that enquiry" : "Enquiry saved"); location.hash = `#/enquiries/${x.id}`; }
+        catch (x) { err.textContent = x.message; go.disabled = false; }
+      } }, f.el, err, h("div", { class: "row" }, go, h("a", { class: "btn ghost", href: "#/enquiries" }, "Cancel"))));
+  }, ["central", "zone", "campus"]);
+  // ---- staff: one enquiry — status, follow-up, notes, details
+  route(/^\/enquiries\/(\d+)$/, async (view, id) => {
+    const [d, all] = await Promise.all([GET(`/api/enquiries/${id}`), GET("/api/enquiries")]);
+    const e = d.enquiry, today = ymd();
+    const status = h("select", { id: "enq-status", "aria-label": "Status" }, ENQ_ST.map(s => h("option", { value: s[0] }, s[1]))); status.value = e.status;
+    const fu = h("input", { type: "date", id: "enq-fu", value: e.follow_up || "", "aria-label": "Next follow-up" });
+    const note = h("textarea", { id: "enq-note", rows: 3, maxlength: 2000, placeholder: "What happened? e.g. Called, father will visit Saturday with the student." });
+    const quick = [["Tomorrow", 1], ["In 3 days", 3], ["In a week", 7]].map(([t, n]) => h("button", { class: "chip-btn", type: "button", onclick: () => { fu.value = addDays(n); } }, t));
+    const err = h("p", { class: "err small" });
+    const save = h("button", { class: "btn gold", type: "button", onclick: async () => {
+      err.textContent = ""; save.disabled = true;
+      try { await PUT(`/api/enquiries/${id}`, { status: status.value, follow_up: fu.value, note: note.value }); toast("Saved"); render(); }
+      catch (x) { err.textContent = x.message; save.disabled = false; }
+    } }, "Save update");
+    const f = enqFields(e, all.campuses, { fixedCampus: all.campuses.length === 1, noMessage: true });
+    const derr = h("p", { class: "err small" });
+    const details = h("details", { class: "card enq-edit" }, h("summary", {}, h("b", {}, "Edit details")),
+      h("form", { onsubmit: async ev => { ev.preventDefault(); derr.textContent = "";
+        try { const v = f.read(); await PUT(`/api/enquiries/${id}`, v); toast("Details saved"); render(); } catch (x) { derr.textContent = x.message; } } },
+        f.el, derr, h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save details"), h("span", { style: "flex:1" }),
+          h("button", { class: "link danger-link", type: "button", onclick: ev => { const b = ev.currentTarget; if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Press again to delete this enquiry"; return; }
+            DEL(`/api/enquiries/${id}`).then(() => { toast("Enquiry deleted"); location.hash = "#/enquiries"; }).catch(x => toast(x.message)); } }, "Delete enquiry"))));
+    const late = ENQ_OPEN.includes(e.status) && e.follow_up && e.follow_up <= today;
+    const info = (k, v) => v ? h("div", { class: "enq-kv" }, h("span", {}, k), h("b", {}, v)) : null;
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/enquiries" }, "‹ Enquiries"), h("h1", {}, e.student, " ", enqPill(e.status)),
+        h("p", { class: "sub" }, `Enquired ${ago(e.created_at).toLowerCase()}${e.visits > 1 ? ` · came ${e.visits} times` : ""}${e.campus ? ` · ${e.campus}` : ""}`)),
+        h("div", { class: "row shrink" }, h("a", { class: "btn gold", href: `tel:${e.mobile}` }, "Call ", e.mobile), h("a", { class: "btn ghost", href: waLink(e.mobile), target: "_blank", rel: "noopener" }, "WhatsApp"))),
+      late ? h("div", { class: "card enq-due" }, h("b", {}, e.follow_up === today ? "Follow-up is due today." : `Follow-up was due on ${fmtDate(e.follow_up)}.`), " Call, then save what happened below.") : null,
+      h("div", { class: "enq-two" },
+        h("div", { class: "card enq-info" }, h("h2", {}, "Details"),
+          info("Father / guardian", e.father), info("Mother", e.mother), info("Mobile", e.mobile), info("Other mobile", e.mobile2), info("Email", e.email),
+          info("Class", e.klass), info("Board", e.board), info("School", e.school), info("Course", e.course), info("Area", e.area), info("Heard from", e.source),
+          e.message ? h("div", { class: "enq-msg" }, h("span", { class: "small muted" }, "Their message"), h("p", {}, e.message)) : null,
+          d.same_mobile.length ? h("div", { class: "enq-msg" }, h("span", { class: "small muted" }, "Other enquiries from this mobile"),
+            d.same_mobile.map(x => h("div", {}, h("a", { href: `#/enquiries/${x.id}` }, x.student), ` · ${x.klass} · `, enqPill(x.status)))) : null),
+        h("div", { class: "card enq-upd" }, h("h2", {}, "Update"), field("Status", status),
+          h("label", { class: "f" }, "Next follow-up", fu, h("div", { class: "enq-chips" }, quick, h("button", { class: "chip-btn", type: "button", onclick: () => { fu.value = ""; } }, "None"))),
+          h("label", { class: "f" }, "Note", note), err, save,
+          h("h3", { style: "margin:8px 0 0" }, "History"),
+          d.notes.length ? h("ol", { class: "enq-tl" }, d.notes.map(n => h("li", {}, h("div", { class: "small muted" }, `${new Date(Number(n.created_at)).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} · ${n.who}`), h("div", {}, n.text))))
+            : h("p", { class: "small muted", style: "margin:0" }, "Nothing yet. Notes and status changes appear here."))),
+      details);
+  }, ["central", "zone", "campus"]);
+
   // Physics Quest: the play-to-solve physics games (a separate page, shown inside the portal)
   route(/^\/quest$/, view => {
     show(view, h("iframe", { class: "quest-frame", src: "/quest.html", title: "Physics Quest", allow: "fullscreen" }),

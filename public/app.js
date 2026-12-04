@@ -314,11 +314,22 @@
   const show = (el, ...kids) => { el.replaceChildren(...kids.flat().filter(k => k != null && k !== false)); renderMath(el); };
   const toast = msg => { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 3500); };
   window.TPX = { h, show: (...a) => show(...a), renderMath: el => renderMath(el), toast: m => toast(m), GET: u => GET(u), POST: (u, b) => POST(u, b), PUT: (u, b) => PUT(u, b), richNode: x => richNode(x) };
-  async function api(method, url, body) {
-    const r = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" });
+  const RESTARTING = "The portal is restarting or busy (this happens for 1–2 minutes when an update is installed). Please try again in a minute.";
+  async function api(method, url, body, tries) {
+    let r;
+    try { r = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" }); }
+    catch (e) { r = null; }
+    // the server could not be reached (restart, network): reading is safe to repeat, so retry reads quietly
+    if ((!r || [502, 503, 504].includes(r.status)) && method === "GET" && (tries || 0) < 6) { await new Promise(ok => setTimeout(ok, 5000)); return api(method, url, body, (tries || 0) + 1); }
+    if (!r) { const e = new Error(navigator.onLine === false ? "No internet connection. Check it and try again." : RESTARTING); e.restart = true; throw e; }
     let data = null; try { data = await r.json(); } catch (e) { /* empty */ }
     if (r.status === 401 && url !== "/api/login") { state.me = null; location.hash = "#/login"; throw new Error((data && data.error) || "Please log in."); }
-    if (!r.ok) throw new Error((data && data.error) || "Request failed.");
+    if (!r.ok) {
+      if (data && data.error) throw new Error(data.error);
+      if ([502, 503, 504].includes(r.status)) { const e = new Error(RESTARTING); e.restart = true; throw e; }
+      if (r.status === 413) throw new Error("This is too large to send in one go (over 25 MB). Use smaller pictures or send fewer at a time.");
+      throw new Error(`Request failed (code ${r.status}). Please try again.`);
+    }
     return data;
   }
   const GET = u => api("GET", u), POST = (u, b) => api("POST", u, b || {}), PUT = (u, b) => api("PUT", u, b || {}), PATCH = (u, b) => api("PATCH", u, b || {}), DEL = u => api("DELETE", u);
@@ -1669,7 +1680,15 @@
         saveBtn.disabled = true; let saved = 0; const fails = [];
         for (const g of found.filter(x => !x.errs.length)) {
           saveBtn.textContent = `Saving ${saved + 1}…`;
-          try { await POST("/api/templates", Object.assign({}, g, { placeChosen: true })); saved++; } catch (e) { fails.push(`${g.title}: ${e.message}`); }
+          // during a portal restart, wait and try again (up to ~2 minutes); a generator never saves twice
+          for (let wait = 0; ; wait++) {
+            try { await POST("/api/templates", Object.assign({}, g, { placeChosen: true })); saved++; break; }
+            catch (e) {
+              if (e.restart && wait < 24) { saveBtn.textContent = `Portal restarting — waiting… (${saved} saved)`; await new Promise(ok => setTimeout(ok, 5000)); continue; }
+              if (/already in the portal/.test(e.message)) { saved++; break; }
+              fails.push(`${g.title}: ${e.message}`); break;
+            }
+          }
         }
         close(); toast(`${saved} generator${saved === 1 ? "" : "s"} saved`);
         if (fails.length) modal((b2, c2) => b2.append(h("h2", {}, "Some were not saved"), h("ul", { class: "err small" }, fails.map(f => h("li", {}, f))), h("button", { class: "btn", type: "button", onclick: c2 }, "OK")));

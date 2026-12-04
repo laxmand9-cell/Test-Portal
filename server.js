@@ -789,12 +789,19 @@ app.get("/api/tests/:id", auth, admin, wrap(async req => {
 // answer key: {qno: answer}; can also pull answers from linked bank questions
 app.put("/api/tests/:id/key", auth, central, wrap(async req => {
   const t = await visibleTest(req.user, req.params.id);
-  const layout = layoutOf(t), n = OMR.totalQ(layout);
-  const key = {};
+  const layout = layoutOf(t), n = OMR.totalQ(layout), types = Object.fromEntries(OMR.questionIndex(layout).map(x => [x.qno, x.sec.qtype]));
+  const key = {}, wrong = [];
+  const NUM = /^[-+]?(\d+\.?\d*|\.\d+)$/;
   for (const [k, v] of Object.entries(req.body.key || {})) {
     const q = Number(k), a = str(v, 30).toUpperCase().replace(/[\s,]/g, "");
-    if (q >= 1 && q <= n && a) key[q] = a;
+    if (!(q >= 1 && q <= n && a)) continue;
+    // a key that can't be marked would quietly mark everyone wrong: refuse it here instead
+    const ty = types[q], ok = a === "*" || a === "X" || (ty === "single" || ty === "multi" ? /^([A-D]+|[1-4]+)$/.test(a)
+      : a.includes(":") ? a.split(":").length === 2 && a.split(":").every(x => NUM.test(x)) : NUM.test(a));
+    if (!ok) wrong.push(`Q${q} "${a}"`);
+    key[q] = a;
   }
+  if (wrong.length) bad(`These answers can't be used: ${wrong.slice(0, 8).join(", ")}${wrong.length > 8 ? ` and ${wrong.length - 8} more` : ""}. Use letters A–D (or 1–4) for option questions, a number like 12 or 4.25 or a range like 4.2:4.3 for numerical ones, * for bonus and X for dropped.`);
   await run("UPDATE tests SET answer_key=? WHERE id=?", JSON.stringify(key), t.id);
   return { ok: true, count: Object.keys(key).length };
 }));
@@ -1164,6 +1171,7 @@ app.post("/api/enquiry-form", wrap(async req => {
   const t = (enqTries.get(req.ip) || []).filter(x => now - x < 3600e3);
   if (t.length >= 20) throw new HttpError(429, "Too many forms from this device. Please ask at the front desk.");
   enqTries.set(req.ip, [...t, now]);
+  if (enqTries.size > 5000) for (const [ip, list] of enqTries) if (!list.some(x => now - x < 3600e3)) enqTries.delete(ip);   // forget old visitors
   if (!b.consent) bad("Please tick the box to agree to be contacted.");
   const e = cleanEnquiry(b);
   const campuses = await qa("SELECT id FROM campuses");

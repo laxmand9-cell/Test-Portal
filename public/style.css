@@ -1003,3 +1003,5 @@ math-field.ml-field::part(menu-toggle) { display: none }
 #modal { padding-bottom: calc(16px + var(--kb, 0px)) }
 #modal .modal-card { max-height: calc(100dvh - 32px - var(--kb, 0px)) }
 @media (pointer: coarse) { .ml-keys { display: none } }
+.tpl-cols > .card { grid-template-columns: minmax(0, 1fr) }
+.tpl-cols .tablebox { max-width: 100%; overflow-x: auto }

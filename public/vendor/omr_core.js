@@ -667,14 +667,17 @@
   }
   function numMatch(marked, key) {
     const v = parseFloat(marked);
-    if (!Number.isFinite(v) || !/^-?\d*\.?\d+$/.test(marked)) return false;
+    if (!Number.isFinite(v) || !/^[-+]?(\d+\.?\d*|\.\d+)$/.test(marked)) return false;
+    // a key that is not a plain number (e.g. "1/2", "2.5a") is a key problem, not a wrong answer
+    const NUM = /^[-+]?(\d+\.?\d*|\.\d+)$/;
     if (key.includes(":")) {
-      const [lo, hi] = key.split(":").map(parseFloat);
-      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null;
-      return v >= lo - 1e-9 && v <= hi + 1e-9;
+      const parts = key.split(":");
+      if (parts.length !== 2 || !parts.every(x => NUM.test(x))) return null;
+      const [lo, hi] = parts.map(Number);
+      return v >= Math.min(lo, hi) - 1e-9 && v <= Math.max(lo, hi) + 1e-9;
     }
-    const k = parseFloat(key);
-    if (!Number.isFinite(k)) return null;
+    if (!NUM.test(key)) return null;
+    const k = Number(key);
     return Math.abs(v - k) < 1e-6;
   }
   function markOne(qtype, marks, marked, key, options) {

@@ -988,3 +988,18 @@ body.public-mode .view { max-width: 760px; margin: 0 auto; padding: 16px max(12p
 @media print { body .enq-poster { border: 0; max-width: none; padding-top: 10mm } }
 .enq-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px }
 .enq-consent input[type=checkbox] { width: 20px; height: 20px; flex: none; accent-color: var(--navy) }
+
+/* ===== Word-style maths box (MathLive) ===== */
+.ml-box { display: grid; gap: 10px }
+math-field.ml-field { display: block; width: 100%; min-height: 64px; font-size: 26px; padding: 10px 12px; border: 2px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--fg);
+  --caret-color: var(--navy); --selection-background-color: var(--gold-soft); --contains-highlight-background-color: transparent; --placeholder-color: var(--muted) }
+math-field.ml-field:focus-within { border-color: var(--navy); outline: none }
+math-field.ml-field::part(menu-toggle) { display: none }
+.ml-keys { display: flex; flex-wrap: wrap; gap: 4px; max-height: 136px; overflow-y: auto }
+.ml-keys button { min-width: 40px; min-height: 36px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--sunk); color: var(--fg); font: 600 15px/1 system-ui, sans-serif; cursor: pointer }
+.ml-keys button:hover { border-color: var(--navy) }
+.ml-code summary { cursor: pointer; color: var(--muted) }
+.ml-code textarea { margin-top: 6px; width: 100% }
+#modal { padding-bottom: calc(16px + var(--kb, 0px)) }
+#modal .modal-card { max-height: calc(100dvh - 32px - var(--kb, 0px)) }
+@media (pointer: coarse) { .ml-keys { display: none } }

@@ -923,9 +923,6 @@ body.menu-open .scrim { z-index: 55 }
 .btn.danger-t { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent) }
 .place-pick input { max-width: 220px; padding: 5px 8px; font-size: 13px }
 
-/* Physics Quest inside the portal */
-.quest-frame { width: 100%; height: calc(100dvh - 150px); min-height: 520px; border: 1px solid var(--line, #ddd); border-radius: 14px; background: #fff; display: block }
-@media (max-width: 700px) { .quest-frame { height: calc(100dvh - 120px); border-radius: 10px } }
 
 /* ===== Enquiries (admission leads) ===== */
 body.public-mode #app { padding-left: 0 !important }

@@ -435,6 +435,7 @@
     results: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
     mistakes: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/>',
     practice: '<path d="M14 4l6 6L9 21H3v-6z"/><path d="M12 6l6 6"/>',
+    attendance: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/><path d="m8.5 14.5 2.5 2.5 4.5-5"/>',
     enquiry: '<path d="M4 4h16v12H8l-4 4z"/><path d="M8 9h8M8 12h5"/>',
     retry: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
     concepts: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5l2.2 2.2 4.3-4.4"/>',
@@ -467,7 +468,7 @@
     setMenu(false);
     loadBrand();
     const items = student ? [["#/my", "Results", "results"], ["#/practice", "Practice", "practice"], ["#/account", "Account", "account"]]
-      : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/students", "Students", "students"], ["#/enquiries", "Enquiries", "enquiry"],
+      : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/attendance", "Attendance", "attendance"], ["#/students", "Students", "students"], ["#/enquiries", "Enquiries", "enquiry"],
         ...(me.role === "central" ? [["#/bank", "Question bank", "bank"], ["#/structure", "Zones & batches", "structure"], ["#/admins", "Admins", "admins"]] : [["#/structure", "Campuses & batches", "structure"]]),
         ["#/account", "Account", "account"]];
     $("#nav").replaceChildren(...items.map(([href, t, ic]) => {
@@ -3592,6 +3593,7 @@ Chapter: Laws of Motion` });
       installHint(),
       await onlineTestsCard(),
       await errorBankCard(),
+      await attendanceCard(),
       tests.length ? progressView(tests) : null,
       h("h2", { class: "tc-title" }, "My tests"),
       tests.length ? h("div", { class: "tcards" }, tests.map(testCard)) : h("div", { class: "card" }, h("p", { class: "empty" }, "No results yet. Your marks appear here once your institute publishes them.")));
@@ -3728,6 +3730,116 @@ Chapter: Laws of Motion` });
       location.hash = `#/practice/${r.id}`;
     } catch (e) { toast(e.message); }
   }
+  // ================================================================ attendance: everyone starts present, tap the absent ones, save
+  const attDay = (d = new Date()) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  const attShift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return attDay(d); };
+  const attNice = day => new Date(day + "T12:00:00").toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+  const attPick = { get: () => { try { return JSON.parse(localStorage.getItem("tp-att") || "{}"); } catch (e) { return {}; } },
+    set: v => { try { localStorage.setItem("tp-att", JSON.stringify(v)); } catch (e) { /* off */ } } };
+  route(/^\/attendance$/, async view => {
+    await structure();
+    const keep = attPick.get();
+    let day = attDay(), batchId = Number(keep.batch) || 0;
+    const head = h("div", { class: "head" }, h("div", {}, h("h1", {}, "Attendance"), h("p", { class: "sub" }, "Everyone starts as present. Tap the students who are absent, then save.")),
+      h("a", { class: "btn ghost", href: "#/attendance/report" }, "Monthly report"));
+    const chips = h("div", { class: "att-chips", role: "group", "aria-label": "Batches" }), body = h("div");
+    async function drawChips() {
+      const t = await GET(`/api/attendance/today?day=${day}`);
+      if (!t.batches.length) { show(chips); show(body, h("div", { class: "card" }, h("p", { class: "empty" }, "No batches with students yet."))); return false; }
+      if (!t.batches.some(b => b.id === batchId)) batchId = t.batches[0].id;
+      show(chips, ...t.batches.map(b => h("button", { type: "button", class: "att-chip" + (b.id === batchId ? " on" : "") + (b.taken ? " done" : ""), "aria-pressed": String(b.id === batchId),
+        onclick: () => { batchId = b.id; attPick.set({ batch: b.id }); drawChips(); drawBatch(); } },
+        h("b", {}, state.s.campuses.length > 1 ? batchFull(b.id) : b.name), h("span", {}, b.taken ? `✓ ${b.present}/${b.students}` : `${b.students} · not taken`))));
+      return true;
+    }
+    async function drawBatch() {
+      const r = await GET(`/api/attendance?batch_id=${batchId}&day=${day}`);
+      const absent = new Set(r.record ? r.record.absent : []);
+      let dirty = false;
+      const q = h("input", { type: "search", placeholder: "Find a student", "aria-label": "Find a student", class: "att-q" });
+      const list = h("ul", { class: "att-list" }), bar = h("div", { class: "att-bar" });
+      const saveBtn = h("button", { class: "btn gold", type: "button" }, r.record ? "Save changes" : "Save attendance");
+      const counts = h("div", { class: "att-counts", "aria-live": "polite" });
+      const drawCounts = () => { const a = r.students.filter(x => absent.has(x.id)).length;
+        show(counts, h("span", { class: "ok-t" }, h("b", {}, r.students.length - a), " present"), h("span", { class: a ? "bad-t" : "" }, h("b", {}, a), " absent"));
+        saveBtn.textContent = r.record && !dirty ? "Saved ✓" : r.record ? "Save changes" : "Save attendance"; saveBtn.disabled = !!r.record && !dirty; };
+      const drawList = () => { const f = q.value.trim().toLowerCase();
+        show(list, ...r.students.filter(x => !f || (x.name || "").toLowerCase().includes(f) || String(x.roll || "").includes(f)).map(x => {
+          const ab = absent.has(x.id);
+          return h("li", {}, h("button", { type: "button", class: "att-row" + (ab ? " ab" : ""), "aria-pressed": String(ab), "aria-label": `${x.name}, ${ab ? "absent" : "present"}. Tap to change.`,
+            onclick: () => { ab ? absent.delete(x.id) : absent.add(x.id); dirty = true; drawList(); drawCounts(); } },
+            h("span", { class: "att-roll" }, x.roll || ""), h("span", { class: "att-name" }, x.name || x.roll), h("span", { class: "att-st" }, ab ? "Absent" : "Present"))); })); };
+      q.oninput = drawList;
+      saveBtn.onclick = async () => {
+        saveBtn.disabled = true; saveBtn.textContent = "Saving…";
+        try { const x = await PUT("/api/attendance", { batch_id: batchId, day, absent: [...absent] }); toast(`Saved: ${x.present} present, ${x.absent} absent`);
+          r.record = { absent: [...absent], who: state.me.name || state.me.username, at: Date.now() }; dirty = false; drawCounts(); drawChips(); }
+        catch (e) { toast(e.message); saveBtn.disabled = false; drawCounts(); }
+      };
+      const future = day > r.today;
+      show(body, h("div", { class: "card att-card" },
+        h("div", { class: "att-top" }, h("div", {}, h("h2", {}, batchFull(batchId) || r.batch.name), h("p", { class: "small muted", style: "margin:2px 0 0" },
+            r.record ? `Taken by ${r.record.who || "someone"} at ${new Date(r.record.at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}. Tap to change, then save.` : "Not taken yet for this day.")),
+          h("div", { class: "row", style: "gap:6px" }, h("button", { class: "btn small ghost", type: "button", onclick: () => { absent.clear(); dirty = true; drawList(); drawCounts(); } }, "All present"))),
+        r.students.length > 12 ? q : null, list),
+        future ? h("p", { class: "err small" }, "This date is in the future.") : h("div", { class: "att-bar" }, counts, saveBtn));
+      drawList(); drawCounts();
+    }
+    const dayLbl = h("b", { class: "att-day" });
+    const dateIn = h("input", { type: "date", "aria-label": "Date", max: attDay(), onchange: e => { if (e.target.value) setDay(e.target.value); } });
+    const next = h("button", { class: "btn small ghost", type: "button", "aria-label": "Next day", onclick: () => setDay(attShift(day, 1)) }, "›");
+    async function setDay(d) { day = d > attDay() ? attDay() : d; dateIn.value = day; dayLbl.textContent = day === attDay() ? `Today, ${attNice(day)}` : attNice(day); next.disabled = day >= attDay();
+      if (await drawChips()) drawBatch(); }
+    show(view, head, h("div", { class: "att-date" }, h("button", { class: "btn small ghost", type: "button", "aria-label": "Previous day", onclick: () => setDay(attShift(day, -1)) }, "‹"), dayLbl, next, dateIn), chips, body);
+    setDay(day);
+  }, ["central", "zone", "campus"]);
+
+  route(/^\/attendance\/report$/, async view => {
+    await structure();
+    const t = await GET("/api/attendance/today");
+    if (!t.batches.length) { show(view, h("h1", {}, "Attendance report"), h("div", { class: "card" }, h("p", { class: "empty" }, "No batches with students yet."))); return; }
+    const keep = attPick.get();
+    const bSel = h("select", { "aria-label": "Batch" }, t.batches.map(b => h("option", { value: b.id }, batchFull(b.id) || b.name)));
+    bSel.value = String(t.batches.some(b => b.id === Number(keep.batch)) ? keep.batch : t.batches[0].id);
+    const mIn = h("input", { type: "month", "aria-label": "Month", value: attDay().slice(0, 7), max: attDay().slice(0, 7) });
+    const out = h("div"); let last = null;
+    async function load() {
+      const r = last = await GET(`/api/attendance/report?batch_id=${bSel.value}&month=${mIn.value}`);
+      if (!r.days.length) { show(out, h("div", { class: "card" }, h("p", { class: "empty" }, "No attendance taken in this month."))); return; }
+      const low = r.students.filter(x => x.pct != null && x.pct < 75);
+      const avg = Math.round(r.days.reduce((a, d) => a + d.present / (d.present + d.absent || 1), 0) / r.days.length * 100);
+      show(out, h("div", { class: "stats" }, h("div", { class: "stat" }, h("b", {}, r.days.length), h("span", {}, "Days taken")),
+          h("div", { class: "stat ok" }, h("b", {}, `${avg}%`), h("span", {}, "Average attendance")),
+          h("div", { class: "stat " + (low.length ? "warn" : "") }, h("b", {}, low.length), h("span", {}, "Students below 75%"))),
+        h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "Students"), h("button", { class: "btn small ghost", type: "button", onclick: xl }, "Download Excel")),
+          h("div", { class: "tablebox" }, h("table", { class: "att-rep" }, h("thead", {}, h("tr", {}, h("th", {}, "Roll"), h("th", {}, "Name"), h("th", { class: "num" }, "Present"), h("th", { class: "num" }, "%"),
+              ...r.days.map(d => h("th", { class: "att-d", title: attNice(d.day) }, d.day.slice(8))))),
+            h("tbody", {}, r.students.map(x => h("tr", { class: x.pct != null && x.pct < 75 ? "att-low" : "" }, h("td", { class: "mono" }, x.roll || ""), h("td", {}, x.name, x.left ? h("span", { class: "small muted" }, " (left)") : null),
+              h("td", { class: "num" }, x.days ? `${x.days - x.absent.length}/${x.days}` : "—"), h("td", { class: "num" }, h("b", {}, x.pct == null ? "—" : `${x.pct}%`)),
+              ...r.days.map(d => { const ab = x.absent.includes(d.day); return h("td", { class: "att-d" + (ab ? " a" : "") }, ab ? "A" : "·"); }))))))));
+    }
+    async function xl() {
+      await need("xlsx"); const r = last;
+      const rows = r.students.map(x => Object.assign({ Roll: x.roll, Name: x.name, Present: x.days - x.absent.length, Days: x.days, "Attendance %": x.pct },
+        Object.fromEntries(r.days.map(d => [d.day, x.absent.includes(d.day) ? "A" : "P"]))));
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "Attendance"); XLSX.writeFile(wb, `attendance-${r.batch.name}-${r.month}.xlsx`);
+    }
+    bSel.onchange = () => { attPick.set({ batch: Number(bSel.value) }); load(); }; mIn.onchange = load;
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/attendance" }, "‹ Attendance"), h("h1", {}, "Attendance report"),
+        h("p", { class: "sub" }, "A month of one batch. A = absent. Students below 75% are marked."))),
+      h("div", { class: "card" }, h("div", { class: "row filters" }, bSel, mIn)), out);
+    load();
+  }, ["central", "zone", "campus"]);
+
+  // students: a small card on their home page
+  async function attendanceCard() {
+    let r; try { r = await GET("/api/my/attendance"); } catch (e) { return null; }
+    if (!r.days) return null;
+    const low = r.pct < 75;
+    return h("div", { class: "card att-mine" + (low ? " low" : "") }, h("div", { class: "head" },
+      h("div", {}, h("h2", {}, `Attendance this month: ${r.pct}%`),
+        h("p", { class: "small muted", style: "margin:2px 0 0" }, `${r.days - r.absent.length} of ${r.days} days present` + (r.absent.length ? ` · absent on ${r.absent.map(d => new Date(d + "T12:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })).join(", ")}` : " · no absences") + (low ? ". Below 75%." : ""))))); }
+
   // ================================================================ enquiries (admission leads)
   const ENQ_ST = [["new", "New", "navy"], ["contacted", "Contacted", ""], ["visit", "Visit / demo fixed", "warn"], ["visited", "Visited", ""],
     ["admitted", "Admitted", "ok"], ["not_interested", "Not interested", "bad"], ["lost", "Joined elsewhere", "bad"]];

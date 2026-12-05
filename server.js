@@ -1124,6 +1124,70 @@ async function paperSettings() {
   return out;
 }
 app.get("/api/settings/paper", auth, admin, wrap(() => paperSettings()));
+// ================================================================ attendance (manual, one record per batch per day)
+// Everyone is present unless marked absent. The record keeps who was in the batch that day, so later moves don't change it.
+const isDay = d => /^\d{4}-\d{2}-\d{2}$/.test(String(d || "")) && !isNaN(Date.parse(d));
+const todayIST = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+async function attBatch(req, id) {
+  const b = await q1("SELECT * FROM batches WHERE id=?", Number(id));
+  if (!b) bad("Choose a batch.");
+  if (!inScope(await campusScope(req.user), b.campus_id)) forbid();
+  return b;
+}
+const attStudents = batchId => qa("SELECT id, name, roll FROM users WHERE role='student' AND active=1 AND batch_id=? ORDER BY roll, name", batchId);
+// the batches this admin can take, with today's status
+app.get("/api/attendance/today", auth, admin, wrap(async req => {
+  const scope = await campusScope(req.user), day = isDay(req.query.day) ? req.query.day : todayIST();
+  const batches = await qa(`SELECT b.id, b.name, b.campus_id, (SELECT COUNT(*) FROM users u WHERE u.batch_id=b.id AND u.role='student' AND u.active=1) AS n
+    FROM batches b WHERE ${inList("b.campus_id", scope)} ORDER BY b.name`);
+  const recs = new Map((await qa(`SELECT batch_id, students, absent, taken_at FROM attendance WHERE day=? AND ${inList("batch_id", batches.map(b => b.id))}`, day)).map(r => [r.batch_id, r]));
+  return { day, batches: batches.filter(b => Number(b.n) > 0).map(b => { const r = recs.get(b.id);
+    return { id: b.id, name: b.name, campus_id: b.campus_id, students: Number(b.n), taken: !!r, absent: r ? JSON.parse(r.absent).length : null, present: r ? JSON.parse(r.students).length - JSON.parse(r.absent).length : null }; }) };
+}));
+// one batch on one day: its students, and who was marked absent (if taken)
+app.get("/api/attendance", auth, admin, wrap(async req => {
+  const b = await attBatch(req, req.query.batch_id), day = isDay(req.query.day) ? req.query.day : todayIST();
+  const r = await q1("SELECT a.*, u.name AS who FROM attendance a LEFT JOIN users u ON u.id=a.taken_by WHERE a.batch_id=? AND a.day=?", b.id, day);
+  return { day, today: todayIST(), batch: { id: b.id, name: b.name }, students: await attStudents(b.id),
+    record: r ? { absent: JSON.parse(r.absent), students: JSON.parse(r.students), who: r.who || "", at: Number(r.taken_at) } : null };
+}));
+app.put("/api/attendance", auth, admin, wrap(async req => {
+  const body = req.body || {}, b = await attBatch(req, body.batch_id);
+  const day = isDay(body.day) ? body.day : bad("Choose the date.");
+  if (day > todayIST()) bad("Attendance can't be taken for a future date.");
+  const studs = (await attStudents(b.id)).map(x => x.id), inBatch = new Set(studs);
+  const absent = [...new Set((Array.isArray(body.absent) ? body.absent : []).map(Number))].filter(id => inBatch.has(id));
+  const old = await q1("SELECT id, students FROM attendance WHERE batch_id=? AND day=?", b.id, day);
+  // a student who has left the batch since stays in that day's record
+  const all = old ? [...new Set([...JSON.parse(old.students), ...studs])] : studs;
+  if (old) await run("UPDATE attendance SET students=?, absent=?, taken_by=?, taken_at=? WHERE id=?", JSON.stringify(all), JSON.stringify(absent), req.user.id, Date.now(), old.id);
+  else await run("INSERT INTO attendance (batch_id, day, students, absent, taken_by, taken_at) VALUES (?,?,?,?,?,?)", b.id, day, JSON.stringify(all), JSON.stringify(absent), req.user.id, Date.now());
+  return { ok: true, present: all.length - absent.length, absent: absent.length };
+}));
+// a month of one batch: each student's absent days and attendance %
+app.get("/api/attendance/report", auth, admin, wrap(async req => {
+  const b = await attBatch(req, req.query.batch_id);
+  const month = /^\d{4}-\d{2}$/.test(String(req.query.month || "")) ? req.query.month : todayIST().slice(0, 7);
+  const recs = await qa("SELECT day, students, absent FROM attendance WHERE batch_id=? AND day LIKE ? ORDER BY day", b.id, month + "-%");
+  const days = recs.map(r => ({ day: r.day, students: new Set(JSON.parse(r.students)), absent: new Set(JSON.parse(r.absent)) }));
+  const ids = [...new Set(days.flatMap(d => [...d.students]))], names = new Map((await qa(`SELECT id, name, roll, batch_id, active FROM users WHERE ${inList("id", ids)}`)).map(u => [u.id, u]));
+  const current = await attStudents(b.id); for (const u of current) if (!names.has(u.id)) names.set(u.id, u);
+  const rows = [...names.values()].map(u => { const mine = days.filter(d => d.students.has(u.id)), ab = mine.filter(d => d.absent.has(u.id)).map(d => d.day);
+    return { id: u.id, name: u.name, roll: u.roll, left: Number(u.batch_id) !== b.id || !Number(u.active ?? 1), days: mine.length, absent: ab, pct: mine.length ? Math.round(((mine.length - ab.length) / mine.length) * 100) : null }; })
+    .sort((x, y) => String(x.roll || "").localeCompare(String(y.roll || ""), undefined, { numeric: true }));
+  return { batch: { id: b.id, name: b.name }, month, days: days.map(d => ({ day: d.day, present: d.students.size - d.absent.size, absent: d.absent.size })), students: rows };
+}));
+// students: their own attendance this month and the days they were absent
+app.get("/api/my/attendance", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const month = todayIST().slice(0, 7), since = new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10);
+  const recs = (await qa("SELECT day, students, absent FROM attendance WHERE day >= ? ORDER BY day", since))
+    .filter(r => JSON.parse(r.students).includes(req.user.id));
+  const inMonth = recs.filter(r => r.day.startsWith(month)), ab = r => JSON.parse(r.absent).includes(req.user.id);
+  return { month, days: inMonth.length, absent: inMonth.filter(ab).map(r => r.day), recent_absent: recs.filter(ab).map(r => r.day).slice(-10),
+    pct: inMonth.length ? Math.round(((inMonth.length - inMonth.filter(ab).length) / inMonth.length) * 100) : null };
+}));
+
 // ================================================================ enquiries (admission leads)
 // Anyone can fill the enquiry form (reception tablet or a QR code); admins track the leads of their own campuses.
 const ENQ_STATUS = ["new", "contacted", "visit", "visited", "admitted", "not_interested", "lost"];

@@ -55,6 +55,8 @@ const TABLES = [
   `retries (id {ID}, student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, tpl_id INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'due',
      due_at BIGINT NOT NULL, streak INTEGER NOT NULL DEFAULT 0, misses INTEGER NOT NULL DEFAULT 0, since BIGINT NOT NULL, seen TEXT NOT NULL DEFAULT '[]', done TEXT NOT NULL DEFAULT '[]',
      updated_at BIGINT, UNIQUE(student_id, tpl_id))`,
+  `attendance (id {ID}, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE, day TEXT NOT NULL,
+     students TEXT NOT NULL DEFAULT '[]', absent TEXT NOT NULL DEFAULT '[]', taken_by INTEGER, taken_at BIGINT, UNIQUE(batch_id, day))`,
   `enquiry_notes (id {ID}, enquiry_id INTEGER NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE, user_id INTEGER, who TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', created_at BIGINT)`,
 ];
 const TABLE_NAMES = TABLES.map(t => t.split(" ")[0]);

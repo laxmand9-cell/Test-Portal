@@ -968,6 +968,7 @@ app.get("/api/tests/:id/analysis", auth, admin, wrap(async req => {
     by_campus: req.user.role !== "campus" ? group("campus_id", "campuses") : [],
     by_batch: group("batch_id", "batches"),
     questions: Object.values(perQ).sort((a, b) => a.q - b.q),
+    order: await subjectOrder(t, mine),
   };
 }));
 app.get("/api/tests/:id/student/:sid", auth, admin, wrap(async req => {
@@ -1367,9 +1368,41 @@ const cleanState = s => {
     const n = Number(q); if (!(n >= 1 && n <= 400)) continue;
     o[k][n] = k === "ans" ? str(v, 16) : k === "time" ? Math.max(0, Math.min(36000, Number(v) || 0)) : !!v;
   }
+  // fa: when each question was first answered (server clock, ms) -> which subject a student started with
+  o.fa = {};
+  for (const [q, v] of Object.entries(s.fa || {})) { const n = Number(q), t = Number(v);
+    if (n >= 1 && n <= 400 && t > 1.6e12 && t < Date.now() + 864e5) o.fa[n] = Math.round(t); }
   o.cur = Math.max(0, Math.min(400, Number(s.cur) || 0));
   return o;
 };
+// online tests: the order each student took the subjects in, from when they first answered a question of each
+async function subjectOrder(t, students) {
+  if (!["cbt", "both"].includes(t.mode) || !students.length) return null;
+  const idx = OMR.questionIndex(layoutOf(t)), subjOf = new Map(idx.map(x => [x.qno, x.sec.subject]));
+  const subjects = [...new Set(idx.map(x => x.sec.subject))];
+  if (subjects.length < 2) return null;
+  const want = new Map(students.map(s => [Number(s.student_id), s]));
+  const per = {};
+  for (const a of await qa("SELECT student_id, state FROM attempts WHERE test_id=? AND submitted_at IS NOT NULL", t.id)) {
+    const sc = want.get(Number(a.student_id)); if (!sc) continue;
+    let st; try { st = JSON.parse(a.state || "{}"); } catch (e) { continue; }
+    const fa = Object.entries(st.fa || {}).map(([q, at]) => ({ q: Number(q), at: Number(at), sub: subjOf.get(Number(q)) })).filter(x => x.sub).sort((x, y) => x.at - y.at);
+    if (!fa.length) continue;
+    const seq = [...new Set(fa.map(x => x.sub))];
+    let switches = 0; for (let i = 1; i < fa.length; i++) if (fa[i].sub !== fa[i - 1].sub) switches++;
+    const time = {}; for (const [q, sec] of Object.entries(st.time || {})) { const sb = subjOf.get(Number(q)); if (sb) time[sb] = Math.round((time[sb] || 0) + Number(sec || 0)); }
+    per[a.student_id] = { seq, start: seq[0], switches, time };
+  }
+  const recorded = Object.keys(per).length;
+  if (!recorded) return { subjects, recorded: 0, students: {}, groups: [] };
+  // students grouped by the subject they started with: how many, and how they scored
+  const groups = subjects.map(sb => {
+    const list = Object.entries(per).filter(([, v]) => v.start === sb).map(([id]) => want.get(Number(id)));
+    const avg = f => (list.length ? +(list.reduce((x, y) => x + f(y), 0) / list.length).toFixed(1) : null);
+    return { start: sb, n: list.length, avg_total: avg(y => y.total), avg_subjects: Object.fromEntries(subjects.map(x => [x, avg(y => (y.subjects || {})[x] || 0)])) };
+  }).filter(g => g.n);
+  return { subjects, recorded, students: per, groups };
+}
 app.put("/api/my/cbt/:id/save", auth, wrap(async req => {
   const t = await myCbtTest(req);
   const att = await q1("SELECT * FROM attempts WHERE test_id=? AND student_id=?", t.id, req.user.id);

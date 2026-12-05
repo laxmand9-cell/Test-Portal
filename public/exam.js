@@ -52,7 +52,9 @@
     const P = await POST(`/api/my/cbt/${id}/start`);
     const offset = Date.now() - P.now; // device clock vs server clock
     const S = Object.assign({ ans: {}, mark: {}, seen: {}, time: {}, cur: 0 }, P.state || {});
-    for (const k of ["ans", "mark", "seen", "time"]) S[k] = S[k] || {};
+    for (const k of ["ans", "mark", "seen", "time", "fa"]) S[k] = S[k] || {};
+    // when each question was first answered (server time): shows which subject the student started with
+    const firstAns = q => { if (!S.fa[q]) S.fa[q] = Date.now() - offset; };
     S.exits = Array.isArray(S.exits) ? S.exits : [];
     const MAXX = P.max_exits || 0;
     let serverExits = P.exits || 0;
@@ -161,8 +163,8 @@
       if (i < 0 || i >= Q.length) return;
       cur = i; S.seen[Q[cur].qno] = true; touch(); drawAll();
     }
-    function saveNext() { const q = Q[cur].qno; if (sel) S.ans[q] = sel; else delete S.ans[q]; S.mark[q] = false; touch(); next(); }
-    function saveMark() { const q = Q[cur].qno; if (!sel) { toast("Choose an answer first, or use Mark for Review & Next."); return; } S.ans[q] = sel; S.mark[q] = true; touch(); next(); }
+    function saveNext() { const q = Q[cur].qno; if (sel) { S.ans[q] = sel; firstAns(q); } else delete S.ans[q]; S.mark[q] = false; touch(); next(); }
+    function saveMark() { const q = Q[cur].qno; if (!sel) { toast("Choose an answer first, or use Mark for Review & Next."); return; } S.ans[q] = sel; firstAns(q); S.mark[q] = true; touch(); next(); }
     function markNext() { S.mark[Q[cur].qno] = true; touch(); next(); }
     function clearResp() { sel = ""; delete S.ans[Q[cur].qno]; touch(); drawAnswer(); drawPalette(); }
     function next() { if (cur < Q.length - 1) go(cur + 1); else { drawPalette(); drawAnswer(); } }

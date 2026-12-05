@@ -3285,6 +3285,23 @@ Chapter: Laws of Motion` });
       h("tbody", {}, a.subjects.map(sub => { const tp = subTop(sub), mx = (a.subject_max || {})[sub] || 0;
         return h("tr", {}, h("td", {}, h("b", {}, cap(sub))), h("td", { class: "num" }, mx), h("td", { class: "num" }, a.subject_avg[sub]), h("td", { class: "num" }, mx ? `${Math.round((a.subject_avg[sub] / mx) * 100)}%` : "—"),
           h("td", { class: "num" }, h("b", {}, tp.subjects[sub] ?? 0)), h("td", {}, tp.name || tp.roll)); }))))) : null;
+    // online tests: which subject each student started with, from when they first answered a question in each subject
+    const fmtMin = sec => (sec == null ? "—" : sec < 60 ? `${sec}s` : sec < 3600 ? `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, "0")}s` : `${Math.floor(sec / 3600)}h ${String(Math.floor((sec % 3600) / 60)).padStart(2, "0")}m`);
+    const O = a.order;
+    const orderCard = O ? h("div", { class: "card" }, h("div", { class: "head" }, h("div", {}, h("h2", {}, "Which subject students started with"),
+        h("p", { class: "small muted", style: "margin:2px 0 0" }, O.recorded
+          ? `From the moment each student first answered a question in each subject. Recorded for ${O.recorded} of ${a.students.length} students.`
+          : "Recorded for online tests taken from now on. Students who wrote this test before the update have no order saved."))),
+      O.recorded ? h("div", { class: "tablebox" }, h("table", {}, h("thead", {}, h("tr", {}, ["Started with", "Students", "Average total", ...O.subjects.map(x => `${cap(x)} avg`)].map((x, i) => h("th", { class: i ? "num" : "" }, x)))),
+        h("tbody", {}, O.groups.slice().sort((x, y) => y.n - x.n).map(g => h("tr", {}, h("td", {}, h("b", {}, cap(g.start))),
+          h("td", { class: "num" }, `${g.n} (${Math.round((g.n / O.recorded) * 100)}%)`), h("td", { class: "num" }, h("b", {}, g.avg_total)),
+          ...O.subjects.map(x => h("td", { class: "num" }, g.avg_subjects[x] ?? "—"))))))) : null,
+      O.recorded ? h("details", { style: "margin-top:12px" }, h("summary", {}, h("b", {}, "Each student's order"), h("span", { class: "small muted" }, ` · ${O.recorded} students, highest marks first`)),
+        h("div", { class: "tablebox", style: "margin-top:10px" }, h("table", {}, h("thead", {}, h("tr", {}, ["Name", "Roll", "Order", "Switches", "Total", ...O.subjects.map(x => `${cap(x).slice(0, 4)}. time`)].map((x, i) => h("th", { class: i >= 3 ? "num" : "" }, x)))),
+          h("tbody", {}, sorted.filter(st => O.students[st.student_id]).map(st => { const o = O.students[st.student_id];
+            return h("tr", { tabindex: 0, onclick: () => (location.hash = `#/report/${t.id}/${st.student_id}`) }, h("td", {}, st.name), h("td", { class: "mono" }, st.roll),
+              h("td", {}, o.seq.map(cap).join(" → ")), h("td", { class: "num", title: "How often the student moved between subjects while answering" }, o.switches), h("td", { class: "num" }, h("b", {}, st.total)),
+              ...O.subjects.map(x => h("td", { class: "num" }, fmtMin(o.time[x])))); }))))) : null) : null;
     const hardest = a.questions.slice().sort((x, y) => x.right / x.n - y.right / y.n).slice(0, 10);
     if (a.keyCount < a.total_questions) body.append(h("p", { class: "pill warn", style: "padding:8px 12px;border-radius:6px;white-space:normal" }, `The answer key has ${a.keyCount} of ${a.total_questions} answers. Marks count only keyed questions.`));
     const statsRow = h("div", { class: "stats" }, h("div", { class: "stat" }, h("b", {}, `${a.students.length} / ${a.expected}`), h("span", {}, "Sheets read")),
@@ -3293,7 +3310,7 @@ Chapter: Laws of Motion` });
         h("div", { class: "stat" }, h("b", {}, sorted[Math.floor(sorted.length / 2)].total), h("span", {}, "Median")));
     if (part === "analysis") {
       body.append(statsRow,
-      ...(subjectCard ? [subjectCard] : []),
+      ...(subjectCard ? [subjectCard] : []), ...(orderCard ? [orderCard] : []),
       h("div", { class: multi ? "stack" : "grid3" }, groupTable("Zones", a.by_zone), groupTable("Campuses", a.by_campus), groupTable("Batches", a.by_batch)),
       h("div", { class: "card" }, h("h2", {}, "Questions with the fewest right answers"), h("div", { class: "bars" }, hardest.map(q => {
         const pct = Math.round(q.right / q.n * 100);

@@ -1043,3 +1043,8 @@ tr.muted td{opacity:.6}
 .pr-ch-body { padding: 0 2px 12px 70px }
 @media (max-width: 600px) { .pr-ch-body { padding-left: 0 } .pr-ch-h .btn { padding: 6px 10px } }
 .pr-chrow.mid .pr-ch-pc { border-color: var(--gold) }
+
+/* generator forms (other ways to ask the same concept) */
+.tpl-forms { display: grid; gap: 12px }
+.tpl-form { display: grid; gap: 8px; border: 1px solid var(--line); border-left: 4px solid var(--gold); border-radius: 10px; padding: 12px; background: var(--sunk) }
+.tpl-form .row > .f { flex: 1 1 140px; min-width: 0 }

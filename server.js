@@ -1494,8 +1494,17 @@ function cleanTemplate(b) {
     wrongs: (Array.isArray(b.wrongs) ? b.wrongs : []).slice(0, 6).map(w => strMax(w, 2000, "A wrong option").trim()), unit: str(b.unit, 30).trim(),
     decimals: Math.max(0, Math.min(4, Number.isFinite(+b.decimals) ? +b.decimals : 2)), condition: strMax(b.condition, 2000, "The condition").trim(),
     placeChosen: !!b.placeChosen };   // chapter/subtopic confirmed by a person (may be new, not yet in the bank)
+  // Forms 2-4: other ways of asking the same concept; boxes left blank are taken from Form 1
+  const forms = (Array.isArray(b.forms) ? b.forms : []).slice(0, 4).map((f, i) => ({ text: str(f && f.text, 8000), answer: strMax(f && f.answer, 2000, `Form ${i + 2}'s answer formula`).trim(),
+    wrongs: (Array.isArray(f && f.wrongs) ? f.wrongs : []).slice(0, 3).map(w => strMax(w, 2000, `A wrong option of Form ${i + 2}`).trim()), unit: str(f && f.unit, 30).trim(),
+    decimals: f && f.decimals !== "" && f.decimals != null && Number.isFinite(+f.decimals) ? Math.max(0, Math.min(4, +f.decimals)) : "", solution: str(f && f.solution, 12000) }))
+    .filter(f => [f.text, f.answer, f.solution, ...f.wrongs].some(x => String(x || "").trim()));
+  if (forms.length > 3) bad("A generator can have at most 4 forms.");
+  if (forms.length) spec.forms = forms;
   const errs = TPL.check(spec); if (errs.length) bad(errs[0]);
   try { TPL.make(spec); } catch (e) { bad("This template can't make a question yet: " + e.message); }
+  // every form must be able to make at least one question
+  if (spec.forms) TPL.formsOf(spec).forEach((_, i) => { try { TPL.make(spec, { form: i }); } catch (e) { bad(`Form ${i + 1} can't make a question: ${e.message.replace(/^Form \d+: /, "")}`); } });
   const image = str(b.image, 3_000_000);
   if (image && !/^data:image\/(png|jpeg|webp);base64,/.test(image) && !/^\/qimg\/[0-9a-f]+\.(webp|jpg|png)$/.test(image)) bad("Picture must be PNG, JPG or WEBP.");
   return { spec, image, title: str(b.title, 120).trim() || bad("Give the template a short name, e.g. Projectile – maximum height."),
@@ -1511,7 +1520,7 @@ app.get("/api/templates", auth, admin, wrap(async req => {
   const rows = (await qa(`SELECT * FROM templates WHERE ${w.join(" AND ")} ORDER BY subject, chapter, title`, ...a)).map(tplOut);
   const uses = new Map((await qa(`SELECT q.tpl_id, COUNT(DISTINCT q.id) AS made, COUNT(DISTINCT tq.test_id) AS papers FROM questions q LEFT JOIN test_questions tq ON tq.question_id=q.id
                                    WHERE q.tpl_id IS NOT NULL GROUP BY q.tpl_id`)).map(r => [r.tpl_id, r]));
-  rows.forEach(r => { const u = uses.get(r.id) || {}; r.made = Number(u.made || 0); r.papers = Number(u.papers || 0); r.variety = TPL.variety(r.spec); });
+  rows.forEach(r => { const u = uses.get(r.id) || {}; r.made = Number(u.made || 0); r.papers = Number(u.papers || 0); const vi = TPL.varietyInfo(r.spec); r.variety = vi.total; r.variety_sets = vi.sets; r.variety_forms = vi.forms; });
   const chapters = await qa("SELECT subject, chapter, COUNT(*) AS n FROM templates WHERE COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter ORDER BY chapter");
   return { rows, chapters };
 }));
@@ -1574,20 +1583,23 @@ app.post("/api/templates/delete", auth, central, wrap(async req => {
 app.post("/api/templates/:id/make", auth, central, wrap(async req => {
   const t = tplOut((await q1("SELECT * FROM templates WHERE id=? AND COALESCE(hidden,0)=0", req.params.id)) || bad("Template not found."));
   const count = Math.max(1, Math.min(50, Number((req.body || {}).count) || 1)), testId = Number((req.body || {}).test_id) || 0;
-  const avoid = new Set((await qa(testId
-    ? `SELECT DISTINCT q.tpl_vals FROM questions q JOIN test_questions tq ON tq.question_id=q.id WHERE q.tpl_id=? AND tq.test_id IN
-         (SELECT tb2.test_id FROM test_batches tb2 WHERE tb2.batch_id IN (SELECT batch_id FROM test_batches WHERE test_id=?))`
-    : "SELECT tpl_vals FROM questions WHERE tpl_id=? AND ?=0", t.id, testId)).map(r => r.tpl_vals));
+  // numbers these batches already had are not given again (in any form); otherwise a set may come back in a form not made yet
+  const avoid = new Set(testId
+    ? (await qa(`SELECT DISTINCT q.tpl_vals FROM questions q JOIN test_questions tq ON tq.question_id=q.id WHERE q.tpl_id=? AND tq.test_id IN
+         (SELECT tb2.test_id FROM test_batches tb2 WHERE tb2.batch_id IN (SELECT batch_id FROM test_batches WHERE test_id=?))`, t.id, testId)).map(r => r.tpl_vals)
+    : []);
+  const formSeen = {};
+  for (const r of await qa("SELECT tpl_vals, COALESCE(tpl_form,0) AS f FROM questions WHERE tpl_id=?", t.id)) { avoid.add(`${r.tpl_vals}#f${r.f}`); formSeen[r.f] = (formSeen[r.f] || 0) + 1; }
   const made = [];
   for (let i = 0; i < count; i++) {
-    let v; try { v = TPL.make(t.spec, { avoid }); } catch (e) { if (!made.length) bad(e.message); break; }
-    avoid.add(v.key); made.push(v);
+    let v; try { v = TPL.make(t.spec, { avoid, formSeen }); } catch (e) { if (!made.length) bad(e.message); break; }
+    avoid.add(`${v.key}#f${v.form}`); if (testId) avoid.add(v.key); formSeen[v.form] = (formSeen[v.form] || 0) + 1; made.push(v);
   }
   const ids = await tx(async () => {
     const out = [];
-    for (const v of made) out.push(await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, v.text, t.image, JSON.stringify(v.options || []), v.answer, v.solution,
-        req.user.id, "", "Template: " + t.title, "", "portal", "", t.id, v.key));
+    for (const v of made) out.push(await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals, tpl_form)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, v.text, t.image, JSON.stringify(v.options || []), v.answer, v.solution,
+        req.user.id, "", "Template: " + t.title, "", "portal", "", t.id, v.key, v.form || 0));
     return out;
   });
   return { ids, made: ids.length, asked: count };
@@ -1825,7 +1837,7 @@ async function genEvents(studentIds, published) {
   const tests = await qa(`SELECT t.* FROM tests t WHERE ${published ? "t.published=1 AND " : ""}EXISTS (SELECT 1 FROM results r WHERE r.test_id=t.id AND ${inList("r.student_id", studentIds)})
                           AND EXISTS (SELECT 1 FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=t.id AND q.tpl_id IS NOT NULL)`);
   for (const t of tests) {
-    const linked = new Map((await qa(`SELECT tq.qno, q.tpl_id, q.tpl_vals FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=? AND q.tpl_id IS NOT NULL`, t.id)).map(r => [r.qno, r]));
+    const linked = new Map((await qa(`SELECT tq.qno, q.tpl_id, q.tpl_vals, COALESCE(q.tpl_form,0) AS tpl_form FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=? AND q.tpl_id IS NOT NULL`, t.id)).map(r => [r.qno, r]));
     const at = Date.parse(t.test_date || "") || Date.parse(String(t.created_at || "").replace(" ", "T") + "Z") || 0;
     const { scored } = await scoredCached(t);
     for (const s of scored) {
@@ -1833,7 +1845,7 @@ async function genEvents(studentIds, published) {
       for (const d of s.detail) {
         const q = linked.get(d.q);
         if (!q || ["dropped", "nokey", "badkey"].includes(d.result)) continue;
-        out.push({ student_id: Number(s.student_id), tpl_id: q.tpl_id, ok: okRes(d.result), at, origin: `t${t.id}.${d.q}`, vals: q.tpl_vals || "" });
+        out.push({ student_id: Number(s.student_id), tpl_id: q.tpl_id, ok: okRes(d.result), at, origin: `t${t.id}.${d.q}`, vals: q.tpl_vals || "", form: Number(q.tpl_form) || 0 });
       }
     }
   }
@@ -1841,12 +1853,12 @@ async function genEvents(studentIds, published) {
   const ids = [...new Set(prs.flatMap(p => JSON.parse(p.qids)))];
   const qs = new Map();
   for (let i = 0; i < ids.length; i += 500)
-    for (const q of await qa(`SELECT id, qtype, answer, tpl_id, tpl_vals FROM questions WHERE ${inList("id", ids.slice(i, i + 500))} AND tpl_id IS NOT NULL`)) qs.set(q.id, q);
+    for (const q of await qa(`SELECT id, qtype, answer, tpl_id, tpl_vals, COALESCE(tpl_form,0) AS tpl_form FROM questions WHERE ${inList("id", ids.slice(i, i + 500))} AND tpl_id IS NOT NULL`)) qs.set(q.id, q);
   for (const p of prs) {
     const a = JSON.parse(p.answers || "{}");
     for (const id of JSON.parse(p.qids)) {
       const q = qs.get(id); if (!q) continue;
-      out.push({ student_id: Number(p.student_id), tpl_id: q.tpl_id, ok: practiceMark(q, a[id]) === "correct", at: Number(p.submitted_at), origin: `p${p.id}.${id}`, vals: q.tpl_vals || "" });
+      out.push({ student_id: Number(p.student_id), tpl_id: q.tpl_id, ok: practiceMark(q, a[id]) === "correct", at: Number(p.submitted_at), origin: `p${p.id}.${id}`, vals: q.tpl_vals || "", form: Number(q.tpl_form) || 0 });
     }
   }
   return out.sort((a, b) => a.at - b.at);
@@ -1930,6 +1942,9 @@ async function syncRetries(studentId) {
     else if (r.state === "due") { r.streak++; if (r.streak >= 2) r.state = "mastered"; else r.due_at = e.at + 3 * DAY; }
     changed.add(e.tpl_id);
   }
+  // forms of each generator this student has met, and the form of their last wrong answer (not stored: worked out each time)
+  for (const r of rows.values()) { r.formSeen = {}; r.wrongForm = null; }
+  for (const e of evs) { const r = rows.get(e.tpl_id); if (!r) continue; r.formSeen[e.form || 0] = (r.formSeen[e.form || 0] || 0) + 1; if (!e.ok) r.wrongForm = e.form || 0; }
   for (const k of changed) {
     const r = rows.get(k);
     if (r.id) await run("UPDATE retries SET state=?, due_at=?, streak=?, misses=?, seen=?, done=?, updated_at=? WHERE id=?", r.state, r.due_at, r.streak, r.misses, r.seen, r.done, now, r.id);
@@ -1961,15 +1976,23 @@ app.post("/api/my/retries/practice", auth, wrap(async req => {
     const t = await q1("SELECT * FROM templates WHERE id=? AND COALESCE(hidden,0)=0", r.tpl_id); if (!t) continue;
     const seen = new Set(JSON.parse(r.seen));
     // an existing version not met before and not in a paper that is still to be written; otherwise make a fresh one
-    const pool = (await qa(`SELECT q.id, q.tpl_vals FROM questions q WHERE q.tpl_id=? AND COALESCE(q.hidden,0)=0
+    const T = tplOut(t), nForms = TPL.formsOf(T.spec).length;
+    // forms: the one met least comes first, and the one got wrong last time comes after the others
+    const rank = f => (Number(r.formSeen && r.formSeen[f]) || 0) + (nForms > 1 && f === r.wrongForm ? 0.5 : 0);
+    const pool = (await qa(`SELECT q.id, q.tpl_vals, COALESCE(q.tpl_form,0) AS f FROM questions q WHERE q.tpl_id=? AND COALESCE(q.hidden,0)=0
                               AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=q.id AND x.published=0)`, t.id))
-      .filter(q => !seen.has(q.tpl_vals));
-    if (pool.length) { qids.push(pool[Math.floor(Math.random() * pool.length)].id); continue; }
-    const T = tplOut(t);
-    let v; try { v = TPL.make(T.spec, { avoid: seen }); } catch (e) { continue; }
-    qids.push(await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, T.subject, T.chapter, T.topic, T.qtype, T.difficulty, v.text, T.image, JSON.stringify(v.options || []), v.answer, v.solution,
-      null, "", "Template: " + T.title, "", "portal", "", T.id, v.key));
+      .filter(q => !seen.has(q.tpl_vals) && Number(q.f) < nForms);
+    let v = null;
+    try { v = TPL.make(T.spec, { avoid: seen, formSeen: r.formSeen, preferNot: r.wrongForm }); } catch (e) { v = null; }
+    // an existing version is used first, unless only a new one can give a better form
+    if (pool.length) {
+      const best = Math.min(...pool.map(q => rank(Number(q.f))));
+      if (!v || best <= rank(v.form)) { const top = pool.filter(q => rank(Number(q.f)) === best); qids.push(top[Math.floor(Math.random() * top.length)].id); continue; }
+    }
+    if (!v) continue;
+    qids.push(await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals, tpl_form)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, T.subject, T.chapter, T.topic, T.qtype, T.difficulty, v.text, T.image, JSON.stringify(v.options || []), v.answer, v.solution,
+      null, "", "Template: " + T.title, "", "portal", "", T.id, v.key, v.form || 0));
   }
   if (!qids.length) bad("These questions can't be made right now.");
   return { id: await insert("INSERT INTO practice (student_id, created_at, title, qids, kind) VALUES (?,?,?,?,?)", req.user.id, now, "Error bank – retry with new numbers", JSON.stringify(qids.sort(() => Math.random() - 0.5)), "retry") };

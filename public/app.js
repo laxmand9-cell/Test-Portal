@@ -1508,9 +1508,9 @@
   // the wrong options. The portal makes a fresh version whenever one is needed; versions used in papers are saved
   // as ordinary Portal-bank questions.
   const TPL_TYPES = [["single", "Single correct (options made automatically)"], ["integer", "Integer answer"], ["decimal", "Decimal answer"]];
-  function tplSample(spec, image) {
+  function tplSample(spec, image, form) {
     try {
-      const v = window.TPL.make(spec);
+      const v = window.TPL.make(spec, form == null ? {} : { form });
       return h("div", { class: "tpl-sample" },
         h("div", { style: "white-space:pre-wrap" }, v.text), image ? h("img", { src: image, alt: "Diagram", class: "qprev-img" }) : null,
         v.options ? h("div", { class: "qprev-opts" }, v.options.map((o, i) => h("div", { class: "tpl-opt" + ("ABCD"[i] === v.answer ? " right" : "") }, h("b", {}, `(${"ABCD"[i]}) `), o))) : null,
@@ -1520,17 +1520,30 @@
     } catch (e) { return h("p", { class: "err small" }, "⚠ " + e.message); }
   }
   const tplVariety = n => (n >= 1e6 ? "1,000,000+" : n.toLocaleString("en-IN"));
+  // "50 number sets × 3 forms = 150" for a generator with forms, else just the number
+  const tplCount = (total, sets, forms) => (forms > 1 && sets ? `${tplVariety(sets)} number sets × ${forms} forms = ${tplVariety(total)}` : tplVariety(total));
+  const tplCountOf = spec => { const v = window.TPL.varietyInfo(spec); return tplCount(v.total, v.sets, v.forms); };
   // ---- generators written in Word (tables) or as text (pasted): "Label: value" parts
   const GEN_LABELS = { name: "title", title: "title", subject: "subject", chapter: "chapter", topic: "topic", level: "difficulty", difficulty: "difficulty", type: "qtype", questiontype: "qtype",
     question: "text", numbersthatchange: "vars", numbers: "vars", variables: "vars", workedoutvalues: "calcs", workedout: "calcs", calculations: "calcs",
-    answerformula: "answer", answer: "answer", unit: "unit", roundto: "decimals", decimals: "decimals", decimalplaces: "decimals",
+    answerformula: "answer", answer: "answer", unit: "unit", roundto: "decimals", round: "decimals", decimals: "decimals", decimalplaces: "decimals",
     wrongoption: "wrong", wrongoption1: "wrong1", wrongoption2: "wrong2", wrongoption3: "wrong3", wrongoptions: "wrongs", condition: "condition", solution: "solution" };
   const genKey = l => GEN_LABELS[String(l || "").toLowerCase().replace(/[^a-z0-9]/g, "")];
   // Word's own equations come through with escaped braces; turn \{u\} back into {u}
   const unBrace = t => String(t || "").replace(/\\\{\s*(=?[^{}\\]*?)\s*\\\}/g, "{$1}");
+  // rows after a "Form 2" (3, 4) heading belong to that form; numbers, worked values and condition stay shared
+  const FORM_KEYS = new Set(["text", "answer", "unit", "decimals", "wrong", "wrong1", "wrong2", "wrong3", "wrongs", "solution"]);
+  const formHead = l => { const m = /^\s*form\s*([1-4])\b/i.exec(String(l || "")); return m ? Number(m[1]) - 1 : null; };
   function genFromPairs(pairs) {
-    const g = {};
-    for (const [label, value] of pairs) { const k = genKey(label); if (k && String(value || "").trim()) g[k] = (g[k] ? g[k] + "\n" : "") + String(value).trim(); }
+    const g = {}, fg = [];
+    let form = 0;
+    for (const [label, value] of pairs) {
+      const fh = formHead(label);
+      if (fh != null && !genKey(label)) { form = fh; if (form && !fg[form]) fg[form] = {}; continue; }
+      const k = genKey(label); if (!k || !String(value || "").trim()) continue;
+      const tgt = form && FORM_KEYS.has(k) ? fg[form] : g;
+      tgt[k] = (tgt[k] ? tgt[k] + "\n" : "") + String(value).trim();
+    }
     if (!g.text && !g.answer && !g.title) return null;
     const num = x => { const v = Number(String(x).trim()); return Number.isFinite(v) ? v : null; };
     const vars = String(g.vars || "").split(/\n|;/).map(l => l.trim()).filter(Boolean).map(l => {
@@ -1546,7 +1559,11 @@
     const subj = /chem/i.test(g.subject) ? "Chemistry" : /math/i.test(g.subject) ? "Mathematics" : "Physics";
     return { title: (g.title || "").trim(), subject: subj, chapter: (g.chapter || "").trim(), topic: (g.topic || "").trim(), difficulty: level, image: "",
       qtype, text: unBrace(g.text), solution: unBrace(g.solution), vars, calcs, answer: (g.answer || "").trim(), wrongs, unit: (g.unit || "").trim(),
-      decimals: Math.max(0, Math.min(4, parseInt(g.decimals, 10) >= 0 ? parseInt(g.decimals, 10) : 2)), condition: (g.condition || "").trim() };
+      decimals: Math.max(0, Math.min(4, parseInt(g.decimals, 10) >= 0 ? parseInt(g.decimals, 10) : 2)), condition: (g.condition || "").trim(),
+      forms: fg.slice(1).filter(Boolean).map(f => ({ text: unBrace(f.text || ""), answer: (f.answer || "").trim(), unit: (f.unit || "").trim(), solution: unBrace(f.solution || ""),
+        decimals: parseInt(f.decimals, 10) >= 0 ? Math.min(4, parseInt(f.decimals, 10)) : "",
+        wrongs: [f.wrong1, f.wrong2, f.wrong3, ...String(f.wrong || f.wrongs || "").split("\n")].map(x => String(x || "").trim()).filter(Boolean).slice(0, 3) }))
+        .filter(f => [f.text, f.answer, f.solution, ...f.wrongs].some(Boolean)).slice(0, 3) };
   }
   // text: generators separated by --- lines (or a new "Name:" line); a label starts a part, following lines continue it
   function genFromText(src) {
@@ -1555,6 +1572,7 @@
     for (const raw of String(src || "").replace(/\r/g, "").split("\n")) {
       const line = raw.replace(/^\s*[*#>-]+\s+(?=\S)/, "").replace(/\*\*/g, "");
       if (/^\s*(-{3,}|={3,}|_{3,})\s*$/.test(line)) { done(); continue; }
+      if (/^\s*form\s*[1-4]\s*:?\s*$/i.test(line)) { if (cur) pairs.push(cur); cur = null; pairs.push([line.replace(/:/, "").trim(), ""]); continue; }
       const m = /^\s*([A-Za-z][A-Za-z0-9 \-]{1,30}?)\s*:\s*(.*)$/.exec(line);
       if (m && genKey(m[1])) {
         if (genKey(m[1]) === "title" && pairs.length + (cur ? 1 : 0) > 2) done();
@@ -1675,7 +1693,8 @@
             h("div", { class: "bk-meta small" }, h("b", {}, `${i + 1}. ${g.title || "(no name)"}`), ` · ${g.subject}${g.chapter ? " · " + g.chapter : ""} · ${TPL_TYPES.find(x => x[0] === g.qtype)[1].replace(/ \(.*/, "")} · ${g.difficulty}`),
             g.errs.length ? h("p", { class: "err small", style: "margin:4px 0" }, "⚠ " + g.errs.join("; ")) : h("div", {},
               h("div", { class: "small place-row" }, h("b", {}, "Bank chapter & subtopic: "), placePick(g, rows), g._was && g._was !== `${g.chapter}${g.topic ? " / " + g.topic : ""}` ? h("span", { class: "muted" }, ` (file said: ${g._was})`) : null),
-              h("p", { class: "small muted", style: "margin:2px 0" }, `${tplVariety(window.TPL.variety(g))} versions possible. One sample:`), tplSample(g, g.image || "")))));
+              h("p", { class: "small muted", style: "margin:2px 0" }, `${tplCountOf(g)} versions possible. One sample${(g.forms || []).length ? " of each form" : ""}:`),
+                ...window.TPL.formsOf(g).map((_, k, all) => h("div", {}, all.length > 1 ? h("b", { class: "small" }, `Form ${k + 1}`) : null, tplSample(g, g.image || "", all.length > 1 ? k : null)))))));
         saveBtn.hidden = !okN; saveBtn.textContent = `Save ${okN} generator${okN === 1 ? "" : "s"}`;
       }
       saveBtn.onclick = async () => {
@@ -1725,7 +1744,7 @@
               dupOf.has(t.id) ? h("span", { class: "pill warn", style: "margin-left:6px", title: "Same question, numbers and answer as another generator" }, `duplicate of “${dupOf.get(t.id)}”`) : null)),
             h("div", { class: "row shrink" }, h("a", { class: "btn small ghost", href: `#/templates/${t.id}` }, "Edit"), h("button", { class: "btn small", type: "button", onclick: () => makeBox(t) }, "Make versions"),
               h("button", { class: "btn small ghost danger-t", type: "button", "aria-label": `Delete ${t.title}`, onclick: () => delBox([t]) }, "Delete"))),
-          h("p", { class: "small tpl-stats" }, `${tplVariety(t.variety)} different versions possible · ${t.made} made so far · used in ${t.papers} paper${t.papers === 1 ? "" : "s"}`),
+          h("p", { class: "small tpl-stats" }, `${tplCount(t.variety, t.variety_sets, t.variety_forms)} different versions possible · ${t.made} made so far · used in ${t.papers} paper${t.papers === 1 ? "" : "s"}`),
           h("div", { class: "tpl-sample-h small muted" }, "A sample version:"), tplSample(t.spec, t.image)))
         : h("div", { class: "card" }, h("p", { class: "empty" }, "No generators yet. A generator is one question whose numbers change every time it is used. Easiest: Upload from Word (download the Word file, fill it, upload it). Or press New generator.")));
     }
@@ -1833,6 +1852,28 @@
     const wrongs = [0, 1, 2].map(i => h("input", { class: "mono", value: (S.wrongs || [])[i] || "", placeholder: ["e.g. u^2/(2*g)   (forgot sin)", "e.g. (u*cos(theta))^2/(2*g)   (used cos)", "e.g. (u*sin(theta))^2/g   (forgot the 2)"][i], "aria-label": `Wrong option ${i + 1}` }));
     let image = t.image || "";
     const vars = (S.vars || []).map(v => Object.assign({}, v)), calcs = (S.calcs || []).map(c => Object.assign({}, c));
+    // Forms 2-4: the same concept asked another way. Boxes left blank are taken from Form 1 (the question above).
+    const forms = (S.forms || []).map(f => ({ text: f.text || "", answer: f.answer || "", wrongs: [0, 1, 2].map(i => (f.wrongs || [])[i] || ""), unit: f.unit || "", decimals: f.decimals ?? "", solution: f.solution || "" }));
+    const formBox = h("div", { class: "tpl-forms" });
+    function drawForms() {
+      const single = qtype.value === "single";
+      const inp = (f, k, ph, cls, i) => { const el = h(k === "text" || k === "solution" ? "textarea" : "input", { class: cls || "", rows: k === "text" ? 3 : 2, placeholder: ph, "aria-label": `Form ${i + 2} ${k}`,
+        oninput: e => { f[k] = e.target.value; preview(); } }); el.value = f[k] ?? ""; return el; };
+      formBox.replaceChildren(h("div", {}, h("b", {}, "Other ways to ask (forms)"),
+          h("p", { class: "small muted", style: "margin:2px 0 6px" }, "Up to 3 more forms of the same concept, e.g. find L from ω and C instead of ω from L and C. They share the numbers, worked-out values and condition above. A box left blank is taken from Form 1 (the question above).")),
+        ...forms.map((f, i) => h("div", { class: "tpl-form" },
+          h("div", { class: "row", style: "align-items:center" }, h("b", { style: "flex:1" }, `Form ${i + 2}`),
+            h("button", { class: "link danger", type: "button", onclick: () => { forms.splice(i, 1); drawForms(); preview(); } }, "Remove form")),
+          h("label", { class: "f" }, "Question", inp(f, "text", "e.g. An LC circuit with C = {C} μF oscillates at ω = {=w} rad/s. Find L.", "", i)),
+          h("div", { class: "row" }, h("label", { class: "f" }, "Answer formula", inp(f, "answer", "blank = same as Form 1", "mono", i)),
+            single ? h("label", { class: "f" }, "Unit", inp(f, "unit", "blank = Form 1's", "", i)) : null,
+            h("label", { class: "f" }, "Round to", (() => { const sel = h("select", { "aria-label": `Form ${i + 2} rounding`, onchange: e => { f.decimals = e.target.value; preview(); } },
+              h("option", { value: "" }, "Same as Form 1"), [0, 1, 2, 3, 4].map(d => h("option", { value: d }, `${d} decimal place${d === 1 ? "" : "s"}`))); sel.value = String(f.decimals ?? ""); return sel; })())),
+          single ? h("div", { style: "display:grid;gap:6px" }, h("span", { class: "small muted" }, "Wrong options (left blank: made automatically for this form's answer)"),
+            ...[0, 1, 2].map(k => { const el = h("input", { class: "mono", placeholder: `Wrong ${k + 1}`, "aria-label": `Form ${i + 2} wrong ${k + 1}`, oninput: e => { f.wrongs[k] = e.target.value; preview(); } }); el.value = f.wrongs[k] || ""; return el; })) : null,
+          h("label", { class: "f" }, "Solution", inp(f, "solution", "blank = Form 1's solution", "", i)))),
+        forms.length < 3 ? h("button", { class: "btn small ghost", type: "button", onclick: () => { forms.push({ text: "", answer: "", wrongs: ["", "", ""], unit: "", decimals: "", solution: "" }); drawForms(); } }, "+ Add another form") : null);
+    }
     const varBody = h("tbody"), calcBody = h("tbody");
     const cell = (obj, k, ph, cls) => h("input", { value: obj[k] ?? "", placeholder: ph, class: cls || "", "aria-label": k, oninput: e => { obj[k] = e.target.value; preview(); } });
     function drawVars() {
@@ -1856,7 +1897,8 @@
     const spec = () => ({ qtype: qtype.value, text: text.value, solution: solution.value,
       vars: vars.map(v => ({ name: String(v.name || "").trim(), from: v.from === "" ? null : v.from, to: v.to === "" ? null : v.to, step: v.step || 1, list: v.list || "" })).filter(v => v.name),
       calcs: calcs.filter(c => String(c.name || "").trim() || String(c.formula || "").trim()).map(c => ({ name: String(c.name || "").trim(), formula: c.formula || "" })),
-      answer: answer.value, wrongs: wrongs.map(w => w.value), unit: unit.value, decimals: Number(decimals.value), condition: condition.value });
+      answer: answer.value, wrongs: wrongs.map(w => w.value), unit: unit.value, decimals: Number(decimals.value), condition: condition.value,
+      forms: forms.filter(f => [f.text, f.answer, f.solution, ...f.wrongs].some(x => String(x || "").trim())).map(f => Object.assign({}, f, { wrongs: f.wrongs.slice() })) });
     const prevBox = h("div", { class: "tpl-prev" }), wrongBox = h("div", { style: "display:grid;gap:6px" }), unitField = field("Unit (shown with options)", unit);
     let pt;
     function preview() {
@@ -1865,15 +1907,18 @@
         wrongBox.hidden = qtype.value !== "single"; unitField.hidden = qtype.value !== "single";
         const sp = spec(), errs = window.TPL.check(sp);
         if (errs.length) { show(prevBox, h("div", { class: "qprev-h" }, "Sample versions"), h("ul", { class: "err small" }, errs.map(x => h("li", {}, x)))); return; }
-        const n = window.TPL.variety(sp);
-        show(prevBox, h("div", { class: "row", style: "align-items:center" }, h("div", { class: "qprev-h", style: "flex:1;margin:0" }, `3 sample versions · about ${tplVariety(n)} different versions possible`),
+        const vi = window.TPL.varietyInfo(sp), n = vi.total, nf = window.TPL.formsOf(sp).length;
+        show(prevBox, h("div", { class: "row", style: "align-items:center" }, h("div", { class: "qprev-h", style: "flex:1;margin:0" }, `${nf > 1 ? "A sample of each form" : "3 sample versions"} · about ${tplCount(n, vi.sets, vi.forms)} different versions possible`),
             h("button", { class: "btn small ghost", type: "button", onclick: preview }, "↻ New samples")),
-          ...[1, 2, 3].map(k => h("div", { class: "tpl-prev-one" }, h("b", { class: "small" }, `Version ${k}`), tplSample(sp, image))),
+          vi.forms < nf ? h("p", { class: "small warn-t" }, `${nf - vi.forms} form${nf - vi.forms === 1 ? "" : "s"} can't make a question yet; see below.`) : null,
+          ...(nf > 1 ? window.TPL.formsOf(sp).map((_, k) => h("div", { class: "tpl-prev-one" }, h("b", { class: "small" }, `Form ${k + 1}`), tplSample(sp, image, k)))
+            : [1, 2, 3].map(k => h("div", { class: "tpl-prev-one" }, h("b", { class: "small" }, `Version ${k}`), tplSample(sp, image)))),
           n < 10 ? h("p", { class: "small warn-t" }, "Only a few different versions are possible. Widen the ranges for more variety.") : null);
       }, 300);
     }
     for (const f of [text, solution, answer, unit, condition, ...wrongs]) f.addEventListener("input", preview);
     [decimals, qtype].forEach(f => f.addEventListener("change", preview));
+    qtype.addEventListener("change", drawForms);
     let lastField = text;
     [text, solution].forEach(f => f.addEventListener("focus", () => (lastField = f)));
     const err = h("p", { class: "err small" });
@@ -1908,13 +1953,13 @@
             (wrongBox.append(h("b", {}, "Wrong options: formulas for common mistakes"), ...wrongs), wrongBox),
             field("Condition (optional)", condition, "A version is used only when this works out above 0. E.g. v - u (v bigger than u), or 1 - x (x below 1)."),
             h("label", { class: "f" }, "Solution (optional)", h("span", { class: "h no-math" }, "Use {u} and {= formula} here too."), solution),
-            help, err,
+            formBox, help, err,
             h("div", { class: "row" }, saveBtn, h("a", { class: "btn ghost", href: "#/templates" }, "Cancel"), isNew ? null : h("span", { style: "flex:1" }),
               isNew ? null : h("button", { class: "link danger-link", type: "button", onclick: e => {
                 const btn = e.currentTarget; if (btn.dataset.sure !== "1") { btn.dataset.sure = "1"; btn.textContent = "Press again to delete"; return; }
                 DEL(`/api/templates/${id}`).then(() => { toast("Generator deleted"); location.hash = "#/templates"; }).catch(x => toast(x.message)); } }, "Delete generator"))),
           h("div", { class: "card tpl-prev-card" }, prevBox))));
-    drawVars(); showImg(); preview(); drawPlace();
+    drawVars(); drawForms(); showImg(); preview(); drawPlace();
   }, ["central"]);
 
   route(/^\/bank\/bulk$/, async view => {
@@ -2912,7 +2957,7 @@ Chapter: Laws of Motion` });
               catch (e) { toast(e.message); b.disabled = false; b.textContent = "Add a version"; }
             };
             return h("article", { class: "qc" }, h("div", { class: "qc-head" }, h("b", {}, tp.title), h("span", { class: "small muted qc-meta" }, [tp.chapter, tp.topic, tp.difficulty].filter(Boolean).join(" · "))),
-              h("p", { class: "small muted", style: "margin:0" }, `${tplVariety(tp.variety)} versions possible · used in ${tp.papers} paper${tp.papers === 1 ? "" : "s"}. A sample (the added one gets its own numbers):`),
+              h("p", { class: "small muted", style: "margin:0" }, `${tplCount(tp.variety, tp.variety_sets, tp.variety_forms)} versions possible · used in ${tp.papers} paper${tp.papers === 1 ? "" : "s"}. A sample (the added one gets its own numbers):`),
               tplSample(tp.spec, tp.image), h("div", { class: "qc-foot" }, h("span", { style: "flex:1" }), b));
           }) : h("p", { class: "empty" }, h("span", {}, `No ${titleCase(s.sec.subject)} generators of this question type yet. `), h("a", { href: "#/templates" }, "Add some")));
         } catch (e) { show(list, h("p", { class: "err" }, e.message)); }

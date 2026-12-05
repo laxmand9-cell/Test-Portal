@@ -206,8 +206,8 @@
           // the template's filled examples are not uploaded; empty tables are skipped
           if (!/^EXAMPLE\b/i.test(lastPara) && (q.text || "").trim()) { q.no = String(questions.length + 1); questions.push(q); }
           lastPara = "";
-        } else if (c.localName === "tbl" && kids(c, W, "tr").length >= 5 && kids(c, W, "tr").every(tr => kids(tr, W, "tc").length === 2)) {
-          // any other two-column table (e.g. question generators): label | value rows
+        } else if (c.localName === "tbl" && kids(c, W, "tr").filter(tr => kids(tr, W, "tc").length === 2).length >= 5 && kids(c, W, "tr").every(tr => [1, 2].includes(kids(tr, W, "tc").length))) {
+          // any other two-column table (e.g. question generators): label | value rows; a one-cell row is a heading such as "Form 2"
           pairTables.push({ example: /^EXAMPLE\b/i.test(lastPara), title: lastPara, rows: kids(c, W, "tr").map(tr => kids(tr, W, "tc").map(cellText)) });
           lastPara = "";
         } else if (c.localName === "tbl") {

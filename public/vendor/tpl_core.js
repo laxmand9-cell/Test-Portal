@@ -144,6 +144,26 @@
     const n = Math.floor((to - from) / step + 1e-9);
     return +(from + step * Math.floor(rnd() * (n + 1))).toFixed(10);
   }
+  // ---------------------------------------------------------------- forms
+  // A generator can ask the same concept in up to 4 ways ("forms"). Form 1 is the generator's own question, answer,
+  // wrong options, unit, rounding and solution; spec.forms holds Forms 2-4. Numbers, worked values and the condition are shared.
+  // A box a form leaves blank is taken from Form 1, except the wrong options of a form with its own answer
+  // (they belong to that answer; when blank the options are made automatically).
+  const blank = x => !String(x == null ? "" : x).trim();
+  function formsOf(spec) {
+    const f1 = { text: spec.text, answer: spec.answer, wrongs: spec.wrongs || [], unit: spec.unit || "", decimals: spec.decimals, solution: spec.solution || "" };
+    const out = [f1];
+    for (const x of (spec.forms || []).slice(0, 3)) {
+      if (!x || [x.text, x.answer, x.solution, ...(x.wrongs || [])].every(blank)) continue;   // an empty form is no form
+      const ownAnswer = !blank(x.answer), w = x.wrongs || [];
+      out.push({ text: blank(x.text) ? f1.text : x.text, answer: ownAnswer ? x.answer : f1.answer,
+        wrongs: [0, 1, 2].map(i => (!blank(w[i]) ? w[i] : ownAnswer ? "" : (f1.wrongs[i] || ""))),
+        unit: blank(x.unit) ? f1.unit : /^(-|—|none)$/i.test(String(x.unit).trim()) ? "" : x.unit,
+        decimals: x.decimals === "" || x.decimals == null || !Number.isFinite(+x.decimals) ? f1.decimals : +x.decimals,
+        solution: blank(x.solution) ? f1.solution : x.solution });
+    }
+    return out;
+  }
   // problems that can be found without making a version: names, formulas
   function check(spec) {
     const errs = [], names = new Set();
@@ -159,22 +179,68 @@
       names.add(c.name);
       try { parse(c.formula); } catch (e) { errs.push(`${c.name}: ${e.message}`); }
     }
-    try { parse(spec.answer); } catch (e) { errs.push(`answer formula: ${e.message}`); }
-    if (spec.qtype === "single") {
-      const w = (spec.wrongs || []).filter(x => String(x || "").trim());
-      w.forEach((f, i) => { try { parse(f); } catch (e) { errs.push(`wrong option ${i + 1}: ${e.message}`); } });
-    }
+    if ((spec.forms || []).length > 3) errs.push("a generator can have at most 4 forms");
+    formsOf(spec).forEach((f, i) => {
+      const at = i ? `Form ${i + 1}, ` : "";
+      try { parse(f.answer); } catch (e) { errs.push(`${at}answer formula: ${e.message}`); }
+      if (spec.qtype === "single") f.wrongs.filter(x => !blank(x)).forEach((w, k) => { try { parse(w); } catch (e) { errs.push(`${at}wrong option ${k + 1}: ${e.message}`); } });
+      if (blank(f.text)) errs.push(i ? `Form ${i + 1}: the question text is empty` : "the question text is empty");
+    });
     if (spec.condition && String(spec.condition).trim()) { try { parse(spec.condition); } catch (e) { errs.push(`condition: ${e.message}`); } }
-    if (!String(spec.text || "").trim()) errs.push("the question text is empty");
     if (!(spec.vars || []).length) errs.push("add at least one number that changes (a variable)");
     return errs;
   }
-  // makes one version; avoid = set of value keys already used (skipped); throws if no new version can be made
+  // one form with these numbers -> a question, or a reason it can't be made
+  function renderForm(spec, f, scope0, rnd) {
+    const d = Number.isFinite(+f.decimals) ? +f.decimals : 2, scope = Object.assign({}, scope0);
+    let ans = calc(f.answer, scope);
+    if (!Number.isFinite(ans)) return { err: "the answer comes out impossible (divide by zero or square root of a negative)" };
+    const out = { qtype: spec.qtype };
+    if (spec.qtype === "integer") {
+      if (Math.abs(ans - Math.round(ans)) > 1e-6) return { err: `the answer (${fmt(ans, 4, false)}) is not a whole number for some values: change the ranges or add a condition` };
+      ans = Math.round(ans); out.answer = String(ans);
+    } else if (spec.qtype === "decimal") {
+      const k = Math.pow(10, d), r = Math.round(ans * k) / k, tol = 1 / k;
+      out.answer = Number.isInteger(r) && d === 0 ? String(r) : `${trim((r - tol).toFixed(d))}:${trim((r + tol).toFixed(d))}`;
+      out.exact = trim(r.toFixed(d));
+    } else {
+      // single correct: the right value plus wrong values from the teacher's formulas (or made up if too few), all different once rounded
+      const unit = f.unit ? " " + f.unit : "";
+      const show = x => fmt(x, d);
+      const right = show(ans), seen = new Set([right]), wrong = [];
+      for (const w0 of f.wrongs.filter(x => !blank(x))) {
+        let w; try { w = calc(w0, scope); } catch (e) { continue; }
+        if (!Number.isFinite(w)) continue;
+        const t = show(w); if (seen.has(t) || Math.abs(w - ans) <= Math.abs(ans) * 0.01) continue;
+        seen.add(t); wrong.push(t);
+        if (wrong.length === 3) break;
+      }
+      for (const k of [2, 0.5, 1.5, 4, 0.25, 3, 1 / 3, 0.75, 1.25]) {
+        if (wrong.length >= 3) break;
+        const t = show(ans * k); if (!seen.has(t) && ans !== 0) { seen.add(t); wrong.push(t); }
+      }
+      if (wrong.length < 3) return { err: "could not make 3 different wrong options" };
+      const opts = [right, ...wrong.slice(0, 3)];
+      for (let i = opts.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [opts[i], opts[j]] = [opts[j], opts[i]]; }
+      const wrap = t => (/\\times/.test(t) ? `\\(${t}\\)` : t) + unit;
+      out.options = opts.map(wrap); out.answer = "ABCD"[opts.indexOf(right)]; out.exact = wrap(right);
+    }
+    scope.ans = ans;
+    const given = new Set(spec.vars.map(v => v.name));
+    out.text = fill(f.text, scope, d, given);
+    out.solution = fill(f.solution, scope, d, given);
+    return { out };
+  }
+  // makes one version: first a valid set of numbers, then a form for it.
+  // opt.avoid: value keys already used (that set is skipped for every form), or "key#f2" (only that form is skipped for it)
+  // opt.formSeen: {form index: times met} - the form met least is tried first; opt.preferNot: a form index to try last
+  // opt.form: only this form. Throws if no new version can be made.
   function make(spec, opt = {}) {
-    const rnd = opt.random || RAND, avoid = opt.avoid || new Set(), d = Number.isFinite(+spec.decimals) ? +spec.decimals : 2;
+    const rnd = opt.random || RAND, avoid = opt.avoid || new Set(), seenF = opt.formSeen || {};
     const errs = check(spec); if (errs.length) throw new Error(errs[0]);
-    let lastErr = "no version fits the condition", tries = 0;
-    for (; tries < 400; tries++) {
+    const forms = formsOf(spec), only = opt.form != null && forms[opt.form] ? [opt.form] : null;
+    let lastErr = "no version fits the condition";
+    for (let tries = 0; tries < 400; tries++) {
       const scope = {}, vals = {};
       try {
         for (const v of spec.vars) { scope[v.name] = vals[v.name] = pickValue(v, rnd); }
@@ -186,49 +252,22 @@
           scope[c.name] = x;
         }
         if (spec.condition && String(spec.condition).trim() && !(calc(spec.condition, scope) > 0)) { lastErr = "the condition is not met for these numbers"; continue; }
-        let ans = calc(spec.answer, scope);
-        if (!Number.isFinite(ans)) { lastErr = "the answer comes out impossible (divide by zero or square root of a negative)"; continue; }
-        const out = { vals, key, qtype: spec.qtype };
-        if (spec.qtype === "integer") {
-          if (Math.abs(ans - Math.round(ans)) > 1e-6) { lastErr = `the answer (${fmt(ans, 4, false)}) is not a whole number for some values: change the ranges or add a condition`; continue; }
-          ans = Math.round(ans); out.answer = String(ans);
-        } else if (spec.qtype === "decimal") {
-          const k = Math.pow(10, d), r = Math.round(ans * k) / k, tol = 1 / k;
-          out.answer = Number.isInteger(r) && d === 0 ? String(r) : `${trim((r - tol).toFixed(d))}:${trim((r + tol).toFixed(d))}`;
-          out.exact = trim(r.toFixed(d));
-        } else {
-          // single correct: the right value plus wrong values from the teacher's formulas (or made up if too few)
-          const unit = spec.unit ? " " + spec.unit : "";
-          const show = x => fmt(x, d);
-          const right = show(ans), seen = new Set([right]), wrong = [];
-          for (const f of (spec.wrongs || []).filter(x => String(x || "").trim())) {
-            let w; try { w = calc(f, scope); } catch (e) { continue; }
-            if (!Number.isFinite(w)) continue;
-            const t = show(w); if (seen.has(t) || Math.abs(w - ans) <= Math.abs(ans) * 0.01) continue;
-            seen.add(t); wrong.push(t);
-            if (wrong.length === 3) break;
-          }
-          for (const k of [2, 0.5, 1.5, 4, 0.25, 3, 1 / 3, 0.75, 1.25]) {
-            if (wrong.length >= 3) break;
-            const t = show(ans * k); if (!seen.has(t) && ans !== 0) { seen.add(t); wrong.push(t); }
-          }
-          if (wrong.length < 3) { lastErr = "could not make 3 different wrong options"; continue; }
-          const opts = [right, ...wrong.slice(0, 3)];
-          for (let i = opts.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [opts[i], opts[j]] = [opts[j], opts[i]]; }
-          const wrap = t => (/\\times/.test(t) ? `\\(${t}\\)` : t) + unit;
-          out.options = opts.map(wrap); out.answer = "ABCD"[opts.indexOf(right)]; out.exact = wrap(right);
+        // forms for this set: least met first, a random order among equals; one that fails for these numbers is skipped
+        const order = (only || forms.map((_, i) => i)).filter(i => !avoid.has(`${key}#f${i}`))
+          .map((i, _, all) => ({ i, w: (Number(seenF[i]) || 0) + (opt.preferNot === i && forms.length > 1 ? 0.5 : 0), r: all.length > 1 ? rnd() : 0 }))
+          .sort((x, y) => x.w - y.w || x.r - y.r);
+        if (!order.length) { lastErr = "every set of numbers has been used already"; continue; }
+        for (const { i } of order) {
+          const r = renderForm(spec, forms[i], scope, rnd);
+          if (r.out) return Object.assign(r.out, { vals, key, form: i });
+          lastErr = forms.length > 1 ? `Form ${i + 1}: ${r.err}` : r.err;
         }
-        scope.ans = ans;
-        const given = new Set(spec.vars.map(v => v.name));
-        out.text = fill(spec.text, scope, d, given);
-        out.solution = fill(spec.solution, scope, d, given);
-        return out;
       } catch (e) { if (e !== 0) lastErr = e.message || String(e); }
     }
     throw new Error(lastErr);
   }
   // how many different sets of numbers the ranges allow (capped)
-  function variety(spec) {
+  function sets(spec) {
     let n = 1;
     for (const v of spec.vars || []) {
       const c = v.list != null && String(v.list).trim() ? String(v.list).split(/[,\s]+/).filter(Boolean).length
@@ -237,14 +276,36 @@
     }
     return n;
   }
+  // forms that can make at least one question (checked once per generator)
+  const usableCache = new Map();
+  function usableForms(spec) {
+    const k = key(spec);
+    if (usableCache.has(k)) return usableCache.get(k);
+    const forms = formsOf(spec), ok = [];
+    forms.forEach((_, i) => { try { make(spec, { form: i }); ok.push(i); } catch (e) { /* not usable */ } });
+    if (usableCache.size > 2000) usableCache.clear();
+    usableCache.set(k, ok);
+    return ok;
+  }
+  // versions possible: number sets x usable forms (capped); varietyInfo gives the parts
+  function varietyInfo(spec) {
+    const n = sets(spec), all = formsOf(spec).length, forms = all > 1 ? usableForms(spec).length : 1;
+    return { sets: n, forms, allForms: all, total: Math.min(1e6, n * Math.max(1, forms)) };
+  }
+  function variety(spec) { return varietyInfo(spec).total; }
   // fingerprint of what a generator makes: same question, numbers, working and answer = the same generator
   // (the name, chapter, level, picture and solution wording are ignored; spaces and capitals too)
   function key(spec) {
     const z = x => String(x == null ? "" : x).toLowerCase().replace(/\s+/g, "");
-    const vars = (spec.vars || []).map(v => [z(v.name), v.from, v.to, v.step, z(v.list)].join(":")).sort().join("|");
+    // a list ignores from/to/step; a range's step defaults to 1 (so a Word file and the saved generator match)
+    const num = x => (x === "" || x == null || !Number.isFinite(Number(x)) ? "" : String(Number(x)));
+    const vars = (spec.vars || []).map(v => !blank(v.list) ? [z(v.name), "list", String(v.list).split(/[,\s]+/).filter(Boolean).map(num).join(",")].join(":")
+      : [z(v.name), num(v.from), num(v.to), num(v.step) || "1"].join(":")).sort().join("|");
     const calcs = (spec.calcs || []).map(c => z(c.name) + "=" + z(c.formula)).join("|");
     const wrongs = (spec.wrongs || []).map(z).filter(Boolean).sort().join("|");
-    return [z(spec.qtype), z(spec.text), vars, calcs, z(spec.answer), wrongs, z(spec.unit), z(spec.condition)].join("#");
+    const base = [z(spec.qtype), z(spec.text), vars, calcs, z(spec.answer), wrongs, z(spec.unit), z(spec.condition)].join("#");
+    const extra = formsOf(spec).slice(1).map(f => [z(f.text), z(f.answer), f.wrongs.map(z).filter(Boolean).sort().join("|"), z(f.unit), f.decimals].join("~"));
+    return extra.length ? base + "#forms:" + extra.join("^") : base;   // a one-form generator keeps its old fingerprint
   }
-  return { calc, parse, fmt, fill, make, check, variety, key, FUNCS: Object.keys(FUNCS) };
+  return { calc, parse, fmt, fill, make, check, variety, varietyInfo, formsOf, key, FUNCS: Object.keys(FUNCS) };
 });

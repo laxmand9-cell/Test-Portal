@@ -903,7 +903,7 @@ app.post("/api/tests/:id/results", auth, admin, wrap(async req => {
       await run(`INSERT INTO results (test_id, student_id, answers, source, uploaded_by) VALUES (?,?,?,?,?)
            ON CONFLICT(test_id, student_id) DO UPDATE SET answers=excluded.answers, source=excluded.source, uploaded_by=excluded.uploaded_by, uploaded_at=datetime('now')`,
         t.id, st.id, JSON.stringify(answers), str(r.source, 200), req.user.id);
-      saved.push(r.roll);
+      dropScores(t.id); saved.push(r.roll);
     }
   });
   return { saved: saved.length, rejected };
@@ -977,46 +977,60 @@ app.get("/api/tests/:id/student/:sid", auth, admin, wrap(async req => {
   if (!inScope(await campusScope(req.user), st.campus_id)) forbid();
   return studentReport(t, st.id);
 }));
+// what every student's report of one test shares (worked out once per marking, not once per student)
+const testShared = new WeakMap();
+async function sharedOf(t, val) {
+  let p = testShared.get(val);
+  if (!p) { p = (async () => {
+    const { scored, layout } = val;
+    const linked = Object.fromEntries((await qa(`SELECT tq.qno, q.text, q.image, q.options, q.solution, q.chapter, q.topic, q.difficulty, q.fmt, q.source FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=?`, t.id))
+      .map(r => [r.qno, { text: r.text, image: r.image, options: JSON.parse(r.options || "[]"), solution: r.solution, chapter: r.chapter, topic: r.topic, level: r.difficulty, fmt: r.fmt, source: r.source }]));
+    // how the whole institute did on each question, and the average time spent (online tests)
+    const rightN = {}, tried = {};
+    for (const x of scored) for (const d of x.detail) { if (["correct", "bonus"].includes(d.result)) rightN[d.q] = (rightN[d.q] || 0) + 1; if (["correct", "bonus", "wrong", "partial"].includes(d.result)) tried[d.q] = (tried[d.q] || 0) + 1; }
+    const atts = await qa("SELECT state FROM attempts WHERE test_id=? AND submitted_at IS NOT NULL", t.id), avgTime = {};
+    for (const a of atts) { const tm = parseJ(a.state, {}).time || {}; for (const k in tm) avgTime[k] = (avgTime[k] || 0) + (Number(tm[k]) || 0) / atts.length; }
+    const byId = new Map(scored.map(x => [x.student_id, x])), byBatch = new Map();
+    for (const x of scored) { if (!byBatch.has(x.batch_id)) byBatch.set(x.batch_id, []); byBatch.get(x.batch_id).push(x); }
+    const subjects = [...new Set(layout.sections.map(x => x.subject))];
+    const avg = a => (a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(1) : 0);
+    const subjAll = Object.fromEntries(subjects.map(k => { const all = scored.map(x => (x.subjects || {})[k] || 0); return [k, { avg: avg(all), top: Math.max(...all), sorted: all.slice().sort((x, y) => y - x) }]; }));
+    return { linked, rightN, tried, avgTime, hasTimes: atts.length > 0, byId, byBatch, subjects, subjAll, avg,
+      fullOf: Object.fromEntries(OMR.questionIndex(layout).map(x => [x.qno, x.sec])), all_avg: avg(scored.map(x => x.total)), top_total: Math.max(...scored.map(x => x.total)),
+      subject_max: layout.sections.reduce((m, x) => ((m[x.subject] = (m[x.subject] || 0) + x.count * x.marks.correct), m), {}) };
+  })(); testShared.set(val, p); }
+  return p;
+}
+// rank = 1 + how many scored more (list sorted high to low)
+const rankAbove = (sorted, mine) => { let lo = 0, hi = sorted.length; while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m] > mine) lo = m + 1; else hi = m; } return lo + 1; };
 async function studentReport(t, studentId) {
-  const { scored, max, layout } = await scoreTest(t);
-  const s = scored.find(x => x.student_id === studentId);
+  const val = await scoredCached(t), { scored, max, layout } = val, sh = await sharedOf(t, val);
+  const s = sh.byId.get(studentId);
   if (!s) throw new HttpError(404, "No sheet read for this student yet.");
-  const linked = Object.fromEntries((await qa(`SELECT tq.qno, q.text, q.image, q.options, q.solution, q.chapter, q.topic, q.difficulty, q.fmt, q.source FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=?`, t.id))
-    .map(r => [r.qno, { text: r.text, image: r.image, options: JSON.parse(r.options || "[]"), solution: r.solution, chapter: r.chapter, topic: r.topic, level: r.difficulty, fmt: r.fmt, source: r.source }]));
-  // how the whole institute did on each question, and time spent (online tests)
-  const rightN = {}, tried = {};
-  for (const x of scored) for (const d of x.detail) { if (["correct", "bonus"].includes(d.result)) rightN[d.q] = (rightN[d.q] || 0) + 1; if (["correct", "bonus", "wrong", "partial"].includes(d.result)) tried[d.q] = (tried[d.q] || 0) + 1; }
-  const atts = await qa("SELECT student_id, started_at, submitted_at, state FROM attempts WHERE test_id=? AND submitted_at IS NOT NULL", t.id);
-  const fullOf = Object.fromEntries(OMR.questionIndex(layout).map(x => [x.qno, x.sec]));
-  const mineAtt = atts.find(a => a.student_id === studentId);
-  const timeOf = a => { try { return JSON.parse(a.state || "{}").time || {}; } catch (e) { return {}; } };
-  const myTime = mineAtt ? timeOf(mineAtt) : null, avgTime = {};
-  if (mineAtt) { for (const a of atts) { const tm = timeOf(a); for (const k in tm) avgTime[k] = (avgTime[k] || 0) + tm[k] / atts.length; } }
-  const subjects = [...new Set(layout.sections.map(x => x.subject))];
-  const avg = a => (a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(1) : 0);
+  const mineAtt = await q1("SELECT started_at, submitted_at, state FROM attempts WHERE test_id=? AND student_id=? AND submitted_at IS NOT NULL", t.id, studentId);
+  const myTime = mineAtt ? parseJ(mineAtt.state, {}).time || {} : null;
+  const batchMates = sh.byBatch.get(s.batch_id) || [s], avg = sh.avg;
   const rankIn = (list, k) => { const mine = (s.subjects || {})[k] || 0; return { rank: 1 + list.filter(x => ((x.subjects || {})[k] || 0) > mine).length, of: list.length }; };
-  const batchMates = scored.filter(x => x.batch_id === s.batch_id);
-  const subject_detail = subjects.map(k => {
+  const subject_detail = sh.subjects.map(k => {
     const d = s.detail.filter(x => x.subject === k), cnt = r => d.filter(x => r.includes(x.result)).length;
     const right = cnt(["correct", "bonus"]), wrong = cnt(["wrong"]), partial = cnt(["partial"]), blank = cnt(["blank"]);
-    const all = scored.map(x => (x.subjects || {})[k] || 0), mates = batchMates.map(x => (x.subjects || {})[k] || 0);
-    return { subject: k, marks: (s.subjects || {})[k] || 0, right, wrong, partial, blank, questions: d.length,
+    const mine = (s.subjects || {})[k] || 0, A = sh.subjAll[k];
+    return { subject: k, marks: mine, right, wrong, partial, blank, questions: d.length,
       accuracy: right + wrong + partial ? Math.round(((right + partial * 0.5) / (right + wrong + partial)) * 100) : null,
-      rank_batch: rankIn(batchMates, k), rank_all: rankIn(scored, k), batch_avg: avg(mates), all_avg: avg(all), top: Math.max(...all) };
+      rank_batch: rankIn(batchMates, k), rank_all: { rank: rankAbove(A.sorted, mine), of: scored.length }, batch_avg: avg(batchMates.map(x => (x.subjects || {})[k] || 0)), all_avg: A.avg, top: A.top };
   });
   const who = (await q1("SELECT name, roll FROM users WHERE id=?", studentId)) || {};
   return { test: { id: t.id, code: t.code, name: t.name, test_date: t.test_date, sheet_title: layout.title, sheet: layout.id }, max, subject_detail,
     student: { name: who.name || "", roll: who.roll || "" }, source: (await q1("SELECT source FROM results WHERE test_id=? AND student_id=?", t.id, studentId) || {}).source || "",
-    batch_avg: avg(batchMates.map(x => x.total)), all_avg: avg(scored.map(x => x.total)), top_total: Math.max(...scored.map(x => x.total)),
-    subjects,
-    subject_max: layout.sections.reduce((m, x) => ((m[x.subject] = (m[x.subject] || 0) + x.count * x.marks.correct), m), {}),
+    batch_avg: avg(batchMates.map(x => x.total)), all_avg: sh.all_avg, top_total: sh.top_total,
+    subjects: sh.subjects, subject_max: sh.subject_max,
     total: s.total, by_subject: s.subjects, correct: s.correct, partial: s.partial, wrong: s.wrong, blank: s.blank,
     rank_all: s.rank_all, rank_all_of: s.rank_all_of, rank_campus: s.rank_campus, rank_campus_of: s.rank_campus_of,
     rank_batch: s.rank_batch, rank_batch_of: s.rank_batch_of,
     attempt: mineAtt ? { started_at: mineAtt.started_at, submitted_at: mineAtt.submitted_at, duration: t.duration || null } : null,
-    detail: s.detail.map(d => ({ ...d, full: (fullOf[d.q] || {}).marks ? fullOf[d.q].marks.correct : 0, question: linked[d.q] || null, right_pct: scored.length ? Math.round(((rightN[d.q] || 0) / scored.length) * 100) : 0,
-      tried_pct: scored.length ? Math.round(((tried[d.q] || 0) / scored.length) * 100) : 0,
-      time: myTime ? Math.round(myTime[d.q] || 0) : null, avg_time: myTime ? Math.round(avgTime[d.q] || 0) : null })) };
+    detail: s.detail.map(d => ({ ...d, full: (sh.fullOf[d.q] || {}).marks ? sh.fullOf[d.q].marks.correct : 0, question: sh.linked[d.q] || null, right_pct: scored.length ? Math.round(((sh.rightN[d.q] || 0) / scored.length) * 100) : 0,
+      tried_pct: scored.length ? Math.round(((sh.tried[d.q] || 0) / scored.length) * 100) : 0,
+      time: myTime ? Math.round(myTime[d.q] || 0) : null, avg_time: myTime ? Math.round(sh.avgTime[d.q] || 0) : null })) };
 }
 
 // ------------------------------------------------------------------ toppers of one test: rank lists, best zone / campus, counts in top N
@@ -1051,15 +1065,25 @@ app.get("/api/tests/:id/toppers", auth, admin, wrap(async req => {
 
 // ------------------------------------------------------------------ analysis dashboard: trend across tests
 // marks are cached per test and recomputed only when results or the key change
-const scoreCache = new Map();
+// marking a test is the heaviest work the server does, so each test is marked once and shared by every request;
+// marked again when its results or key change (or after a minute, so renamed or moved students show), and only the most recent tests are kept
+const scoreCache = new Map(), SCORE_TTL = 60e3, SCORE_ROWS_MAX = 40000;
+let scoreRows = 0;
+const dropScores = id => { const h = scoreCache.get(Number(id)); if (h) { scoreRows -= h.rows; scoreCache.delete(Number(id)); } };
 async function scoredCached(t) {
   const sig = await q1("SELECT COUNT(*) AS n, MAX(uploaded_at) AS m FROM results WHERE test_id=?", t.id);
   const key = `${sig.n}|${sig.m}|${t.answer_key}|${t.sheet}`;
   const hit = scoreCache.get(t.id);
-  if (hit && hit.key === key) return hit.val;
-  const val = await scoreTest(t);
-  scoreCache.set(t.id, { key, val });
-  return val;
+  if (hit && hit.key === key && Date.now() - hit.at < SCORE_TTL) { scoreCache.delete(t.id); scoreCache.set(t.id, hit); return hit.val; }
+  dropScores(t.id);
+  const entry = { key, at: Date.now(), rows: 0, val: scoreTest(t) };
+  scoreCache.set(t.id, entry);
+  try {
+    const v = await entry.val;
+    if (scoreCache.get(t.id) === entry) { entry.rows = v.scored.length; scoreRows += entry.rows;
+      for (const [id] of scoreCache) { if (scoreRows <= SCORE_ROWS_MAX || scoreCache.size <= 1) break; if (id !== t.id) dropScores(id); } }
+    return v;
+  } catch (e) { if (scoreCache.get(t.id) === entry) scoreCache.delete(t.id); throw e; }
 }
 app.get("/api/dashboard", auth, admin, wrap(async req => {
   const u = req.user, qy = req.query;
@@ -1350,6 +1374,7 @@ async function finishAttempt(att, t, state) {
          ON CONFLICT(test_id, student_id) DO UPDATE SET answers=excluded.answers, source=excluded.source, uploaded_by=excluded.uploaded_by, uploaded_at=datetime('now')`,
       t.id, att.student_id, JSON.stringify(answersFromState(st, layout)), "Online test", att.student_id);
   });
+  dropScores(t.id);
 }
 // tests whose time ran out without a submit are submitted with the last saved answers
 async function finishExpired() {
@@ -1518,6 +1543,7 @@ app.delete("/api/tests/:id/attempts/:sid", auth, admin, wrap(async req => {
   if (!u || !inScope(await campusScope(req.user), u.campus_id)) forbid();
   await tx(async () => { await run("DELETE FROM attempts WHERE test_id=? AND student_id=?", t.id, req.params.sid);
     await run("DELETE FROM results WHERE test_id=? AND student_id=? AND source='Online test'", t.id, req.params.sid); });
+  dropScores(t.id);
   return { ok: true };
 }));
 
@@ -1526,14 +1552,17 @@ app.get("/api/my/tests", auth, wrap(async req => {
   if (req.user.role !== "student") forbid();
   const tests = await qa(`SELECT t.* FROM tests t JOIN results r ON r.test_id=t.id
              WHERE r.student_id=? AND t.published=1 ORDER BY t.test_date DESC, t.id DESC`, req.user.id);
+  const atts = new Map((await qa("SELECT test_id, started_at, submitted_at FROM attempts WHERE student_id=? AND submitted_at IS NOT NULL", req.user.id)).map(a => [a.test_id, a]));
   const out = [];
   for (const t of tests) {
-    const rep = await studentReport(t, req.user.id);
-    const lay = layoutOf(t);
-    out.push({ id: t.id, code: t.code, name: t.name, test_date: t.test_date, sheet: t.sheet, total: rep.total, max: rep.max, questions: OMR.totalQ(lay),
-      duration: t.duration || DEFAULT_MIN[t.sheet] || null, attempt: rep.attempt, rank_all: rep.rank_all, rank_all_of: rep.rank_all_of, subjects: rep.subjects,
-      correct: rep.correct, wrong: rep.wrong, blank: rep.blank,
-      rank_batch: rep.rank_batch, rank_batch_of: rep.rank_batch_of, by_subject: rep.by_subject, subject_max: rep.subject_max });
+    const val = await scoredCached(t), sh = await sharedOf(t, val), s = sh.byId.get(req.user.id);
+    if (!s) continue;
+    const a = atts.get(t.id);
+    out.push({ id: t.id, code: t.code, name: t.name, test_date: t.test_date, sheet: t.sheet, total: s.total, max: val.max, questions: OMR.totalQ(val.layout),
+      duration: t.duration || DEFAULT_MIN[t.sheet] || null, attempt: a ? { started_at: a.started_at, submitted_at: a.submitted_at, duration: t.duration || null } : null,
+      rank_all: s.rank_all, rank_all_of: s.rank_all_of, subjects: sh.subjects,
+      correct: s.correct, wrong: s.wrong, blank: s.blank,
+      rank_batch: s.rank_batch, rank_batch_of: s.rank_batch_of, by_subject: s.subjects, subject_max: sh.subject_max });
   }
   return out;
 }));

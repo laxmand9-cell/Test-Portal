@@ -4,7 +4,7 @@
   // Heavy tools (scanning, PDF, Excel) load only on the admin screens that use them, so student phones download little.
   const LIBS = { jsqr: "/vendor/jsQR.js", qrcode: "/vendor/qrcode.js", jspdf: "/vendor/jspdf.umd.min.js", jszip: "/vendor/jszip.min.js",
     pdf: "/vendor/pdf.min.js", pdfworker: "/vendor/pdf.worker.min.js", xlsx: "/vendor/xlsx.full.min.js",
-    katex: "/vendor/katex/katex.min.js", katexauto: "/vendor/katex/auto-render.min.js", exam: "/exam.js", importer: "/import.js", docx: "/docx.js", tpl: "/vendor/tpl_core.js", mathlive: "/vendor/mathlive/mathlive.min.js" };
+    katex: "/vendor/katex/katex.min.js", katexauto: "/vendor/katex/auto-render.min.js", exam: "/exam.js", importer: "/import.js", docx: "/docx.js", tpl: "/vendor/tpl_core.js", charts: "/vendor/echarts-5.6.0.min.js", mathlive: "/vendor/mathlive/mathlive.min.js" };
   const libLoads = {};
   const loadLib = k => (libLoads[k] = libLoads[k] || new Promise((res, rej) => {
     const s = document.createElement("script"); s.src = LIBS[k];
@@ -3503,6 +3503,58 @@ Chapter: Laws of Motion` });
         slow.length ? h("div", { class: "ra-group" }, h("p", {}, h("b", {}, "Too long, still not right"), h("span", { class: "small muted" }, " — over 2 minutes and much longer than average. Next time, move on sooner.")), h("div", { class: "qchips" }, slow.map(d => qChip(d, slow)))) : null);
     }
 
+    // ---- accuracy at a glance: a flowchart of where the questions went, and accuracy donuts (Apache ECharts)
+    const glanceSubs = rep.subjects.map(k => ({ k, list: D.filter(d => d.subject === k) })).filter(x => x.list.length);
+    const flowBox = h("div", { class: "ra-flow", role: "img" }), donutBox = h("div", { class: "ra-donut", role: "img" });
+    const subDonuts = glanceSubs.length > 1 ? glanceSubs.map(x => ({ ...x, el: h("div", { class: "ra-donut sm", role: "img" }) })) : [];
+    const accOf = list => { const at = list.filter(d => ["correct", "wrong", "partial", "bonus"].includes(d.result)); return at.length ? Math.round((at.filter(isRight).length / at.length) * 100) : null; };
+    const glance = h("div", { class: "card ra-glance" },
+      h("div", { class: "head" }, h("div", {}, h("h2", {}, "Accuracy at a glance"), h("p", { class: "small muted", style: "margin:2px 0 0" }, "Accuracy = right answers out of the questions you attempted.")), legend()),
+      h("div", { class: "ra-glance-top" }, donutBox, subDonuts.length ? h("div", { class: "ra-donuts" }, subDonuts.map(x => x.el)) : null),
+      h("h3", { class: "ra-flow-title" }, "Where your questions went"), flowBox);
+    async function drawGlance() {
+      try { await need("charts"); } catch (e) { glance.remove(); return; }
+      if (!glance.isConnected) return;
+      const css = getComputedStyle(document.documentElement), v = n => css.getPropertyValue(n).trim();
+      const C = { ok: v("--ok"), warn: v("--warn"), bad: v("--bad"), blank: v("--line"), fg: v("--fg"), muted: v("--muted"), surface: v("--surface") };
+      const SUBC = [v("--navy"), v("--gold"), "#3f8fa6", "#8a5cc2"];
+      const font = v("--font") || "system-ui";
+      const parts = list => { const c = split(list); return [["Right", c.ok, C.ok], ["Partly right", c.warn, C.warn], ["Wrong", c.bad, C.bad], ["Not answered", c.blank, C.blank]].filter(x => x[1]); };
+      const charts = [];
+      const donut = (el, list, title, big) => {
+        const acc = accOf(list), ch = echarts.init(el, null, { renderer: "svg" });
+        el.setAttribute("aria-label", `${title}: accuracy ${acc == null ? "not attempted" : acc + "%"}; ` + parts(list).map(p => `${p[1]} ${p[0].toLowerCase()}`).join(", "));
+        ch.setOption({ textStyle: { fontFamily: font },
+          title: [{ text: acc == null ? "—" : acc + "%", subtext: "accuracy", left: "center", top: big ? "38%" : "34%", textStyle: { fontSize: big ? 30 : el.clientWidth < 150 ? 16 : 20, fontWeight: 700, color: C.fg }, subtextStyle: { fontSize: big ? 13 : el.clientWidth < 150 ? 9.5 : 11, color: C.muted }, itemGap: 2 },
+            { text: title, left: "center", bottom: 0, textStyle: { fontSize: big ? 14 : 13, fontWeight: 600, color: C.fg } }],
+          tooltip: { trigger: "item", formatter: p => `${p.name}: <b>${p.value}</b> (${p.percent}%)` },
+          series: [{ type: "pie", radius: big ? ["56%", "80%"] : ["64%", "84%"], center: ["50%", big ? "45%" : "42%"], avoidLabelOverlap: false, label: { show: false },
+            itemStyle: { borderColor: C.surface, borderWidth: 2, borderRadius: 4 }, emphasis: { scale: true, scaleSize: 4 },
+            data: parts(list).map(([name, value, color]) => ({ name, value, itemStyle: { color } })) }] });
+        charts.push(ch);
+      };
+      donut(donutBox, D, "Whole paper", true);
+      subDonuts.forEach(x => donut(x.el, x.list, cap(x.k), false));
+      // flowchart: all questions -> each subject -> right / partly right / wrong / not answered
+      const R = [["Right", C.ok, isRight], ["Partly right", C.warn, d => d.result === "partial"], ["Wrong", C.bad, d => d.result === "wrong"], ["Not answered", C.blank, d => d.result === "blank"]];
+      const counted = D.filter(d => R.some(r => r[2](d))), top = `All questions (${counted.length})`;
+      const nodes = [{ name: top, itemStyle: { color: C.muted } }], links = [];
+      glanceSubs.forEach((x, i) => { const l = x.list.filter(d => R.some(r => r[2](d))); if (!l.length) return; const nm = `${cap(x.k)} (${l.length})`;
+        nodes.push({ name: nm, itemStyle: { color: SUBC[i % SUBC.length] } }); links.push({ source: top, target: nm, value: l.length });
+        R.forEach(([rn, , f]) => { const n = l.filter(f).length; if (n) links.push({ source: nm, target: rn, value: n }); }); });
+      R.forEach(([rn, color, f]) => { const n = counted.filter(f).length; if (n) nodes.push({ name: rn, itemStyle: { color }, label: { formatter: `${rn} (${n})` } }); });
+      flowBox.setAttribute("aria-label", "Flowchart: " + links.map(l => `${l.source} to ${l.target}: ${l.value}`).join("; "));
+      const fc = echarts.init(flowBox, null, { renderer: "svg" });
+      fc.setOption({ textStyle: { fontFamily: font }, tooltip: { trigger: "item", formatter: p => p.dataType === "edge" ? `${p.data.source.replace(/ \(\d+\)$/, "")} → ${p.data.target}: <b>${p.data.value}</b>` : p.name } ,
+        series: [{ type: "sankey", left: 4, right: 4, top: 8, bottom: 8, nodeWidth: 14, nodeGap: 12, draggable: false, layoutIterations: 0, emphasis: { focus: "adjacency" },
+          lineStyle: { color: "gradient", opacity: 0.35, curveness: 0.5 }, label: { color: C.fg, fontSize: 12, fontWeight: 600 },
+          levels: [{ depth: 0, label: { position: "right" } }, { depth: 1, label: { position: "right" } }, { depth: 2, label: { position: "left" } }],
+          data: nodes, links }] });
+      charts.push(fc);
+      const ro = new ResizeObserver(() => { if (!glance.isConnected) { ro.disconnect(); charts.forEach(c => c.dispose()); return; } charts.forEach(c => c.resize()); });
+      ro.observe(glance);
+    }
+
     // ---- micro analysis: every question
     const sel = (id, label, opts) => h("select", { id, "aria-label": label }, h("option", { value: "" }, label), opts.map(([v, t]) => h("option", { value: v }, t)));
     const fRes = sel("ra-res", "All results", [["right", "Right"], ["wrong", "Wrong"], ["blank", "Not answered"], ["partial", "Partly right"]]);
@@ -3561,6 +3613,7 @@ Chapter: Laws of Motion` });
             h("td", { class: "num" }, `${d.rank_batch.rank} / ${d.rank_batch.of}`), h("td", { class: "num" }, `${d.rank_all.rank} / ${d.rank_all.of}`))),
             rep.subject_detail.length > 1 ? h("tr", { class: "totalrow" }, h("td", {}, h("b", {}, "Total")), h("td", { class: "num" }, h("b", {}, `${rep.total} / ${rep.max}`)), h("td", { class: "num" }, rep.correct), h("td", { class: "num" }, rep.wrong), h("td", { class: "num" }, rep.blank),
               h("td", {}, ""), h("td", { class: "num" }, rep.batch_avg), h("td", { class: "num" }, rep.all_avg), h("td", { class: "num" }, rep.top_total), h("td", { class: "num" }, `${rep.rank_batch} / ${rep.rank_batch_of}`), h("td", { class: "num" }, `${rep.rank_all} / ${rep.rank_all_of}`)) : null))) : null),
+      glance,
       insight,
       timeCard,
       chapters.length ? breakdown("Chapter-wise", "Weakest chapters first. Tap a chapter to go through its questions.", chapters) : null,
@@ -3568,6 +3621,7 @@ Chapter: Laws of Motion` });
       h("div", { class: "card" }, h("div", { class: "head" }, h("div", {}, h("h2", {}, "Micro analysis"), count), h("div", { class: "row ra-filters" }, [fRes, fSub, fCh, fLv].filter(Boolean))),
         h("div", { class: "tablebox" }, h("table", { class: "ra-micro" }, h("thead", {}, h("tr", {}, ["Q", "Subject", "Chapter · topic", "Level", "Yours / key", "Result", "Marks", hasTime ? "Time" : null, "Class right"].filter(Boolean).map(x => h("th", {}, x)))), tb))));
     drawTable();
+    drawGlance();
   }
   route(/^\/report\/(\d+)\/(\d+)$/, async (view, tid, sid) => {
     await structure();

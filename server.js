@@ -2093,6 +2093,9 @@ app.post("/api/my/retries/practice", auth, wrap(async req => {
 
 // ------------------------------------------------------------------ health, backup, dashboard counts
 app.get("/api/health", (req, res) => res.json({ ok: true }));
+// the version of the app's screens (the app worker's VERSION), so open pages can tell when an update went live
+const APP_VERSION = ((fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8").match(/VERSION = "([^"]+)"/) || [])[1]) || "";
+app.get("/api/version", (req, res) => res.set("Cache-Control", "no-store").json({ version: APP_VERSION }));
 // Central team: download a complete copy of all data
 app.get("/api/backup", auth, central, wrap(async (req, res) => {
   const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 13);

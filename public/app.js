@@ -4454,5 +4454,25 @@ Chapter: Laws of Motion` });
         h("div", {}, h("a", { class: "btn", href: "/api/backup", download: "" }, "Download backup"))) : null);
   });
 
+  // a page left open keeps the old screens and tools (e.g. the Word reader) until it is reloaded,
+  // so when a new version goes live, say so (never reload by itself: someone may be typing or in a test)
+  let appVersion = null, lastVersionCheck = 0, updateBar = null;
+  async function checkVersion() {
+    if (updateBar || Date.now() - lastVersionCheck < 60e3) return; lastVersionCheck = Date.now();
+    try {
+      const v = (await (await fetch("/api/version", { cache: "no-store" })).json()).version;
+      if (!v) return; if (appVersion == null) { appVersion = v; return; }
+      if (v !== appVersion && !/^#\/exam\//.test(location.hash)) {
+        updateBar = h("div", { class: "update-bar", role: "status" }, h("span", {}, "The portal has been updated."),
+          h("button", { class: "btn gold", type: "button", onclick: () => location.reload() }, "Reload"));
+        document.body.append(updateBar);
+      }
+    } catch (e) { /* offline or restarting: try again later */ }
+  }
+  checkVersion();
+  window.addEventListener("hashchange", checkVersion);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkVersion(); });
+  setInterval(checkVersion, 5 * 60e3);
+
   (window.__portalReady || Promise.resolve()).then(render, e => { $("#view").textContent = "Could not start: " + e.message; });
 })();

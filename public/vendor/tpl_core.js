@@ -22,9 +22,17 @@
     ln: Math.log, log: Math.log10, exp: Math.exp, floor: Math.floor, ceil: Math.ceil,
     round: (x, d) => { const k = Math.pow(10, d || 0); return Math.round(x * k) / k; },
     min: Math.min, max: Math.max, sq: x => x * x,
+    // counting and whole numbers (Permutations & Combinations, Binomial, number theory)
+    fact: n => { n = Math.round(n); if (n < 0 || n > 170) return NaN; let f = 1; for (let i = 2; i <= n; i++) f *= i; return f; },
+    nCr: (n, r) => { n = Math.round(n); r = Math.round(r); if (r < 0 || n < 0 || r > n) return 0; r = Math.min(r, n - r); let c = 1; for (let i = 1; i <= r; i++) c = (c * (n - r + i)) / i; return Math.round(c); },
+    nPr: (n, r) => { n = Math.round(n); r = Math.round(r); if (r < 0 || n < 0 || r > n) return 0; let p = 1; for (let i = 0; i < r; i++) p *= n - i; return p; },
+    gcd: (a, b) => { a = Math.abs(Math.round(a)); b = Math.abs(Math.round(b)); while (b) [a, b] = [b, a % b]; return a; },
+    lcm: (a, b) => { a = Math.abs(Math.round(a)); b = Math.abs(Math.round(b)); if (!a || !b) return 0; let x = a, y = b; while (y) [x, y] = [y, x % y]; return (a / x) * b; },
+    mod: (a, b) => ((a % b) + b) % b,
   };
   const CONSTS = { pi: Math.PI, e: Math.E };
-  const RESERVED = new Set([...Object.keys(FUNCS), ...Object.keys(CONSTS), "ans"]);
+  // function names and "ans" can't be names; pi and e can (a generator's own e, e.g. how many E's in a word, wins over 2.718…)
+  const RESERVED = new Set([...Object.keys(FUNCS), "ans"]);
 
   function tokens(src) {
     const out = [], s = String(src || "");

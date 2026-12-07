@@ -1578,7 +1578,7 @@ app.get("/api/my/tests/:id", auth, wrap(async req => {
 // ---- question templates: one question with changing numbers; versions are made on request and saved as bank questions
 // long formulas must never be cut silently (a cut formula breaks, e.g. a missing ")")
 const strMax = (v, max, what) => { const t = String(v == null ? "" : v).trim(); return t.length > max ? bad(`${what} is too long (over ${max} characters).`) : t; };
-function cleanTemplate(b) {
+function cleanTemplate(b, isNew) {
   const qtype = ["single", "integer", "decimal"].includes(b.qtype) ? b.qtype : bad("Choose single correct, integer or decimal.");
   const vars = (Array.isArray(b.vars) ? b.vars : []).slice(0, 20).map(v => ({ name: str(v.name, 20).trim(), from: v.from === "" || v.from == null ? null : Number(v.from),
     to: v.to === "" || v.to == null ? null : Number(v.to), step: Number(v.step) || 1, list: strMax(v.list, 2000, "A changing-number list").trim() })).filter(v => v.name);
@@ -1598,6 +1598,8 @@ function cleanTemplate(b) {
   try { TPL.make(spec); } catch (e) { bad("This template can't make a question yet: " + e.message); }
   // every form must be able to make at least one question
   if (spec.forms) TPL.formsOf(spec).forEach((_, i) => { try { TPL.make(spec, { form: i }); } catch (e) { bad(`Form ${i + 1} can't make a question: ${e.message.replace(/^Form \d+: /, "")}`); } });
+  // a "generator" that can only make 1-3 different questions isn't one
+  if (isNew) { const n = TPL.varietyInfo(spec).total; if (n < 4) bad(`Only ${n} different version${n === 1 ? " is" : "s are"} possible. A generator needs at least 4: widen the number ranges.`); }
   const image = str(b.image, 3_000_000);
   if (image && !/^data:image\/(png|jpeg|webp);base64,/.test(image) && !/^\/qimg\/[0-9a-f]+\.(webp|jpg|png)$/.test(image)) bad("Picture must be PNG, JPG or WEBP.");
   return { spec, image, title: str(b.title, 120).trim() || bad("Give the template a short name, e.g. Projectile – maximum height."),
@@ -1631,7 +1633,7 @@ async function noDuplicate(spec, selfId) {
   }
 }
 app.post("/api/templates", auth, central, wrap(async req => {
-  const t0 = cleanTemplate(req.body || {}); await noDuplicate(t0.spec);
+  const t0 = cleanTemplate(req.body || {}, true); await noDuplicate(t0.spec);
   const t = await storeTplImage(t0);
   const id = await insert(`INSERT INTO templates (title, subject, chapter, topic, qtype, difficulty, spec, image, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     t.title, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, JSON.stringify(t.spec), t.image, req.user.id, Date.now(), Date.now());

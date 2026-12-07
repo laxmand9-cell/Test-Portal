@@ -1523,6 +1523,7 @@
   const tplVariety = n => (n >= 1e6 ? "1,000,000+" : n.toLocaleString("en-IN"));
   // "50 number sets × 3 forms = 150" for a generator with forms, else just the number
   const tplCount = (total, sets, forms) => (forms > 1 && sets ? `${tplVariety(sets)} number sets × ${forms} forms = ${tplVariety(total)}` : tplVariety(total));
+  const TPL_MIN_VERSIONS = 4;
   const tplCountOf = spec => { const v = window.TPL.varietyInfo(spec); return tplCount(v.total, v.sets, v.forms); };
   // ---- generators written in Word (tables) or as text (pasted): "Label: value" parts
   const GEN_LABELS = { name: "title", title: "title", subject: "subject", chapter: "chapter", topic: "topic", level: "difficulty", difficulty: "difficulty", type: "qtype", questiontype: "qtype",
@@ -1688,6 +1689,7 @@
         // the same generator twice (already saved, or repeated in this file) is skipped
         const have = new Map(((await GET("/api/templates").catch(() => ({ rows: [] }))).rows || []).map(r => [window.TPL.key(r.spec), r.title])), seen = new Map();
         const okN = found.filter((g, i) => { g.errs = window.TPL.check(g); if (!g.title) g.errs.unshift("no Name"); if (!g.errs.length) { try { window.TPL.make(g); } catch (e) { g.errs.push(e.message); } }
+          if (!g.errs.length) { const n = window.TPL.varietyInfo(g).total; if (n < TPL_MIN_VERSIONS) g.errs.push(`only ${n} different version${n === 1 ? "" : "s"} possible — a generator needs at least ${TPL_MIN_VERSIONS}: widen the number ranges`); }
           const k = window.TPL.key(g); if (have.has(k)) g.errs.push(`already in the portal as “${have.get(k)}” — not saved again`); else if (seen.has(k)) g.errs.push(`same as no. ${seen.get(k)} above — not saved twice`); else seen.set(k, i + 1); return !g.errs.length; }).length;
         show(res, h("p", { class: "small", style: "margin:0" }, h("b", {}, `${okN} of ${found.length} ready.`), okN < found.length ? (found.some(g => g.errs.some(e => !/not saved (again|twice)/.test(e))) ? " The red ones are skipped when saving; fix them in the file (or in the editor after saving the rest)." : " The red ones are duplicates and are skipped.") : " Check the sample numbers and answers, then save."),
           ...found.map((g, i) => h("div", { class: "bk-item" + (g.errs.length ? " bad" : "") },
@@ -1724,6 +1726,10 @@
     await need("tpl");
     const subj = h("select", { id: "tp-subject", "aria-label": "Subject" }, h("option", { value: "" }, "All subjects"), ["Physics", "Chemistry", "Mathematics"].map(x => h("option", {}, x)));
     const chap = h("select", { id: "tp-chapter", "aria-label": "Chapter" });
+    // how many different versions a generator can make: fewer than TPL_MIN_VERSIONS is not really a generator
+    const vers = h("select", { id: "tp-versions", "aria-label": "Versions possible" }, h("option", { value: "" }, "Any number of versions"),
+      h("option", { value: "few" }, `Fewer than ${TPL_MIN_VERSIONS} versions`), h("option", { value: "mid" }, `${TPL_MIN_VERSIONS}–9 versions`), h("option", { value: "many" }, "10 or more versions"));
+    const versOk = t => !vers.value || (vers.value === "few" ? t.variety < TPL_MIN_VERSIONS : vers.value === "mid" ? t.variety >= TPL_MIN_VERSIONS && t.variety < 10 : t.variety >= 10);
     const list = h("div", { class: "tpl-list" });
     let all = [], dupOf = new Map();
     const countEl = h("b", { class: "small", "aria-live": "polite" });
@@ -1733,20 +1739,24 @@
     async function load() {
       const r = await GET("/api/templates?" + new URLSearchParams(Object.entries({ subject: subj.value, chapter: chap.value }).filter(([, v]) => v)));
       const bt = await bankTopics().catch(() => []);
-      all = r.rows; dupOf = tplDups(r.rows); countEl.textContent = `${r.rows.length} generator${r.rows.length === 1 ? "" : "s"}${dupOf.size ? ` · ${dupOf.size} duplicate${dupOf.size === 1 ? "" : "s"}` : ""}`; const off = r.rows.filter(t => !t.spec.placeChosen && !inBank(t, bt));
+      dupOf = tplDups(r.rows); all = r.rows.filter(versOk);
+      const fewN = r.rows.filter(t => t.variety < TPL_MIN_VERSIONS).length;
+      countEl.textContent = `${vers.value ? `${all.length} of ` : ""}${r.rows.length} generator${r.rows.length === 1 ? "" : "s"}${dupOf.size ? ` · ${dupOf.size} duplicate${dupOf.size === 1 ? "" : "s"}` : ""}${fewN && vers.value !== "few" ? ` · ${fewN} with fewer than ${TPL_MIN_VERSIONS} versions` : ""}`; const off = r.rows.filter(t => !t.spec.placeChosen && !inBank(t, bt));
       show(fixBox, off.length ? h("div", { class: "card fix-card" }, h("div", {}, h("b", {}, `${off.length} generator${off.length === 1 ? " uses" : "s use"} a chapter or subtopic that is not in the question bank. `),
           h("span", { class: "small" }, "Match them so their questions sit with the bank's in filters, My mistakes and reports.")),
         h("button", { class: "btn gold small", type: "button", onclick: () => matchBox(off, bt) }, "Match to question bank")) : null);
       const cv = chap.value;
       chap.replaceChildren(h("option", { value: "" }, "All chapters"), ...[...new Set(r.chapters.filter(c => !subj.value || c.subject.toLowerCase() === subj.value.toLowerCase()).map(c => c.chapter))].map(c => h("option", { selected: c === cv }, c)));
-      show(list, r.rows.length ? r.rows.map(t => h("article", { class: "card tpl-card" },
+      show(list, all.length ? all.map(t => h("article", { class: "card tpl-card" },
           h("div", { class: "tpl-card-h" }, h("div", { style: "min-width:0" }, h("h3", {}, t.title), h("p", { class: "small muted", style: "margin:0" }, [t.subject, t.chapter, t.topic, TPL_TYPES.find(x => x[0] === t.qtype)[1].replace(/ \(.*/, ""), t.difficulty].filter(Boolean).join(" · "),
               _bankTopics && !t.spec.placeChosen && !inBank(t, _bankTopics) ? h("span", { class: "pill warn", style: "margin-left:6px" }, "not in bank") : null,
-              dupOf.has(t.id) ? h("span", { class: "pill warn", style: "margin-left:6px", title: "Same question, numbers and answer as another generator" }, `duplicate of “${dupOf.get(t.id)}”`) : null)),
+              dupOf.has(t.id) ? h("span", { class: "pill warn", style: "margin-left:6px", title: "Same question, numbers and answer as another generator" }, `duplicate of “${dupOf.get(t.id)}”`) : null,
+              t.variety < TPL_MIN_VERSIONS ? h("span", { class: "pill bad", style: "margin-left:6px", title: "Too few different versions to be a generator: widen its number ranges, or delete it" }, `only ${t.variety} version${t.variety === 1 ? "" : "s"}`) : null)),
             h("div", { class: "row shrink" }, h("a", { class: "btn small ghost", href: `#/templates/${t.id}` }, "Edit"), h("button", { class: "btn small", type: "button", onclick: () => makeBox(t) }, "Make versions"),
               h("button", { class: "btn small ghost danger-t", type: "button", "aria-label": `Delete ${t.title}`, onclick: () => delBox([t]) }, "Delete"))),
           h("p", { class: "small tpl-stats" }, `${tplCount(t.variety, t.variety_sets, t.variety_forms)} different versions possible · ${t.made} made so far · used in ${t.papers} paper${t.papers === 1 ? "" : "s"}`),
           h("div", { class: "tpl-sample-h small muted" }, "A sample version:"), tplSample(t.spec, t.image)))
+        : r.rows.length ? h("div", { class: "card" }, h("p", { class: "empty" }, "No generators match this filter."))
         : h("div", { class: "card" }, h("p", { class: "empty" }, "No generators yet. A generator is one question whose numbers change every time it is used. Easiest: Upload from Word (download the Word file, fill it, upload it). Or press New generator.")));
     }
     function matchBox(off, bt) {
@@ -1812,11 +1822,11 @@
           field("How many (1–50)", n), err, h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
       });
     }
-    subj.onchange = () => { chap.value = ""; load(); }; chap.onchange = load;
+    subj.onchange = () => { chap.value = ""; load(); }; chap.onchange = load; vers.onchange = load;
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Question generator"),
         h("p", { class: "sub" }, "Each generator is one question that gets new numbers every time. Use them in papers from the test's question picker (“Question generator”).")),
         h("div", { class: "row shrink" }, h("button", { class: "btn ghost", type: "button", onclick: wordGenBox }, "Upload from Word"), h("a", { class: "btn gold", href: "#/templates/new" }, "New generator"))),
-      fixBox, h("div", { class: "row", style: "align-items:center" }, subj, chap, countEl, h("span", { style: "flex:1" }),
+      fixBox, h("div", { class: "row", style: "align-items:center" }, subj, chap, vers, countEl, h("span", { style: "flex:1" }),
         h("button", { class: "btn small ghost danger-t", type: "button", onclick: () => all.length ? delBox(all) : toast("Nothing to delete") }, "Delete all shown")), list);
     await load();
   }, ["central"]);

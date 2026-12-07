@@ -31,6 +31,7 @@
     mod: (a, b) => ((a % b) + b) % b,
   };
   const CONSTS = { pi: Math.PI, e: Math.E };
+  const FN_ANY_CASE = Object.fromEntries(Object.keys(FUNCS).map(k => [k.toLowerCase(), k]));
   // function names and "ans" can't be names; pi and e can (a generator's own e, e.g. how many E's in a word, wins over 2.718…)
   const RESERVED = new Set([...Object.keys(FUNCS), "ans"]);
 
@@ -44,7 +45,7 @@
       if (num) { out.push({ t: "n", v: parseFloat(num[0]) }); i += num[0].length; continue; }
       const id = /^[A-Za-z_][A-Za-z0-9_]*/.exec(s.slice(i));
       if (id) { out.push({ t: "id", v: id[0] }); i += id[0].length; continue; }
-      if ("+-*/^(),×÷".includes(c)) { out.push({ t: "op", v: c === "×" ? "*" : c === "÷" ? "/" : c }); i++; continue; }
+      if ("+-*/^(),×÷!".includes(c)) { out.push({ t: "op", v: c === "×" ? "*" : c === "÷" ? "/" : c }); i++; continue; }
       if (c === "π") { out.push({ t: "id", v: "pi" }); i++; continue; }
       throw new Error(`"${c}" is not allowed in a formula`);
     }
@@ -67,17 +68,25 @@
     function power() { const a = unary(); if (peek() && peek().v === "^") { p++; return { op: "^", a, b: unaryPow() }; } return a; }
     function unaryPow() { if (peek() && (peek().v === "-" || peek().v === "+")) { const s = tk[p++].v; const x = unaryPow(); return s === "-" ? { op: "neg", a: x } : x; } return power(); }
     function unary() { if (peek() && (peek().v === "-" || peek().v === "+")) { const s = tk[p++].v; const x = unary(); return s === "-" ? { op: "neg", a: x } : x; } return atom(); }
-    function atom() {
+    // n! is a factorial, as in maths: 5!, n!, (n-1)!
+    function atom() { let a = atom1(); while (peek() && peek().v === "!") { p++; a = { fn: "fact", args: [a] }; } return a; }
+    function atom1() {
       const t = tk[p++];
       if (!t) throw new Error("the formula ends too early");
       if (t.t === "n") return { n: t.v };
       if (t.v === "(") { const e = expr(); eat(")"); return e; }
       if (t.t === "id") {
-        if (peek() && peek().v === "(") {
-          if (!FUNCS[t.v]) throw new Error(`"${t.v}" is not a known function`);
+        const fn = FUNCS[t.v] ? t.v : FN_ANY_CASE[t.v.toLowerCase()];
+        if (peek() && peek().v === "(" && fn) {
           p++; const args = [];
           if (peek() && peek().v !== ")") { args.push(expr()); while (peek() && peek().v === ",") { p++; args.push(expr()); } }
-          eat(")"); return { fn: t.v, args };
+          eat(")"); return { fn, args };
+        }
+        if (peek() && peek().v === "(") {
+          // not a function: a name times a bracket, k(n-1), as in maths (term() multiplies), unless the bracket holds a list
+          let d = 0, comma = false;
+          for (let i = p; i < tk.length; i++) { const v = tk[i].v; if (v === "(") d++; else if (v === ")") { if (--d === 0) break; } else if (v === "," && d === 1) { comma = true; break; } }
+          if (comma) throw new Error(`"${t.v}" is not a known function`);
         }
         return { id: t.v };
       }

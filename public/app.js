@@ -1741,7 +1741,9 @@
       const bt = await bankTopics().catch(() => []);
       dupOf = tplDups(r.rows); all = r.rows.filter(versOk);
       const fewN = r.rows.filter(t => t.variety < TPL_MIN_VERSIONS).length;
-      countEl.textContent = `${vers.value ? `${all.length} of ` : ""}${r.rows.length} generator${r.rows.length === 1 ? "" : "s"}${dupOf.size ? ` · ${dupOf.size} duplicate${dupOf.size === 1 ? "" : "s"}` : ""}${fewN && vers.value !== "few" ? ` · ${fewN} with fewer than ${TPL_MIN_VERSIONS} versions` : ""}`; const off = r.rows.filter(t => !t.spec.placeChosen && !inBank(t, bt));
+      // total questions the shown generators can make (each generator's different versions added up)
+      const versTotal = all.reduce((n, t) => n + (Number(t.variety) || 0), 0);
+      countEl.textContent = `${vers.value ? `${all.length} of ` : ""}${r.rows.length} generator${r.rows.length === 1 ? "" : "s"} = ${versTotal.toLocaleString("en-IN")} question${versTotal === 1 ? "" : "s"} possible${dupOf.size ? ` · ${dupOf.size} duplicate${dupOf.size === 1 ? "" : "s"}` : ""}${fewN && vers.value !== "few" ? ` · ${fewN} with fewer than ${TPL_MIN_VERSIONS} versions` : ""}`; const off = r.rows.filter(t => !t.spec.placeChosen && !inBank(t, bt));
       show(fixBox, off.length ? h("div", { class: "card fix-card" }, h("div", {}, h("b", {}, `${off.length} generator${off.length === 1 ? " uses" : "s use"} a chapter or subtopic that is not in the question bank. `),
           h("span", { class: "small" }, "Match them so their questions sit with the bank's in filters, My mistakes and reports.")),
         h("button", { class: "btn gold small", type: "button", onclick: () => matchBox(off, bt) }, "Match to question bank")) : null);

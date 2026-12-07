@@ -1578,18 +1578,20 @@ app.get("/api/my/tests/:id", auth, wrap(async req => {
 // ---- question templates: one question with changing numbers; versions are made on request and saved as bank questions
 // long formulas must never be cut silently (a cut formula breaks, e.g. a missing ")")
 const strMax = (v, max, what) => { const t = String(v == null ? "" : v).trim(); return t.length > max ? bad(`${what} is too long (over ${max} characters).`) : t; };
+// formulas written by a tool can be long chains (conditions of 3,000+ characters are real), so allow plenty
+const TPL_FORMULA_MAX = 10000;
 function cleanTemplate(b, isNew) {
   const qtype = ["single", "integer", "decimal"].includes(b.qtype) ? b.qtype : bad("Choose single correct, integer or decimal.");
   const vars = (Array.isArray(b.vars) ? b.vars : []).slice(0, 20).map(v => ({ name: str(v.name, 20).trim(), from: v.from === "" || v.from == null ? null : Number(v.from),
-    to: v.to === "" || v.to == null ? null : Number(v.to), step: Number(v.step) || 1, list: strMax(v.list, 2000, "A changing-number list").trim() })).filter(v => v.name);
-  const calcs = (Array.isArray(b.calcs) ? b.calcs : []).slice(0, 20).map(c => ({ name: str(c.name, 20).trim(), formula: strMax(c.formula, 2000, "A worked-out value").trim() })).filter(c => c.name || c.formula);
-  const spec = { qtype, text: str(b.text, 8000), solution: str(b.solution, 12000), vars, calcs, answer: strMax(b.answer, 2000, "The answer formula").trim(),
-    wrongs: (Array.isArray(b.wrongs) ? b.wrongs : []).slice(0, 6).map(w => strMax(w, 2000, "A wrong option").trim()), unit: str(b.unit, 30).trim(),
-    decimals: Math.max(0, Math.min(4, Number.isFinite(+b.decimals) ? +b.decimals : 2)), condition: strMax(b.condition, 2000, "The condition").trim(),
+    to: v.to === "" || v.to == null ? null : Number(v.to), step: Number(v.step) || 1, list: strMax(v.list, TPL_FORMULA_MAX, "A changing-number list").trim() })).filter(v => v.name);
+  const calcs = (Array.isArray(b.calcs) ? b.calcs : []).slice(0, 20).map(c => ({ name: str(c.name, 20).trim(), formula: strMax(c.formula, TPL_FORMULA_MAX, "A worked-out value").trim() })).filter(c => c.name || c.formula);
+  const spec = { qtype, text: str(b.text, 8000), solution: str(b.solution, 12000), vars, calcs, answer: strMax(b.answer, TPL_FORMULA_MAX, "The answer formula").trim(),
+    wrongs: (Array.isArray(b.wrongs) ? b.wrongs : []).slice(0, 6).map(w => strMax(w, TPL_FORMULA_MAX, "A wrong option").trim()), unit: str(b.unit, 30).trim(),
+    decimals: Math.max(0, Math.min(4, Number.isFinite(+b.decimals) ? +b.decimals : 2)), condition: strMax(b.condition, TPL_FORMULA_MAX, "The condition").trim(),
     placeChosen: !!b.placeChosen };   // chapter/subtopic confirmed by a person (may be new, not yet in the bank)
   // Forms 2-4: other ways of asking the same concept; boxes left blank are taken from Form 1
-  const forms = (Array.isArray(b.forms) ? b.forms : []).slice(0, 4).map((f, i) => ({ text: str(f && f.text, 8000), answer: strMax(f && f.answer, 2000, `Form ${i + 2}'s answer formula`).trim(),
-    wrongs: (Array.isArray(f && f.wrongs) ? f.wrongs : []).slice(0, 3).map(w => strMax(w, 2000, `A wrong option of Form ${i + 2}`).trim()), unit: str(f && f.unit, 30).trim(),
+  const forms = (Array.isArray(b.forms) ? b.forms : []).slice(0, 4).map((f, i) => ({ text: str(f && f.text, 8000), answer: strMax(f && f.answer, TPL_FORMULA_MAX, `Form ${i + 2}'s answer formula`).trim(),
+    wrongs: (Array.isArray(f && f.wrongs) ? f.wrongs : []).slice(0, 3).map(w => strMax(w, TPL_FORMULA_MAX, `A wrong option of Form ${i + 2}`).trim()), unit: str(f && f.unit, 30).trim(),
     decimals: f && f.decimals !== "" && f.decimals != null && Number.isFinite(+f.decimals) ? Math.max(0, Math.min(4, +f.decimals)) : "", solution: str(f && f.solution, 12000) }))
     .filter(f => [f.text, f.answer, f.solution, ...f.wrongs].some(x => String(x || "").trim()));
   if (forms.length > 3) bad("A generator can have at most 4 forms.");

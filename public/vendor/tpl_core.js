@@ -182,8 +182,15 @@
     return out;
   }
   // problems that can be found without making a version: names, formulas
+  // the same limit the server applies when saving, so a check never says "ready" for something the save refuses
+  const FORMULA_MAX = 10000;
   function check(spec) {
     const errs = [], names = new Set();
+    const tooLong = (v, what) => { if (String(v == null ? "" : v).trim().length > FORMULA_MAX) errs.push(`${what} is too long (over ${FORMULA_MAX} characters)`); };
+    (spec.vars || []).forEach(v => tooLong(v.list, `The list of ${v.name || "a number"}`));
+    (spec.calcs || []).forEach(c => tooLong(c.formula, `The worked-out value ${c.name || ""}`.trim()));
+    tooLong(spec.answer, "The answer formula"); tooLong(spec.condition, "The condition"); (spec.wrongs || []).forEach((w, i) => tooLong(w, `Wrong option ${i + 1}`));
+    (spec.forms || []).forEach((f, i) => { tooLong(f && f.answer, `Form ${i + 2}'s answer formula`); ((f && f.wrongs) || []).forEach((w, k) => tooLong(w, `Form ${i + 2}'s wrong option ${k + 1}`)); });
     for (const v of spec.vars || []) {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.name || "")) errs.push(`"${v.name || ""}" can't be a name: use letters, digits and _ (e.g. u, theta, m1)`);
       else if (RESERVED.has(v.name)) errs.push(`"${v.name}" is a reserved word; choose another name`);

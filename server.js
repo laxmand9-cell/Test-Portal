@@ -1609,15 +1609,41 @@ function cleanTemplate(b, isNew) {
     difficulty: QLEVELS.includes(b.difficulty) ? b.difficulty : "Medium" };
 }
 const tplOut = r => Object.assign(r, { spec: JSON.parse(r.spec || "{}") });
+// how many different versions a generator can make takes real work, so it is worked out once per edit and kept with the generator
+const VARIETY_V = 2; // bump when the engine's counting changes, so every count is worked out again
+async function varietyOf(rows) {
+  for (const r of rows) {
+    let v = null; try { v = JSON.parse(r.variety || "null"); } catch (e) { /* worked out again below */ }
+    if (!v || v.v !== VARIETY_V || v.u !== Number(r.updated_at || 0)) {
+      if (r.spec === undefined) r.spec = ((await q1("SELECT spec FROM templates WHERE id=?", r.id)) || {}).spec;
+      let spec = {}; try { spec = typeof r.spec === "string" ? JSON.parse(r.spec || "{}") : r.spec || {}; } catch (e) { /* counts as 0 */ }
+      let vi = { total: 0, sets: 0, forms: 1 }; try { vi = TPL.varietyInfo(spec); } catch (e) { /* a broken generator makes 0 */ }
+      v = { v: VARIETY_V, u: Number(r.updated_at || 0), total: vi.total, sets: vi.sets, forms: vi.forms };
+      await run("UPDATE templates SET variety=? WHERE id=?", JSON.stringify(v), r.id);
+    }
+    r._v = v;
+  }
+  return rows;
+}
 app.get("/api/templates", auth, admin, wrap(async req => {
+  // every chapter with its number of generators and questions possible (light: no generator bodies)
+  if (req.query.summary) {
+    const all = await varietyOf(await qa("SELECT id, subject, chapter, variety, updated_at FROM templates WHERE COALESCE(hidden,0)=0"));
+    const by = new Map();
+    for (const r of all) { const k = `${r.subject}\u0001${r.chapter || ""}`; const c = by.get(k) || { subject: r.subject, chapter: r.chapter || "", n: 0, versions: 0, few: 0 };
+      c.n++; c.versions += r._v.total; if (r._v.total < 4) c.few++; by.set(k, c); }
+    return { chapters: [...by.values()].sort((x, y) => x.subject.localeCompare(y.subject) || x.chapter.localeCompare(y.chapter)) };
+  }
   const w = ["COALESCE(hidden,0)=0"], a = [];
   if (req.query.subject) { w.push("lower(subject)=?"); a.push(String(req.query.subject).toLowerCase()); }
-  if (req.query.chapter) { w.push("chapter=?"); a.push(str(req.query.chapter, 120)); }
+  if (req.query.chapter != null && req.query.chapter !== "") { w.push("COALESCE(chapter,'')=?"); a.push(req.query.chapter === "-" ? "" : str(req.query.chapter, 120)); }
   if (req.query.qtype) { const q = String(req.query.qtype).split("|").filter(x => ["single", "integer", "decimal"].includes(x)); if (q.length) { w.push(`qtype IN (${q.map(() => "?").join(",")})`); a.push(...q); } }
-  const rows = (await qa(`SELECT * FROM templates WHERE ${w.join(" AND ")} ORDER BY subject, chapter, title`, ...a)).map(tplOut);
-  const uses = new Map((await qa(`SELECT q.tpl_id, COUNT(DISTINCT q.id) AS made, COUNT(DISTINCT tq.test_id) AS papers FROM questions q LEFT JOIN test_questions tq ON tq.question_id=q.id
-                                   WHERE q.tpl_id IS NOT NULL GROUP BY q.tpl_id`)).map(r => [r.tpl_id, r]));
-  rows.forEach(r => { const u = uses.get(r.id) || {}; r.made = Number(u.made || 0); r.papers = Number(u.papers || 0); const vi = TPL.varietyInfo(r.spec); r.variety = vi.total; r.variety_sets = vi.sets; r.variety_forms = vi.forms; });
+  const raw = await varietyOf(await qa(`SELECT * FROM templates WHERE ${w.join(" AND ")} ORDER BY subject, chapter, title`, ...a));
+  const rows = raw.map(r => Object.assign(tplOut(r), { variety: r._v.total, variety_sets: r._v.sets, variety_forms: r._v.forms }));
+  const ids = rows.map(r => r.id);
+  const uses = new Map(ids.length ? (await qa(`SELECT q.tpl_id, COUNT(DISTINCT q.id) AS made, COUNT(DISTINCT tq.test_id) AS papers FROM questions q LEFT JOIN test_questions tq ON tq.question_id=q.id
+                                   WHERE q.tpl_id IN (${ids.map(() => "?").join(",")}) GROUP BY q.tpl_id`, ...ids)).map(r => [r.tpl_id, r]) : []);
+  rows.forEach(r => { const u = uses.get(r.id) || {}; r.made = Number(u.made || 0); r.papers = Number(u.papers || 0); delete r._v; });
   const chapters = await qa("SELECT subject, chapter, COUNT(*) AS n FROM templates WHERE COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter ORDER BY chapter");
   return { rows, chapters };
 }));
@@ -1679,7 +1705,9 @@ app.post("/api/templates/delete", auth, central, wrap(async req => {
 // make versions and save them into the Portal bank. With test_id: numbers already given to that test's batches are not repeated.
 app.post("/api/templates/:id/make", auth, central, wrap(async req => {
   const t = tplOut((await q1("SELECT * FROM templates WHERE id=? AND COALESCE(hidden,0)=0", req.params.id)) || bad("Template not found."));
-  const count = Math.max(1, Math.min(50, Number((req.body || {}).count) || 1)), testId = Number((req.body || {}).test_id) || 0;
+  // save: false makes versions only for a Word download: nothing is stored in the bank
+  const save = (req.body || {}).save !== false;
+  const count = Math.max(1, Math.min(save ? 50 : 100, Number((req.body || {}).count) || 1)), testId = Number((req.body || {}).test_id) || 0;
   // numbers these batches already had are not given again (in any form); otherwise a set may come back in a form not made yet
   const avoid = new Set(testId
     ? (await qa(`SELECT DISTINCT q.tpl_vals FROM questions q JOIN test_questions tq ON tq.question_id=q.id WHERE q.tpl_id=? AND tq.test_id IN
@@ -1692,6 +1720,8 @@ app.post("/api/templates/:id/make", auth, central, wrap(async req => {
     let v; try { v = TPL.make(t.spec, { avoid, formSeen }); } catch (e) { if (!made.length) bad(e.message); break; }
     avoid.add(`${v.key}#f${v.form}`); if (testId) avoid.add(v.key); formSeen[v.form] = (formSeen[v.form] || 0) + 1; made.push(v);
   }
+  if (!save) return { made: made.length, asked: count, versions: made.map(v => ({ subject: t.subject, chapter: t.chapter, topic: t.topic, qtype: t.qtype, difficulty: t.difficulty,
+    text: v.text, image: t.image, options: v.options || [], answer: v.answer, solution: v.solution, fmt: "" })) };
   const ids = await tx(async () => {
     const out = [];
     for (const v of made) out.push(await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals, tpl_form)

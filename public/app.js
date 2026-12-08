@@ -1045,9 +1045,9 @@
     if (o.tags) { if (q.chapter) W.line(`Chapter: ${q.chapter}`, { sz: 18, color: "666666" }); if (q.topic) W.line(`Topic: ${q.topic}`, { sz: 18, color: "666666" }); W.line(`Level: ${q.difficulty || "Medium"}`, { sz: 18, color: "666666" }); }
     W.gap();
   }
-  function wordBox(matching, params, title) {
+  function wordBox(matching, params, title, preset) {
     if (!matching) { toast("No questions to download. Change the filters first."); return; }
-    const MAX = 300;
+    const MAX = preset ? preset.length : 300;
     modal((b, close) => {
       const ansSel = h("select", { id: "wd-ans" }, [["each", "Under each question"], ["end", "As an answer key at the end"], ["none", "Leave out (worksheet for students)"]].map(([v, t]) => h("option", { value: v }, t)));
       const sol = h("input", { type: "checkbox", id: "wd-sol", checked: true }), tags = h("input", { type: "checkbox", id: "wd-tags" });
@@ -1056,8 +1056,8 @@
       b.append(h("form", { style: "display:grid;gap:12px", onsubmit: async e => {
           e.preventDefault(); go.disabled = true; err.textContent = "";
           try {
-            const W = await wordTools(), n = Math.min(matching, MAX), qs = [];
-            for (let off = 0; off < n; off += 50) {
+            const W = await wordTools(), n = Math.min(matching, MAX), qs = preset ? preset.slice() : [];
+            for (let off = 0; !preset && off < n; off += 50) {
               go.textContent = `Collecting ${Math.min(off + 50, n)} of ${n}…`;
               const p = new URLSearchParams(params); p.set("full", "1"); p.set("limit", 50); p.set("offset", off);
               qs.push(...(await GET("/api/questions?" + p)).rows);
@@ -1082,7 +1082,8 @@
           } catch (x) { err.textContent = x.message || "The Word file could not be made."; go.disabled = false; go.textContent = "Download Word"; }
         } },
         h("h2", {}, "Download as Word"),
-        h("p", { style: "margin:0" }, matching > MAX ? h("span", {}, `${matching} questions match your filters. The first ${MAX} will be downloaded; choose a chapter to narrow it.`) : `${matching} question${matching === 1 ? "" : "s"} (everything matching your filters).`),
+        h("p", { style: "margin:0" }, preset ? `${matching} question${matching === 1 ? "" : "s"}, made just for this file (not saved in the bank).`
+          : matching > MAX ? h("span", {}, `${matching} questions match your filters. The first ${MAX} will be downloaded; choose a chapter to narrow it.`) : `${matching} question${matching === 1 ? "" : "s"} (everything matching your filters).`),
         field("Answers", ansSel), h("label", { class: "chk-line small" }, sol, "Include solutions"),
         h("label", { class: "chk-line small" }, tags, "Add Chapter / Topic / Level lines (so the file can be uploaded back after editing)"),
         h("p", { class: "small muted", style: "margin:0" }, "Maths comes out as Word equations you can edit in Word. Diagrams come out as pictures."), err,
@@ -1724,7 +1725,7 @@
   }
   route(/^\/templates$/, async view => {
     await need("tpl");
-    const subj = h("select", { id: "tp-subject", "aria-label": "Subject" }, h("option", { value: "" }, "All subjects"), ["Physics", "Chemistry", "Mathematics"].map(x => h("option", {}, x)));
+    const subj = h("select", { id: "tp-subject", "aria-label": "Subject" }, h("option", { value: "" }, "Choose subject"), ["Physics", "Chemistry", "Mathematics"].map(x => h("option", {}, x)));
     const chap = h("select", { id: "tp-chapter", "aria-label": "Chapter" });
     // how many different versions a generator can make: fewer than TPL_MIN_VERSIONS is not really a generator
     const vers = h("select", { id: "tp-versions", "aria-label": "Versions possible" }, h("option", { value: "" }, "Any number of versions"),
@@ -1736,8 +1737,35 @@
     // generators identical to an earlier one (oldest kept as the original)
     const tplDups = rows => { const first = new Map(), out = new Map();
       [...rows].sort((a, b) => a.id - b.id).forEach(t => { const k = window.TPL.key(t.spec); if (first.has(k)) out.set(t.id, first.get(k)); else first.set(k, t.title); }); return out; };
+    // the page only loads one chapter's generators (all of them at once got slow); until then, a light list of chapters
+    let summary = null;
+    const rememberPlace = () => { try { localStorage.setItem("tp-gen-place", JSON.stringify({ s: subj.value, c: chap.value })); } catch (e) { /* not kept */ } };
+    const chapterLabel = c => c.chapter || "No chapter";
+    async function loadSummary() {
+      summary = (await GET("/api/templates?summary=1")).chapters;
+      const cv = chap.value;
+      const mine = summary.filter(c => !subj.value || c.subject.toLowerCase() === subj.value.toLowerCase());
+      chap.replaceChildren(h("option", { value: "" }, subj.value ? "Choose chapter" : "Choose a subject first"), ...mine.map(c => h("option", { value: c.chapter || "-", selected: (c.chapter || "-") === cv }, `${chapterLabel(c)} (${c.n})`)));
+      chap.disabled = !subj.value;
+    }
+    function drawSummary() {
+      all = []; show(fixBox, null);
+      const mine = summary.filter(c => !subj.value || c.subject.toLowerCase() === subj.value.toLowerCase());
+      const n = mine.reduce((a, c) => a + c.n, 0), v = mine.reduce((a, c) => a + c.versions, 0);
+      countEl.textContent = `${n} generator${n === 1 ? "" : "s"} = ${v.toLocaleString("en-IN")} question${v === 1 ? "" : "s"} possible`;
+      const pick = c => { subj.value = c.subject; loadSummary().then(() => { chap.value = c.chapter || "-"; rememberPlace(); load(); }); };
+      show(list, mine.length ? h("div", { class: "card tpl-chapters" },
+          h("p", { class: "small muted", style: "margin:0 0 8px" }, subj.value ? "Choose a chapter to see its generators." : "Choose a subject and chapter to see their generators."),
+          h("div", { class: "tpl-chap-list" }, mine.map(c => h("button", { type: "button", class: "tpl-chap", onclick: () => pick(c) },
+            h("span", { class: "tpl-chap-name" }, chapterLabel(c), subj.value ? null : h("span", { class: "muted small" }, " · " + c.subject)),
+            h("span", { class: "small muted" }, `${c.n} generator${c.n === 1 ? "" : "s"} · ${c.versions.toLocaleString("en-IN")} questions`),
+            c.few ? h("span", { class: "pill bad", title: `Generators with fewer than ${TPL_MIN_VERSIONS} versions` }, `${c.few} with < ${TPL_MIN_VERSIONS} versions`) : null))))
+        : h("div", { class: "card" }, h("p", { class: "empty" }, summary.length ? "No generators for this subject yet." : "No generators yet. A generator is one question whose numbers change every time it is used. Easiest: Upload from Word (download the Word file, fill it, upload it). Or press New generator.")));
+    }
     async function load() {
-      const r = await GET("/api/templates?" + new URLSearchParams(Object.entries({ subject: subj.value, chapter: chap.value }).filter(([, v]) => v)));
+      await loadSummary(); // light, and keeps the chapter counts right after uploads and deletes
+      if (!subj.value || !chap.value) { drawSummary(); return; }
+      const r = await GET("/api/templates?" + new URLSearchParams({ subject: subj.value, chapter: chap.value }));
       const bt = await bankTopics().catch(() => []);
       dupOf = tplDups(r.rows); all = r.rows.filter(versOk);
       const fewN = r.rows.filter(t => t.variety < TPL_MIN_VERSIONS).length;
@@ -1747,8 +1775,6 @@
       show(fixBox, off.length ? h("div", { class: "card fix-card" }, h("div", {}, h("b", {}, `${off.length} generator${off.length === 1 ? " uses" : "s use"} a chapter or subtopic that is not in the question bank. `),
           h("span", { class: "small" }, "Match them so their questions sit with the bank's in filters, My mistakes and reports.")),
         h("button", { class: "btn gold small", type: "button", onclick: () => matchBox(off, bt) }, "Match to question bank")) : null);
-      const cv = chap.value;
-      chap.replaceChildren(h("option", { value: "" }, "All chapters"), ...[...new Set(r.chapters.filter(c => !subj.value || c.subject.toLowerCase() === subj.value.toLowerCase()).map(c => c.chapter))].map(c => h("option", { selected: c === cv }, c)));
       show(list, all.length ? all.map(t => h("article", { class: "card tpl-card" },
           h("div", { class: "tpl-card-h" }, h("div", { style: "min-width:0" }, h("h3", {}, t.title), h("p", { class: "small muted", style: "margin:0" }, [t.subject, t.chapter, t.topic, TPL_TYPES.find(x => x[0] === t.qtype)[1].replace(/ \(.*/, ""), t.difficulty].filter(Boolean).join(" · "),
               _bankTopics && !t.spec.placeChosen && !inBank(t, _bankTopics) ? h("span", { class: "pill warn", style: "margin-left:6px" }, "not in bank") : null,
@@ -1758,8 +1784,7 @@
               h("button", { class: "btn small ghost danger-t", type: "button", "aria-label": `Delete ${t.title}`, onclick: () => delBox([t]) }, "Delete"))),
           h("p", { class: "small tpl-stats" }, `${tplCount(t.variety, t.variety_sets, t.variety_forms)} different versions possible · ${t.made} made so far · used in ${t.papers} paper${t.papers === 1 ? "" : "s"}`),
           h("div", { class: "tpl-sample-h small muted" }, "A sample version:"), tplSample(t.spec, t.image)))
-        : r.rows.length ? h("div", { class: "card" }, h("p", { class: "empty" }, "No generators match this filter."))
-        : h("div", { class: "card" }, h("p", { class: "empty" }, "No generators yet. A generator is one question whose numbers change every time it is used. Easiest: Upload from Word (download the Word file, fill it, upload it). Or press New generator.")));
+        : h("div", { class: "card" }, h("p", { class: "empty" }, r.rows.length ? "No generators match this filter." : "No generators in this chapter.")));
     }
     function matchBox(off, bt) {
       wideModal((b, close) => {
@@ -1807,9 +1832,20 @@
     }
     function makeBox(t) {
       modal((b, close) => {
-        const n = h("input", { type: "number", min: 1, max: 50, value: 10, id: "mk-n" }), err = h("p", { class: "err small" }), go = h("button", { class: "btn gold", type: "submit" }, "Make and save");
+        const n = h("input", { type: "number", min: 1, max: 100, value: 10, id: "mk-n" }), err = h("p", { class: "err small" }), go = h("button", { class: "btn gold", type: "submit" }, "Make and save to bank");
+        // only a Word file: the versions are made for the file and not kept anywhere
+        const word = h("button", { class: "btn", type: "button", onclick: async () => {
+          word.disabled = go.disabled = true; err.textContent = "";
+          try {
+            const r = await POST(`/api/templates/${t.id}/make`, { count: Math.min(100, Number(n.value) || 1), save: false });
+            close(); wordBox(r.versions.length, null, t.title, r.versions);
+            if (r.made < r.asked) toast(`Only ${r.made} different versions were possible with these number ranges`);
+          } catch (x) { err.textContent = x.message; word.disabled = go.disabled = false; }
+        } }, "Download Word only");
         b.append(h("form", { style: "display:grid;gap:12px", onsubmit: async e => {
-            e.preventDefault(); go.disabled = true; err.textContent = "";
+            e.preventDefault(); err.textContent = "";
+            if (Number(n.value) > 50) { err.textContent = "Up to 50 at a time can be saved to the bank (up to 100 for a Word file only)."; return; }
+            go.disabled = word.disabled = true;
             try {
               const r = await POST(`/api/templates/${t.id}/make`, { count: Number(n.value) });
               close(); load();
@@ -1817,19 +1853,42 @@
                 h("p", {}, (r.made < r.asked ? `Only ${r.made} different versions were possible with these number ranges. ` : "") + "They are saved in the Portal bank, marked with the generator's name."),
                 h("div", { class: "row" }, h("button", { class: "btn gold", type: "button", onclick: () => { close2(); wordBox(r.ids.length, new URLSearchParams({ ids: r.ids.join("|"), tplv: "1" }), t.title); } }, "Download them as Word"),
                   h("button", { class: "btn ghost", type: "button", onclick: close2 }, "Close"))));
-            } catch (x) { err.textContent = x.message; go.disabled = false; }
+            } catch (x) { err.textContent = x.message; go.disabled = word.disabled = false; }
           } },
           h("h2", {}, `Make versions: ${t.title}`),
-          h("p", { class: "small", style: "margin:0" }, "Each version gets new numbers and is saved to the Portal bank, ready for worksheets or the Word download. For a test paper, use “Question generator” in the test's question picker instead: it never repeats numbers for the same batch."),
-          field("How many (1–50)", n), err, h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+          h("p", { class: "small", style: "margin:0" }, h("b", {}, "Make and save to bank: "), "each version is kept in the Portal bank, for worksheets and reports. ", h("b", {}, "Download Word only: "), "a Word file of the versions; nothing is saved."),
+          h("p", { class: "small muted", style: "margin:0" }, "For a test paper, use “Question generator” in the test's question picker instead: it never repeats numbers for the same batch."),
+          field("How many (1–50 to save, up to 100 for Word only)", n), err, h("div", { class: "row" }, go, word, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
       });
     }
-    subj.onchange = () => { chap.value = ""; load(); }; chap.onchange = load; vers.onchange = load;
+    function chapterWordBox() {
+      if (!all.length) { toast("Choose a chapter first"); return; }
+      modal((b, close) => {
+        const per = h("select", { id: "cw-per" }, [1, 2, 3, 5].map(x => h("option", { value: x }, `${x} version${x === 1 ? "" : "s"} of each`)));
+        const err = h("p", { class: "err small" }), go = h("button", { class: "btn gold", type: "submit" }, "Make Word file");
+        b.append(h("form", { style: "display:grid;gap:12px", onsubmit: async e => {
+            e.preventDefault(); go.disabled = true; err.textContent = "";
+            try {
+              const qs = [];
+              for (let i = 0; i < all.length; i++) {
+                go.textContent = `Making ${i + 1} of ${all.length}…`;
+                try { qs.push(...(await POST(`/api/templates/${all[i].id}/make`, { count: Number(per.value), save: false })).versions); } catch (x) { /* a broken generator is left out */ }
+              }
+              close(); wordBox(qs.length, null, `${all[0].chapter || "Generators"} – worksheet`, qs);
+            } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = "Make Word file"; }
+          } },
+          h("h2", {}, "Download as Word"), h("p", { class: "small", style: "margin:0" }, `New versions from the ${all.length} generator${all.length === 1 ? "" : "s"} shown, as one Word file. Nothing is saved in the bank.`),
+          field("Versions", per), err, h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+      });
+    }
+    subj.onchange = () => { chap.value = ""; rememberPlace(); loadSummary().then(load); }; chap.onchange = () => { rememberPlace(); load(); }; vers.onchange = load;
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Question generator"),
         h("p", { class: "sub" }, "Each generator is one question that gets new numbers every time. Use them in papers from the test's question picker (“Question generator”).")),
         h("div", { class: "row shrink" }, h("button", { class: "btn ghost", type: "button", onclick: wordGenBox }, "Upload from Word"), h("a", { class: "btn gold", href: "#/templates/new" }, "New generator"))),
       fixBox, h("div", { class: "row", style: "align-items:center" }, subj, chap, vers, countEl, h("span", { style: "flex:1" }),
-        h("button", { class: "btn small ghost danger-t", type: "button", onclick: () => all.length ? delBox(all) : toast("Nothing to delete") }, "Delete all shown")), list);
+        h("button", { class: "btn small ghost", type: "button", onclick: chapterWordBox }, "Download as Word"),
+        h("button", { class: "btn small ghost danger-t", type: "button", onclick: () => all.length ? delBox(all) : toast("Choose a chapter first") }, "Delete all shown")), list);
+    try { const p = JSON.parse(localStorage.getItem("tp-gen-place") || "null"); if (p && p.s) { subj.value = p.s; await loadSummary(); if (p.c && [...chap.options].some(o => o.value === p.c)) chap.value = p.c; } } catch (e) { /* start fresh */ }
     await load();
   }, ["central"]);
 

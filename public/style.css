@@ -1127,3 +1127,23 @@ tr.muted td{opacity:.6}
 .ap-q .qc-head { flex-wrap: wrap }
 .pill.gold-p { background: var(--gold); color: #fff }
 .ap-foot { position: sticky; bottom: 0; z-index: 2; box-shadow: 0 -4px 12px rgba(0,0,0,.06) }
+
+/* adaptive practice */
+.ad-track { display: flex; flex-wrap: wrap; gap: 4px; margin: -4px 0 0 }
+.ad-track i { width: 18px; height: 8px; border-radius: 4px; background: var(--line) }
+.ad-track i.ok { background: var(--ok) } .ad-track i.bad { background: var(--bad) } .ad-track i.skip { background: var(--gold) }
+.ad-track i.cur { background: var(--navy) }
+.ad-fb { display: grid; gap: 10px; padding: 12px 14px; border-radius: 12px; border-left: 4px solid var(--line); background: var(--sunk) }
+.ad-fb.ok { border-left-color: var(--ok) } .ad-fb.bad { border-left-color: var(--bad) }
+.ad-fb-h { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline }
+.ad-fb-h > b { font-size: 16px } .ad-fb.ok .ad-fb-h > b { color: var(--ok) } .ad-fb.bad .ad-fb-h > b { color: var(--bad) }
+.ad-move { margin: 0; font-weight: 700; font-size: 13px } .ad-move.up { color: var(--ok) } .ad-move.down { color: var(--bad) }
+.pa-table tbody tr:not(.pa-more) { cursor: pointer }
+.pa-more td { background: var(--sunk) }
+.pa-detail { display: grid; gap: 10px; padding: 4px 0 }
+.pa-ch-h { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
+.pa-tp { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px }
+.pa-t, .pa-lv { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); white-space: nowrap }
+.pa-lvs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center }
+.pa-t i, .pa-lv i { width: 8px; height: 8px; border-radius: 50% }
+.pa-t i.lv1, .pa-lv i.lv1 { background: var(--ok) } .pa-t i.lv2, .pa-lv i.lv2 { background: var(--gold) } .pa-t i.lv3, .pa-lv i.lv3 { background: var(--bad) }

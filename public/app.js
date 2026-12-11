@@ -472,7 +472,7 @@
         ...(me.role === "central" ? [["#/bank", "Question bank", "bank"], ["#/structure", "Zones & batches", "structure"], ["#/admins", "Admins", "admins"]] : [["#/structure", "Campuses & batches", "structure"]]),
         ["#/account", "Account", "account"]];
     $("#nav").replaceChildren(...items.map(([href, t, ic]) => {
-      const on = "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href)) || (href === "#/dashboard" && hash.startsWith("/readiness")) || (href === "#/practice" && hash.startsWith("/mistakes"));
+      const on = "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href)) || (href === "#/dashboard" && (hash.startsWith("/readiness") || hash.startsWith("/practice-analysis"))) || (href === "#/practice" && hash.startsWith("/mistakes"));
       return h("a", { href, class: on ? "on" : "", "aria-current": on ? "page" : null }, navIcon(ic), h("span", {}, t));
     }));
     const place = me.role === "zone" ? me.zone : me.role === "campus" ? me.campus : student ? `Roll ${me.roll}` : "";
@@ -4113,9 +4113,92 @@ Chapter: Laws of Motion` });
   const capS = x => (x ? x[0].toUpperCase() + x.slice(1).toLowerCase() : "");
   async function startPractice(chapters, opts = {}) {
     try {
-      const r = await POST("/api/my/practice", { chapters, count: opts.count || 10, level: opts.level || "", retry: opts.retry !== false });
+      const r = await POST("/api/my/practice", { chapters, count: opts.count || 10, level: opts.level || "", retry: opts.retry !== false, mode: opts.mode === "fixed" ? "fixed" : "adaptive" });
       location.hash = `#/practice/${r.id}`;
     } catch (e) { toast(e.message); }
+  }
+  // ---- adaptive practice: one question at a time; the next one is picked from the answers so far
+  const AD_LV = l => h("span", { class: "pill lv" + (QLEVELS.indexOf(l) + 1) }, l);
+  const adSecs = s => (s == null ? "—" : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`);
+  const adBody = q => [q.fmt === "html" ? richNode(q.text) : h("div", { style: "white-space:pre-wrap" }, q.text), q.image ? h("img", { src: q.image, alt: "", style: "max-width:100%" }) : null,
+    q.options && q.options.some(Boolean) ? h("div", { class: "opts" }, q.options.map((o, j) => (o ? h("div", {}, `(${"ABCD"[j]}) `, q.fmt === "html" ? richNode(o) : o) : null))) : null];
+  const adSol = (q, open) => q.solution ? h("details", { open }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : h("div", { style: "white-space:pre-wrap" }, q.solution)) : null;
+  const adTopic = q => q.topic || q.chapter;
+  async function adaptiveView(view, P) {
+    const back = h("a", { href: "#/practice" }, "‹ Practice");
+    if (P.submitted_at) return adSummary(view, P, back);
+    if (!P.current) { P = await GET(`/api/my/practice/${P.id}/next`); if (P.submitted_at) return adSummary(view, P, back); }
+    const q = P.current;
+    let ans = "";
+    const head = h("div", { class: "head" }, h("div", {}, back, h("h1", {}, P.title),
+        h("p", { class: "sub" }, `Adaptive practice · question ${q.no} of ${P.target}`)),
+      h("button", { class: "btn ghost", type: "button", disabled: !P.answered, title: P.answered ? "" : "Answer a question first",
+        onclick: () => modal((b, close) => b.append(h("h2", {}, "Stop here?"), h("p", {}, `You've answered ${P.answered} of ${P.target}. Your score and levels so far are kept.`),
+          h("div", { class: "row" }, h("button", { class: "btn gold", type: "button", onclick: async () => { close(); try { await POST(`/api/my/practice/${P.id}/finish`, {}); render(); } catch (e) { toast(e.message); } } }, "Stop and see summary"),
+            h("button", { class: "btn ghost", type: "button", onclick: close }, "Keep going")))) }, "Stop here"));
+    const track = h("div", { class: "ad-track", "aria-label": "Answers so far" }, Array.from({ length: P.target }, (_, i) => {
+      const it = P.items[i]; return h("i", { class: it ? (it.result === "correct" ? "ok" : it.result === "wrong" ? "bad" : "skip") : i === q.no - 1 ? "cur" : "", title: it ? `Q${i + 1}: ${it.result === "correct" ? "right" : it.result === "wrong" ? "wrong" : "skipped"}` : "" }); }));
+    const checkBtn = h("button", { class: "btn gold", type: "button", disabled: true }, "Check answer");
+    const skipBtn = h("button", { class: "btn ghost", type: "button" }, "I don't know");
+    const answer = q.qtype === "single"
+      ? h("div", { class: "pr-opts", role: "radiogroup", "aria-label": "Your answer" }, ["A", "B", "C", "D"].map(o => h("button", { type: "button", role: "radio", "aria-checked": "false", class: "pr-opt",
+          onclick: e => { ans = ans === o ? "" : o; [...e.target.parentNode.children].forEach(x => { const on = x.textContent === `(${ans})`; x.classList.toggle("on", on); x.setAttribute("aria-checked", String(on)); }); checkBtn.disabled = !ans; } }, `(${o})`)))
+      : h("label", { class: "f", style: "max-width:220px" }, "Your answer (number)", h("input", { id: "ad-num", inputmode: "decimal", autocomplete: "off",
+          oninput: e => { ans = e.target.value.replace(/[^0-9.\-]/g, "").slice(0, 12); e.target.value = ans; checkBtn.disabled = !ans; },
+          onkeydown: e => { if (e.key === "Enter" && ans) checkBtn.click(); } }));
+    const fb = h("div");
+    const card = h("div", { class: "card pr-q" },
+      h("div", { class: "qv-head" }, h("b", {}, `Question ${q.no}`), h("span", { class: "small muted" }, [capS(q.subject), q.chapter, q.topic].filter(Boolean).join(" · ")), AD_LV(q.level),
+        q.retry ? h("span", { class: "pill warn" }, "Back with new numbers") : null),
+      ...adBody(q), answer, h("div", { class: "row" }, checkBtn, skipBtn), fb);
+    async function send(skip) {
+      checkBtn.disabled = skipBtn.disabled = true;
+      card.querySelectorAll(".pr-opt, #ad-num").forEach(x => (x.disabled = true));
+      let r; try { r = await POST(`/api/my/practice/${P.id}/answer`, { qid: q.id, answer: ans, skip }); }
+      catch (e) { toast(e.message); checkBtn.disabled = !ans; skipBtn.disabled = false; card.querySelectorAll(".pr-opt, #ad-num").forEach(x => (x.disabled = false)); return; }
+      const right = r.result === "correct";
+      const lvLine = r.move === "up" ? `Two right in a row on ${r.topic}. Moving up to ${r.level}.`
+        : r.move === "down" ? `${r.topic} moves down to ${r.level}, to build it up again.` : null;
+      const next = h("button", { class: "btn gold", type: "button", onclick: () => render() }, r.finished ? "See summary" : "Next question ›");
+      checkBtn.remove(); skipBtn.remove();
+      show(fb, h("div", { class: "ad-fb " + (right ? "ok" : "bad") },
+        h("div", { class: "ad-fb-h" }, h("b", {}, right ? "Right" : r.result === "blank" ? "Skipped" : "Not right"),
+          h("span", { class: "small" }, `Your answer: `, h("b", { class: "mono" }, r.given || "—"), ` · Correct answer: `, h("b", { class: "mono" }, r.answer || "—"))),
+        lvLine ? h("p", { class: "ad-move " + r.move }, r.move === "up" ? "▲ " : "▼ ", lvLine) : null,
+        r.comeback ? h("p", { class: "small", style: "margin:0" }, "A question like this comes back in a little while, with new numbers.") : null,
+        adSol({ solution: r.solution, fmt: r.fmt }, !right), h("div", { class: "row" }, next)));
+      next.focus();
+    }
+    checkBtn.onclick = () => ans && send(false);
+    skipBtn.onclick = () => send(true);
+    show(view, head, track, card);
+  }
+  function adSummary(view, P, back) {
+    const n = P.items.length, right = P.items.filter(i => i.result === "correct").length, wrong = P.items.filter(i => i.result === "wrong").length;
+    const secs = P.items.map(i => i.secs).filter(x => x != null), avg = secs.length ? Math.round(secs.reduce((a, b) => a + b, 0) / secs.length) : null;
+    const topics = P.topics.slice().sort((a, b) => QLEVELS.indexOf(a.level) - QLEVELS.indexOf(b.level) || b.wrong - a.wrong);
+    const arrow = t => QLEVELS.indexOf(t.level) > QLEVELS.indexOf(t.start) ? h("span", { class: "ad-move up" }, "▲ up from " + t.start)
+      : QLEVELS.indexOf(t.level) < QLEVELS.indexOf(t.start) ? h("span", { class: "ad-move down" }, "▼ down from " + t.start) : h("span", { class: "small muted" }, "same level");
+    const work = topics.filter(t => t.wrong && (t.level === "Easy" || t.wrong >= t.right));
+    show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, P.title),
+        h("p", { class: "sub" }, `Adaptive practice · ${n} question${n === 1 ? "" : "s"}${P.submitted_at ? ` · ${new Date(P.submitted_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}` : ""}`)),
+        h("button", { class: "btn gold", type: "button", onclick: () => startPractice(P.scopes, { count: P.target, mode: "adaptive" }) }, "Practise again")),
+      P.ran_out ? h("div", { class: "card" }, h("p", { style: "margin:0" }, "These chapters ran out of new questions for you, so this practice ended early.")) : null,
+      h("div", { class: "stats" }, h("div", { class: "stat gold" }, h("b", {}, `${P.score} / ${P.max}`), h("span", {}, "Score (+4 right, −1 wrong single-choice)")),
+        h("div", { class: "stat ok" }, h("b", {}, right), h("span", {}, "Right")), h("div", { class: "stat warn" }, h("b", {}, wrong), h("span", {}, "Wrong")),
+        h("div", { class: "stat" }, h("b", {}, n - right - wrong), h("span", {}, "Skipped")), h("div", { class: "stat" }, h("b", {}, adSecs(avg)), h("span", {}, "Average time"))),
+      h("div", { class: "card" }, h("h2", {}, "Level reached"),
+        h("p", { class: "small muted", style: "margin:2px 0 10px" }, "Your next practice on these chapters starts each subtopic at this level."),
+        h("div", { class: "cr-list" }, topics.map(t => h("div", { class: "cr-row" }, AD_LV(t.level),
+          h("div", {}, h("b", {}, t.topic || t.chapter), h("div", { class: "small muted" }, `${t.chapter} · ${t.right} of ${t.n} right`)), arrow(t)))),
+        work.length ? h("p", { class: "small", style: "margin:12px 0 0" }, h("b", {}, "Work on next: "), work.map(t => t.topic || t.chapter).join(", ")) : null),
+      h("details", { class: "card" }, h("summary", {}, h("b", {}, "Every question"), h("span", { class: "small muted" }, ` · ${n}`)),
+        h("div", { style: "display:grid;gap:12px;margin-top:12px" }, P.items.map(q => { const tone = q.result === "correct" ? "ok" : q.result === "wrong" ? "bad" : "";
+          return h("div", { class: "pr-review " + tone, style: "padding:10px 12px" }, h("div", { class: "qv-head" }, h("b", {}, `Q${q.no}`),
+              h("span", { class: "pill " + tone }, q.result === "correct" ? "Right" : q.result === "wrong" ? "Wrong" : "Skipped"), AD_LV(q.level),
+              h("span", { class: "small muted" }, [adTopic(q), adSecs(q.secs)].join(" · ")), q.move ? h("span", { class: "ad-move " + q.move }, q.move === "up" ? "▲ level up" : "▼ level down") : null),
+            ...adBody(q), h("div", { class: "ra-facts" }, h("div", {}, h("span", {}, "Your answer"), h("b", { class: "mono" }, q.given || "—")), h("div", {}, h("span", {}, "Correct answer"), h("b", { class: "mono" }, q.answer || "—"))),
+            adSol(q, q.result !== "correct")); }))));
   }
   // ================================================================ attendance: everyone starts present, tap the absent ones, save
   const attDay = (d = new Date()) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -4531,7 +4614,7 @@ Chapter: Laws of Motion` });
           t ? h("p", { class: "small muted", style: "margin:8px 0 0" }, `In tests: ${t.right} right, ${t.wrong} wrong, ${t.blank + t.partial} skipped or partly right · ${t.lost} marks lost.`) : null));
     };
     const chaptersCard = h("div", { class: "card" }, h("div", { class: "head" }, h("div", {}, h("h2", {}, "My chapters"),
-        h("p", { class: "small muted", style: "margin:2px 0 0" }, rows.length ? "Weakest first. Tap a chapter to see its concepts; Practise makes a short test on it." : "")), rows.length ? crLegend() : null),
+        h("p", { class: "small muted", style: "margin:2px 0 0" }, rows.length ? "Weakest first. Tap a chapter to see its concepts; Practise gives questions one at a time that adjust to your answers." : "")), rows.length ? crLegend() : null),
       rows.length ? h("div", { class: "pr-chlist" }, rows.map(chRow))
         : h("p", { class: "empty" }, "Your chapters appear here after your first results are published (for tests made from the question bank)."),
       rd.untouched.length ? h("p", { class: "small muted", style: "margin:10px 0 0" }, "Concepts you haven't met yet: " + rd.untouched.map(c => `${c.chapter} (${c.total})`).join(", ")) : null);
@@ -4551,6 +4634,9 @@ Chapter: Laws of Motion` });
     const count = h("select", { id: "pr-count", "aria-label": "Number of questions" }, [10, 15, 20, 25].map(n => h("option", { value: n }, `${n} questions`)));
     const level = h("select", { id: "pr-level", "aria-label": "Level" }, h("option", { value: "" }, "Any level"), QLEVELS.map(l => h("option", { value: l }, l)));
     const retry = h("input", { type: "checkbox", id: "pr-retry", checked: true });
+    const mode = h("select", { id: "pr-mode", "aria-label": "Kind of practice" }, h("option", { value: "adaptive" }, "Adaptive: one at a time, adjusts to my answers"), h("option", { value: "fixed" }, "Fixed test: answer all, then submit"));
+    const retryBox = h("label", { class: "imp-check" }, retry, h("span", {}, "Include questions I got wrong in tests"));
+    mode.onchange = () => { const fixed = mode.value === "fixed"; level.hidden = !fixed; retryBox.hidden = !fixed; };
     const subs = [...new Set(avail.map(a => a.subject))];
     const addSub = h("select", { id: "pr-sub", "aria-label": "Subject" }, subs.map(x => h("option", { value: x }, capS(x))));
     const addCh = h("select", { id: "pr-ch", "aria-label": "Chapter to add" });
@@ -4562,16 +4648,17 @@ Chapter: Laws of Motion` });
         h("button", { type: "button", "aria-label": `Remove ${c.chapter}`, onclick: () => { picked.delete(k); drawPicked(); } }, "✕"))) : [h("span", { class: "small muted" }, "No chapters chosen yet. Add one below.")]));
       startBtn.disabled = !picked.size;
     }
-    startBtn.onclick = () => startPractice([...picked.values()].filter(c => has.has(`${c.subject}|${c.chapter}`)).length ? [...picked.values()] : [], { count: +count.value, level: level.value, retry: retry.checked });
-    drawPicked();
-    const ownCard = h("details", { class: "card", open: !rows.length }, h("summary", {}, h("b", {}, "Make my own practice test"), h("span", { class: "small muted" }, " · choose chapters, number of questions and level")),
+    startBtn.onclick = () => startPractice([...picked.values()].filter(c => has.has(`${c.subject}|${c.chapter}`)).length ? [...picked.values()] : [], { count: +count.value, level: level.value, retry: retry.checked, mode: mode.value });
+    drawPicked(); mode.onchange();
+    const ownCard = h("details", { class: "card", open: !rows.length }, h("summary", {}, h("b", {}, "Make my own practice test"), h("span", { class: "small muted" }, " · choose chapters and number of questions")),
       h("div", { style: "display:grid;gap:12px;margin-top:12px" }, chipsBox, h("div", { class: "row filters" }, addSub, addCh),
-        h("div", { class: "row filters" }, count, level, h("label", { class: "imp-check" }, retry, h("span", {}, "Include questions I got wrong in tests"))), h("div", { class: "row" }, startBtn)));
+        h("div", { class: "row filters" }, mode, count, level, retryBox), h("div", { class: "row" }, startBtn)));
 
     // 5. past practice
     const pastCard = past.length ? h("details", { class: "card", open: past.some(p => !p.submitted_at) }, h("summary", {}, h("b", {}, "Past practice"), h("span", { class: "small muted" }, ` · ${past.length}`)),
       h("div", { class: "pr-past", style: "margin-top:10px" }, past.map(p => h("a", { class: "pr-row", href: `#/practice/${p.id}` },
-        h("div", { class: "pr-row-t" }, h("b", {}, p.kind === "retry" ? "Retry with new numbers" : p.title), h("span", { class: "small muted" }, `${new Date(p.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })} · ${p.count} questions`)),
+        h("div", { class: "pr-row-t" }, h("b", {}, p.kind === "retry" ? "Retry with new numbers" : p.title, p.kind === "adaptive" ? h("span", { class: "pill gold", style: "margin-left:6px" }, "Adaptive") : null),
+          h("span", { class: "small muted" }, `${new Date(p.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })} · ${p.kind === "adaptive" && !p.submitted_at ? `${p.answered} of ${p.target} answered` : `${p.count} questions`}`)),
         p.submitted_at ? h("span", { class: "pr-score" }, h("b", {}, `${p.score} / ${p.max}`), h("span", { class: "small muted" }, `${p.n_right} right · ${p.n_wrong} wrong`)) : h("span", { class: "pill warn" }, "Continue"),
         h("span", { class: "rr-go", "aria-hidden": "true" }, "›"))))) : null;
 
@@ -4584,6 +4671,7 @@ Chapter: Laws of Motion` });
 
   route(/^\/practice\/(\d+)$/, async (view, id) => {
     const P = await GET(`/api/my/practice/${id}`);
+    if (P.kind === "adaptive") return adaptiveView(view, P);
     const back = h("a", { href: "#/practice" }, "‹ Practice");
     const Q = P.questions, A = { ...P.answers };
     const body = q => (q.fmt === "html" ? richNode(q.text) : h("div", { style: "white-space:pre-wrap" }, q.text));
@@ -4593,7 +4681,7 @@ Chapter: Laws of Motion` });
       const chapters = [...new Map(Q.map(q => [`${q.subject}|${q.chapter}`, { subject: q.subject, chapter: q.chapter }])).values()];
       show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, P.title), h("p", { class: "sub" }, `Practice · ${Q.length} questions · submitted ${new Date(P.submitted_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`)),
           P.kind === "retry" ? h("a", { class: "btn gold", href: "#/practice" }, "Back to practice")
-            : h("button", { class: "btn gold", type: "button", onclick: () => startPractice(chapters, { count: Q.length }) }, "Practise again")),
+            : h("button", { class: "btn gold", type: "button", onclick: () => startPractice(chapters, { count: Q.length, mode: "fixed" }) }, "Practise again")),
         h("div", { class: "stats" }, h("div", { class: "stat gold" }, h("b", {}, `${P.score} / ${P.max}`), h("span", {}, "Score (+4 right, −1 wrong single-choice)")),
           h("div", { class: "stat ok" }, h("b", {}, P.n_right), h("span", {}, "Right")), h("div", { class: "stat warn" }, h("b", {}, P.n_wrong), h("span", {}, "Wrong")),
           h("div", { class: "stat" }, h("b", {}, Q.length - P.n_right - P.n_wrong), h("span", {}, "Skipped")), h("div", { class: "stat" }, h("b", {}, `${acc}%`), h("span", {}, "Accuracy"))),
@@ -4768,7 +4856,7 @@ Chapter: Laws of Motion` });
   const crLegend = () => h("div", { class: "cr-legend small" }, ["mastered", "learning", "weak", "new"].map(k => h("span", {}, h("i", { style: `background:${CST[k][2]}` }), CST[k][0])));
 
   // Analysis has two tabs: marks across tests, and concept readiness
-  const anaTabs = cur => h("nav", { class: "seg ana-tabs", "aria-label": "Analysis" }, [["#/dashboard", "Marks"], ["#/readiness", "Concepts"]].map(([href, t]) =>
+  const anaTabs = cur => h("nav", { class: "seg ana-tabs", "aria-label": "Analysis" }, [["#/dashboard", "Marks"], ["#/readiness", "Concepts"], ["#/practice-analysis", "Practice"]].map(([href, t]) =>
     h("a", { href, class: cur === href ? "on" : "", "aria-current": cur === href ? "page" : null }, t)));
   // ---- teachers: concept readiness of a batch
   const crPick = { batch: "", chapter: "" };
@@ -4823,6 +4911,56 @@ Chapter: Laws of Motion` });
     show(view, anaTabs("#/readiness"), h("div", { class: "head" }, h("div", {}, h("h1", {}, "Analysis · Concepts"),
         h("p", { class: "sub" }, "Every question generator is one concept. This shows, from tests and practice, which concepts each student has mastered and which are weak."))),
       h("div", { class: "card" }, h("div", { class: "row filters" }, bSel)), out);
+    load();
+  }, ["central", "zone", "campus"]);
+
+  // ---- teachers: practice of a batch (questions done, accuracy, time, level reached per chapter)
+  const paPick = { batch: "", days: "30" };
+  route(/^\/practice-analysis$/, async view => {
+    const st = await GET("/api/structure");
+    const campus = new Map(st.campuses.map(c => [c.id, c.name]));
+    const bSel = h("select", { id: "pa-batch", "aria-label": "Batch" }, h("option", { value: "" }, "Choose a batch"),
+      st.batches.filter(b => b.students).map(b => h("option", { value: b.id }, `${b.name}${st.campuses.length > 1 ? " · " + (campus.get(b.campus_id) || "") : ""} (${b.students})`)));
+    const dSel = h("select", { id: "pa-days", "aria-label": "Period" }, [["7", "Last 7 days"], ["30", "Last 30 days"], ["0", "All time"]].map(([v, t]) => h("option", { value: v }, t)));
+    bSel.value = paPick.batch; dSel.value = paPick.days;
+    const out = h("div", { style: "display:grid;gap:16px" });
+    const lvPill = l => h("span", { class: "pill lv" + (QLEVELS.indexOf(l) + 1) }, l);
+    async function load() {
+      paPick.batch = bSel.value; paPick.days = dSel.value;
+      if (!bSel.value) { show(out, h("div", { class: "card" }, h("p", { class: "empty" }, "Choose a batch to see each student's practice."))); return; }
+      show(out, h("p", { class: "small muted" }, "Loading…"));
+      let r; try { r = await GET(`/api/practice-report?batch_id=${bSel.value}&days=${dSel.value}`); } catch (e) { show(out, h("div", { class: "card" }, h("p", { class: "err" }, e.message))); return; }
+      const rows = r.rows.slice().sort((a, b) => (b.answered > 0) - (a.answered > 0) || (a.accuracy ?? 101) - (b.accuracy ?? 101) || String(a.roll).localeCompare(String(b.roll), undefined, { numeric: true }));
+      const none = rows.filter(s => !s.answered);
+      const detail = s => h("div", { class: "pa-detail" }, s.chapters.length ? s.chapters.map(c => h("div", { class: "pa-ch" },
+          h("div", { class: "pa-ch-h" }, lvPill(c.level), h("b", {}, c.chapter), h("span", { class: "small muted" }, ` · ${capS(c.subject)} · ${c.right} of ${c.n} right`)),
+          h("div", { class: "pa-tp" }, c.topics.sort((x, y) => QLEVELS.indexOf(x.level) - QLEVELS.indexOf(y.level)).map(t => h("span", { class: "pa-t", title: `Started at ${t.start}` },
+            h("i", { class: "lv" + (QLEVELS.indexOf(t.level) + 1) }), `${t.topic || "General"} · ${t.level}${t.level !== t.start ? (QLEVELS.indexOf(t.level) > QLEVELS.indexOf(t.start) ? " ▲" : " ▼") : ""} (${t.right}/${t.n})`)))))
+        : h("p", { class: "small muted", style: "margin:0" }, "No adaptive practice yet, so no levels."));
+      show(out,
+        h("div", { class: "stats" }, h("div", { class: "stat" }, h("b", {}, `${r.practised} / ${r.students}`), h("span", {}, "Students who practised")),
+          h("div", { class: "stat gold" }, h("b", {}, r.answered), h("span", {}, "Questions answered")),
+          h("div", { class: "stat" }, h("b", {}, r.accuracy == null ? "—" : `${r.accuracy}%`), h("span", {}, "Right"))),
+        h("div", { class: "card" }, h("h2", {}, `${r.batch.name} · students`),
+          h("p", { class: "small muted", style: "margin:0 0 10px" }, "Lowest accuracy first. Tap a student to see the level they reached in each chapter and subtopic. Levels come from adaptive practice; time is measured there too."),
+          h("div", { class: "tablebox" }, h("table", { class: "pa-table" }, h("thead", {}, h("tr", {}, ["Student", "Practice sessions", "Questions", "Right", "Average time", "Chapter levels", "Last practised"].map((x, i) => h("th", { class: i && i < 5 ? "num" : "" }, x)))),
+            h("tbody", {}, rows.filter(s => s.answered).flatMap(s => {
+              const more = h("tr", { class: "pa-more", hidden: true }, h("td", { colspan: 7 }, detail(s)));
+              const tog = () => { more.hidden = !more.hidden; };
+              return [h("tr", { tabindex: 0, onclick: tog, onkeydown: e => e.key === "Enter" && tog() },
+                h("td", {}, h("b", {}, s.name), h("span", { class: "small muted" }, ` · ${s.roll}`)), h("td", { class: "num" }, s.sessions), h("td", { class: "num" }, s.answered),
+                h("td", { class: "num" }, h("div", { class: "pr-acc-cell" }, h("div", { class: "meter pr-meter" }, h("i", { style: `width:${Math.max(2, s.accuracy)}%;background:${s.accuracy < 40 ? "var(--bad)" : s.accuracy < 60 ? "var(--warn)" : "var(--ok)"}` })), h("span", {}, `${s.accuracy}%`))),
+                h("td", { class: "num" }, adSecs(s.avg_secs)),
+                h("td", {}, s.chapters.length ? h("div", { class: "pa-lvs" }, s.chapters.slice(0, 4).map(c => h("span", { class: "pa-lv", title: c.chapter }, h("i", { class: "lv" + (QLEVELS.indexOf(c.level) + 1) }), c.chapter)),
+                  s.chapters.length > 4 ? h("span", { class: "small muted" }, `+${s.chapters.length - 4}`) : null) : h("span", { class: "small muted" }, "—")),
+                h("td", {}, s.last ? new Date(s.last).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "—")), more];
+            })))),
+          none.length ? h("p", { class: "small muted", style: "margin:10px 0 0" }, `No practice${dSel.value === "0" ? "" : " in this period"}: ${none.map(s => s.name).join(", ")}.`) : null));
+    }
+    bSel.onchange = load; dSel.onchange = load;
+    show(view, anaTabs("#/practice-analysis"), h("div", { class: "head" }, h("div", {}, h("h1", {}, "Analysis · Practice"),
+        h("p", { class: "sub" }, "What each student practised, how they did, and the level adaptive practice has reached for them in each chapter."))),
+      h("div", { class: "card" }, h("div", { class: "row filters" }, bSel, dSel)), out);
     load();
   }, ["central", "zone", "campus"]);
 

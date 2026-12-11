@@ -2144,6 +2144,7 @@ app.post("/api/my/practice", auth, wrap(async req => {
   const b = req.body || {}, count = [10, 15, 20, 25].includes(Number(b.count)) ? Number(b.count) : 10;
   const chosen = (Array.isArray(b.chapters) ? b.chapters : []).slice(0, 12).map(c => ({ subject: str(c.subject, 40), chapter: str(c.chapter, 120) })).filter(c => c.subject && c.chapter);
   if (!chosen.length) bad("Choose at least one chapter.");
+  if (b.mode === "adaptive") return { id: await adCreate(req.user.id, chosen, count) };
   const level = QLEVELS.includes(b.level) ? b.level : "";
   // questions the student already got right in tests are skipped; wrong ones can come back if asked
   const { items } = await myQuestions(req.user.id);
@@ -2167,18 +2168,22 @@ app.post("/api/my/practice", auth, wrap(async req => {
 }));
 app.get("/api/my/practice", auth, wrap(async req => {
   if (req.user.role !== "student") forbid();
-  return (await qa("SELECT id, created_at, title, qids, submitted_at, n_right, n_wrong, score, max, COALESCE(kind,'') AS kind FROM practice WHERE student_id=? ORDER BY id DESC LIMIT 50", req.user.id))
-    .map(({ qids, ...r }) => ({ ...r, count: JSON.parse(qids).length }));
+  return (await qa("SELECT id, created_at, title, qids, submitted_at, n_right, n_wrong, score, max, COALESCE(kind,'') AS kind, adapt FROM practice WHERE student_id=? ORDER BY id DESC LIMIT 50", req.user.id))
+    .map(({ qids, adapt, ...r }) => { const st = r.kind === "adaptive" ? adState({ adapt }) : null;
+      return { ...r, count: JSON.parse(qids).length, ...(st ? { target: st.target, answered: (st.log || []).length } : {}) }; });
 }));
 async function myPractice(req) {
   if (req.user.role !== "student") forbid();
   const p = await q1("SELECT * FROM practice WHERE id=? AND student_id=?", Number(req.params.id), req.user.id);
   if (!p) throw new HttpError(404, "Practice not found.");
+  if (p.kind === "adaptive" && req.method !== "GET") bad("This practice gives one question at a time. Open it again to carry on.");
   const ids = JSON.parse(p.qids), rows = await qa(`SELECT id, subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, fmt FROM questions WHERE ${inList("id", ids)}`);
   const byId = new Map(rows.map(r => [r.id, r]));
   return { p, qs: ids.map(id => byId.get(id)).filter(Boolean) };
 }
 app.get("/api/my/practice/:id", auth, wrap(async req => {
+  if (req.user.role === "student") { const k = await q1("SELECT kind, adapt FROM practice WHERE id=? AND student_id=?", Number(req.params.id), req.user.id);
+    if (k && k.kind === "adaptive") { const { p, st } = await adLoad(req); return adView(p, st); } }
   const { p, qs } = await myPractice(req), done = !!p.submitted_at, answers = JSON.parse(p.answers || "{}");
   return { id: p.id, kind: p.kind || "", title: p.title, created_at: p.created_at, submitted_at: p.submitted_at, score: p.score, max: p.max, n_right: p.n_right, n_wrong: p.n_wrong, answers,
     questions: qs.map(q => ({ id: q.id, subject: q.subject, chapter: q.chapter, topic: q.topic, qtype: q.qtype, level: q.difficulty, text: q.text, image: q.image, options: JSON.parse(q.options || "[]"), fmt: q.fmt,
@@ -2199,6 +2204,289 @@ app.post("/api/my/practice/:id/submit", auth, wrap(async req => {
   for (const q of qs) { const r = practiceMark(q, answers[q.id]); if (r === "correct") { right++; score += 4; } else if (r === "wrong") { wrong++; score += q.qtype === "single" ? -1 : 0; } }
   await run("UPDATE practice SET answers=?, submitted_at=?, n_right=?, n_wrong=?, score=?, max=? WHERE id=?", JSON.stringify(answers), Date.now(), right, wrong, score, qs.length * 4, p.id);
   return { ok: true };
+}));
+
+// ---- adaptive practice: one question at a time; every subtopic keeps its own level (Easy, Medium, Difficult), which moves with the student's answers.
+// Two right in a row on a subtopic (each within 3 minutes) moves it up a level; a wrong answer or a skip moves it down.
+// A missed generator question comes back two questions later with new numbers; a missed bank question brings a generator question on the same subtopic.
+// A few subtopics are worked at a time, weakest first, so each one gets enough turns for its level to move.
+const AD_STEP_MS = 3 * 60e3;      // a right answer slower than this doesn't count towards moving up
+const AD_TIME_CAP = 10 * 60e3;    // time on one question is counted up to this (a student who walks away)
+const AD_RETRY_GAP = 2;           // other questions before a missed one comes back
+const AD_ACTIVE = 3;              // subtopics worked at the same time
+const AD_TURNS = 4;               // questions on one subtopic before the next subtopic takes its place
+const AD_TRY = { Easy: ["Easy", "Medium", "Difficult"], Medium: ["Medium", "Easy", "Difficult"], Difficult: ["Difficult", "Medium", "Easy"] };
+const adIdx = l => Math.max(0, QLEVELS.indexOf(l));
+const adKey = (subject, chapter, topic) => `${subject}\u0001${chapter}\u0001${topic || ""}`;
+const adSplit = k => { const [subject, chapter, topic] = String(k).split("\u0001"); return { subject, chapter, topic: topic || "" }; };
+const adState = p => { try { const s = JSON.parse(p.adapt || "{}"); return s && typeof s === "object" ? s : {}; } catch (e) { return {}; } };
+const adRand = a => a[Math.floor(Math.random() * a.length)];
+// questions a student may practise: answer known, a type practice can mark, not a passage question, not in a paper that is still to be written
+const AD_Q_OK = `COALESCE(questions.hidden,0)=0 AND questions.answer != '' AND questions.qtype IN ('single','integer','decimal') AND COALESCE(questions.qstyle,'')<>'paragraph'
+  AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND x.published=0)`;
+
+// what the student has done before: accuracy in tests per chapter and subtopic, the level each subtopic was left at, questions already met
+async function adHistory(studentId) {
+  const { items } = await myQuestions(studentId);
+  const acc = new Map(), bump = (k, ok) => { const a = acc.get(k) || { n: 0, r: 0 }; a.n++; if (ok) a.r++; acc.set(k, a); };
+  for (const x of items) { const ok = okRes(x.result); bump(`c\u0001${x.subject}\u0001${x.chapter}`, ok); bump("t\u0001" + adKey(x.subject, x.chapter, x.topic), ok); }
+  const rightIds = new Set(items.filter(x => okRes(x.result)).map(x => x.qid));
+  const levels = new Map(), tried = new Map(), seen = new Set();
+  for (const p of await qa("SELECT id, qids, COALESCE(kind,'') AS kind, adapt FROM practice WHERE student_id=? ORDER BY id", studentId)) {
+    try { for (const id of JSON.parse(p.qids || "[]")) seen.add(Number(id)); } catch (e) { /* skip */ }
+    if (p.kind === "adaptive") for (const [k, v] of Object.entries(adState(p).lv || {})) if (v && v.n) {
+      levels.set(k, v.level); tried.set(k, (tried.get(k) || 0) + v.n); bump("t\u0001" + k, false); const a = acc.get("t\u0001" + k); a.n += v.n - 1; a.r += v.right || 0; }
+  }
+  return { acc, rightIds, levels, tried, seen };
+}
+function adStartLevel(h, k) {
+  if (h.levels.has(k)) return h.levels.get(k);   // carry on where the last adaptive practice left this subtopic
+  const { subject, chapter } = adSplit(k), t = h.acc.get("t\u0001" + k);
+  const c = t && t.n >= 3 ? t : h.acc.get(`c\u0001${subject}\u0001${chapter}`);
+  if (!c || c.n < 3) return "Medium";
+  const pc = c.r / c.n;
+  return pc < 0.5 ? "Easy" : pc > 0.8 ? "Difficult" : "Medium";
+}
+// everything the chosen chapters offer: bank questions and generators, each with its subtopic and level
+async function adPools(st) {
+  const bank = [], gens = [];
+  for (const c of st.scopes || []) {
+    for (const q of await qa(`SELECT id, subject, chapter, COALESCE(topic,'') AS topic, difficulty FROM questions WHERE subject=? AND chapter=? AND tpl_id IS NULL AND ${AD_Q_OK}`, c.subject, c.chapter))
+      bank.push(Object.assign(q, { level: levelOf(q.difficulty), k: adKey(c.subject, c.chapter, q.topic) }));
+    for (const t of await qa(`SELECT * FROM templates WHERE COALESCE(hidden,0)=0 AND lower(subject)=lower(?) AND chapter=? AND qtype IN ('single','integer','decimal')`, c.subject, c.chapter)) {
+      try { tplOut(t); } catch (e) { continue; }
+      gens.push(Object.assign(t, { level: levelOf(t.difficulty), topic: t.topic || "", k: adKey(c.subject, c.chapter, t.topic || "") }));
+    }
+  }
+  return { bank, gens };
+}
+// a version of a generator the student hasn't met: an existing one if there is one, otherwise a new one saved to the bank
+async function adGenQuestion(tp, studentId, ctx) {
+  const T = tp, nForms = TPL.formsOf(T.spec).length || 1;
+  const all = await qa(`SELECT id, tpl_vals, COALESCE(tpl_form,0) AS f, CASE WHEN ${AD_Q_OK} THEN 1 ELSE 0 END AS ok FROM questions WHERE tpl_id=?`, tp.id);
+  const seenVals = new Set(all.filter(q => ctx.h.seen.has(q.id) || ctx.used.has(q.id)).map(q => q.tpl_vals));
+  const rr = await q1("SELECT seen FROM retries WHERE student_id=? AND tpl_id=?", studentId, tp.id);
+  if (rr) try { JSON.parse(rr.seen || "[]").forEach(v => seenVals.add(v)); } catch (e) { /* none */ }
+  const pool = all.filter(q => Number(q.ok) && !seenVals.has(q.tpl_vals) && Number(q.f) < nForms);
+  if (pool.length) return adRand(pool).id;
+  let v; try { v = TPL.make(T.spec, { avoid: seenVals }); } catch (e) { return null; }
+  return insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals, tpl_form)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, T.subject, T.chapter, T.topic, T.qtype, T.difficulty, v.text, T.image || "", JSON.stringify(v.options || []), v.answer, v.solution,
+    null, "", "Template: " + T.title, "", "portal", "", T.id, v.key, v.form || 0);
+}
+// one question from one subtopic: its own level first, then the nearest other level
+async function adPickIn(k, level, ctx) {
+  for (const lv of AD_TRY[level] || AD_TRY.Medium) {
+    const b = ctx.bank.filter(q => q.k === k && q.level === lv && !ctx.used.has(q.id) && !ctx.h.rightIds.has(q.id));
+    const bFresh = b.filter(q => !ctx.h.seen.has(q.id)), bank = bFresh.length ? bFresh : b;
+    const g = ctx.gens.filter(t => t.k === k && t.level === lv && !ctx.deadTpl.has(t.id));
+    // a generator about a third of the time, and always when the bank has nothing new here
+    if (g.length && (!bFresh.length || Math.random() < 0.35)) {
+      const use = id => ctx.st.log.filter(l => l.tpl === id).length + (ctx.st.cur && ctx.st.cur.tpl === id ? 1 : 0);
+      for (const tp of g.sort(() => Math.random() - 0.5).sort((x, y) => use(x.id) - use(y.id))) {
+        const id = await adGenQuestion(tp, ctx.studentId, ctx);
+        if (id) return { id, src: "gen", tpl: tp.id, level: lv };
+        ctx.deadTpl.add(tp.id);
+      }
+    }
+    if (bank.length) return { id: adRand(bank).id, src: "bank", tpl: null, level: lv };
+  }
+  return null;
+}
+// the next question for this practice
+async function adNext(p, st, studentId) {
+  const pools = await adPools(st), h = await adHistory(studentId);
+  const used = new Set([...(st.log || []).map(l => l.id), ...JSON.parse(p.qids || "[]").map(Number)]);
+  const ctx = { ...pools, h, used, st, studentId, deadTpl: new Set() };
+  const idx = st.log.length, left = st.target - idx;
+  const topics = new Set([...pools.bank.map(q => q.k), ...pools.gens.map(t => t.k)]);
+  // the levels each subtopic has questions at: a level only moves to one that can be asked
+  const av = {}; for (const x of [...pools.bank, ...pools.gens]) (av[x.k] = av[x.k] || new Set()).add(x.level);
+  st.av = Object.fromEntries(Object.entries(av).map(([k, v]) => [k, QLEVELS.filter(l => v.has(l))]));
+  for (const k of topics) if (!st.lv[k]) { const l = adNearest(adStartLevel(h, k), st.av[k]); st.lv[k] = { level: l, start: l, streak: 0, n: 0, right: 0, wrong: 0 }; }
+  // 1. a missed question that is due back (sooner when the practice is nearly over)
+  st.retry = st.retry || [];
+  const due = st.retry.find(r => r.at <= idx) || (st.retry.length && left <= st.retry.length ? st.retry[0] : null);
+  if (due) {
+    st.retry = st.retry.filter(r => r !== due);
+    const tp = pools.gens.find(t => t.id === due.tpl);
+    const id = tp && await adGenQuestion(tp, studentId, ctx);
+    if (id) return { id, k: due.k, src: "gen", tpl: tp.id, level: tp.level, retry: true };
+  }
+  // 2. which subtopic: a few at a time, weakest first; one that has had its turns makes way for the next
+  const dead = new Set(st.dead || []), asked = k => st.log.filter(l => l.k === k).length;
+  st.active = (st.active || []).filter(k => topics.has(k) && !dead.has(k) && asked(k) < AD_TURNS);
+  const waiting = [...topics].filter(k => !dead.has(k) && !st.active.includes(k) && !asked(k));
+  // weakest = lowest share right so far (tests and earlier practice); a subtopic not met yet counts as 60%
+  const acc = k => { const a = h.acc.get("t\u0001" + k); return a && a.n ? a.r / a.n : 0.6; };
+  waiting.map(k => ({ k, r: Math.random() })).sort((x, y) => acc(x.k) - acc(y.k) || (h.tried.get(x.k) || 0) - (h.tried.get(y.k) || 0) || x.r - y.r)
+    .slice(0, Math.max(0, AD_ACTIVE - st.active.length)).forEach(x => st.active.push(x.k));
+  // everything has had its turns: carry on with the weakest subtopics met so far
+  if (!st.active.length) st.active = [...topics].filter(k => !dead.has(k) && asked(k)).sort((x, y) => adIdx(st.lv[x].level) - adIdx(st.lv[y].level) || st.lv[y].wrong - st.lv[x].wrong).slice(0, AD_ACTIVE);
+  // weighted: a subtopic with misses or a low level comes up more; the same one is not asked three times running
+  const last2 = st.log.slice(-2).map(l => l.k), repeat = last2.length === 2 && last2[0] === last2[1] ? last2[0] : null;
+  const order = st.active.filter(k => k !== repeat || st.active.length === 1)
+    .map(k => ({ k, w: 1 + 2 * st.lv[k].wrong + (2 - adIdx(st.lv[k].level)) + (k === last2[1] ? -0.5 : 0) }))
+    .map(x => ({ k: x.k, r: Math.pow(Math.random(), 1 / Math.max(0.25, x.w)) })).sort((x, y) => y.r - x.r).map(x => x.k);
+  if (repeat && st.active.length > 1) order.push(repeat);
+  for (const k of [...order, ...[...topics].filter(k => !dead.has(k) && !order.includes(k))]) {
+    const got = await adPickIn(k, st.lv[k].level, ctx);
+    if (got) { if (!st.active.includes(k)) st.active.push(k); st.dead = [...dead]; return Object.assign(got, { k }); }
+    dead.add(k); st.active = st.active.filter(x => x !== k);
+  }
+  st.dead = [...dead];
+  return null;
+}
+async function adServe(p, st, studentId) {
+  const got = await adNext(p, st, studentId);
+  if (!got) return null;
+  st.cur = { id: got.id, k: got.k, src: got.src, tpl: got.tpl || null, level: got.level, retry: !!got.retry, at: Date.now() };
+  const ids = JSON.parse(p.qids || "[]"); if (!ids.includes(got.id)) ids.push(got.id);
+  p.qids = JSON.stringify(ids);
+  return st.cur;
+}
+// the wanted level, or the nearest one the subtopic has questions at
+const adNearest = (l, av) => (!av || !av.length || av.includes(l) ? l : (AD_TRY[l] || AD_TRY.Medium).find(x => av.includes(x)) || l);
+// a subtopic's level after one answer: "up", "down" or null (only to a level the subtopic has questions at)
+function adMove(lv, result, ms, av) {
+  const levels = av && av.length ? av : QLEVELS;
+  lv.n++;
+  if (result === "correct") {
+    lv.right++;
+    if (ms <= AD_STEP_MS) lv.streak++;
+    if (lv.streak >= 2) { lv.streak = 0; const up = levels.find(l => adIdx(l) > adIdx(lv.level)); if (up) { lv.level = up; return "up"; } }
+    return null;
+  }
+  lv.wrong++; lv.streak = 0;
+  const down = levels.slice().reverse().find(l => adIdx(l) < adIdx(lv.level)); if (down) { lv.level = down; return "down"; }
+  return null;
+}
+async function adSave(p, st, extra = {}) {
+  const sets = ["adapt=?", "qids=?"], args = [JSON.stringify(st), p.qids];
+  for (const [c, v] of Object.entries(extra)) { sets.push(`${c}=?`); args.push(v); }
+  await run(`UPDATE practice SET ${sets.join(", ")} WHERE id=?`, ...args, p.id);
+}
+// the end of an adaptive practice: the question left open (if any) is dropped, and the score kept like any practice
+async function adFinish(p, st) {
+  st.cur = null;
+  const ids = st.log.map(l => l.id); p.qids = JSON.stringify(ids);
+  let right = 0, wrong = 0, score = 0;
+  for (const l of st.log) { if (l.r === "correct") { right++; score += 4; } else if (l.r === "wrong") { wrong++; score += l.qt === "single" ? -1 : 0; } }
+  const answers = Object.fromEntries(st.log.filter(l => l.a).map(l => [l.id, l.a]));
+  await adSave(p, st, { answers: JSON.stringify(answers), submitted_at: Date.now(), n_right: right, n_wrong: wrong, score, max: ids.length * 4 });
+}
+async function adLoad(req) {
+  if (req.user.role !== "student") forbid();
+  const p = await q1("SELECT * FROM practice WHERE id=? AND student_id=?", Number(req.params.id), req.user.id);
+  if (!p) throw new HttpError(404, "Practice not found.");
+  if (p.kind !== "adaptive") bad("This practice isn't an adaptive one.");
+  const st = adState(p); st.log = st.log || []; st.lv = st.lv || {};
+  return { p, st };
+}
+async function adCreate(studentId, chosen, count) {
+  const st = { v: 1, target: count, scopes: chosen, lv: {}, log: [], retry: [], active: [], dead: [], cur: null };
+  const p = { qids: "[]" };
+  if (!(await adServe(p, st, studentId))) bad("No questions are available for these chapters yet.");
+  const title = chosen.length === 1 ? chosen[0].chapter : `${chosen[0].chapter} + ${chosen.length - 1} more`;
+  return insert("INSERT INTO practice (student_id, created_at, title, qids, kind, adapt) VALUES (?,?,?,?,?,?)", studentId, Date.now(), title.slice(0, 160), p.qids, "adaptive", JSON.stringify(st));
+}
+const adTopicOut = (k, v) => ({ ...adSplit(k), level: v.level, start: v.start || v.level, n: v.n || 0, right: v.right || 0, wrong: v.wrong || 0 });
+async function adView(p, st) {
+  const ids = [...st.log.map(l => l.id), ...(st.cur ? [st.cur.id] : [])];
+  const rows = ids.length ? await qa(`SELECT id, subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, fmt FROM questions WHERE ${inList("id", ids)}`) : [];
+  const byId = new Map(rows.map(r => [r.id, r]));
+  const base = q => ({ id: q.id, subject: q.subject, chapter: q.chapter, topic: q.topic || "", qtype: q.qtype, text: q.text, image: q.image, options: JSON.parse(q.options || "[]"), fmt: q.fmt });
+  const items = st.log.map((l, i) => { const q = byId.get(l.id); return q && { no: i + 1, ...base(q), level: l.level, topic_level: l.tl, result: l.r, given: l.a, secs: Math.round(l.ms / 1000), move: l.mv || null,
+    retry: !!l.retry, answer: q.answer, solution: q.solution }; }).filter(Boolean);
+  const cq = st.cur && byId.get(st.cur.id), lv = st.cur && st.lv[st.cur.k];
+  return { id: p.id, kind: "adaptive", title: p.title, created_at: p.created_at, submitted_at: p.submitted_at, score: p.score, max: p.max, n_right: p.n_right, n_wrong: p.n_wrong,
+    target: st.target, answered: st.log.length, items, scopes: st.scopes || [],
+    current: cq ? { no: st.log.length + 1, ...base(cq), level: st.cur.level, topic_level: lv ? lv.level : st.cur.level, retry: !!st.cur.retry } : null,
+    topics: Object.entries(st.lv).filter(([, v]) => v && v.n).map(([k, v]) => adTopicOut(k, v)) };
+}
+app.get("/api/my/practice/:id/next", auth, wrap(async req => {
+  const { p, st } = await adLoad(req);
+  if (!p.submitted_at && !st.cur) {
+    if (st.log.length >= st.target || !(await adServe(p, st, req.user.id))) { await adFinish(p, st); return Object.assign(await adView(p, st), { ran_out: st.log.length < st.target }); }
+    await adSave(p, st);
+  }
+  return adView(p, st);
+}));
+app.post("/api/my/practice/:id/answer", auth, wrap(async req => {
+  const { p, st } = await adLoad(req), b = req.body || {};
+  if (p.submitted_at) bad("This practice is already finished.");
+  const cur = st.cur;
+  if (!cur || Number(b.qid) !== cur.id) bad("This question was already answered. Open the practice again to carry on.");
+  const q = await q1("SELECT id, qtype, answer, solution, fmt FROM questions WHERE id=?", cur.id);
+  if (!q) bad("This question is no longer in the bank.");
+  const a = b.skip ? "" : str(b.answer, 12).toUpperCase(), result = practiceMark(q, a), now = Date.now(), ms = Math.min(AD_TIME_CAP, Math.max(0, now - Number(cur.at || now)));
+  const lv = st.lv[cur.k] || (st.lv[cur.k] = { level: cur.level, start: cur.level, streak: 0, n: 0, right: 0, wrong: 0 });
+  const tl = lv.level, move = adMove(lv, result, ms, (st.av || {})[cur.k]);
+  st.log.push({ id: cur.id, k: cur.k, level: cur.level, tl, a, r: result, qt: q.qtype, ms, at: now, src: cur.src, tpl: cur.tpl, retry: cur.retry || undefined, mv: move || undefined });
+  st.cur = null;
+  // a miss comes back: the same generator with new numbers, or (for a bank question) a generator on the same subtopic
+  let comeback = false;
+  if (result !== "correct" && !cur.retry) {
+    let tpl = cur.src === "gen" ? cur.tpl : null;
+    if (!tpl) {
+      const { subject, chapter, topic } = adSplit(cur.k);
+      const g = await qa("SELECT id, difficulty FROM templates WHERE COALESCE(hidden,0)=0 AND lower(subject)=lower(?) AND chapter=? AND COALESCE(topic,'')=? AND qtype IN ('single','integer','decimal')", subject, chapter, topic);
+      const near = g.sort((x, y) => Math.abs(adIdx(levelOf(x.difficulty)) - adIdx(lv.level)) - Math.abs(adIdx(levelOf(y.difficulty)) - adIdx(lv.level)) || Math.random() - 0.5)[0];
+      tpl = near ? near.id : null;
+    }
+    if (tpl && !(st.retry || []).some(r => r.tpl === tpl)) { (st.retry = st.retry || []).push({ tpl, k: cur.k, at: st.log.length + AD_RETRY_GAP }); comeback = true; }
+  }
+  const answers = Object.fromEntries(st.log.filter(l => l.a).map(l => [l.id, l.a]));
+  const finished = st.log.length >= st.target;
+  if (finished) await adFinish(p, st); else await adSave(p, st, { answers: JSON.stringify(answers) });
+  const { topic, chapter } = adSplit(cur.k);
+  return { result, given: a, answer: q.answer, solution: q.solution, fmt: q.fmt, move, level: lv.level, was: tl, topic: topic || chapter, comeback, finished, answered: st.log.length, target: st.target };
+}));
+app.post("/api/my/practice/:id/finish", auth, wrap(async req => {
+  const { p, st } = await adLoad(req);
+  if (!p.submitted_at) { if (!st.log.length) bad("Answer at least one question first."); await adFinish(p, st); }
+  return { ok: true };
+}));
+
+// ---- teachers: each student's practice in one batch (questions done, accuracy, time, and the level reached in every chapter)
+app.get("/api/practice-report", auth, admin, wrap(async req => {
+  const scope = await campusScope(req.user), batchId = Number(req.query.batch_id);
+  const b = batchId && await q1("SELECT id, name, campus_id FROM batches WHERE id=?", batchId);
+  if (!b || !inScope(scope, b.campus_id)) bad("Choose a batch.");
+  const days = [7, 30, 0].includes(Number(req.query.days)) ? Number(req.query.days) : 30, since = days ? Date.now() - days * DAY : 0;
+  const students = await qa("SELECT id, name, roll FROM users WHERE role='student' AND active=1 AND batch_id=? ORDER BY roll, name", b.id);
+  const prs = students.length ? await qa(`SELECT id, student_id, created_at, qids, answers, submitted_at, COALESCE(kind,'') AS kind, adapt FROM practice WHERE ${inList("student_id", students.map(s => s.id))} ORDER BY id`) : [];
+  // questions of fixed practice tests, to mark them
+  const fixedIds = [...new Set(prs.filter(p => p.kind !== "adaptive" && p.submitted_at && Number(p.submitted_at) >= since).flatMap(p => JSON.parse(p.qids || "[]")))];
+  const qs = new Map();
+  for (let i = 0; i < fixedIds.length; i += 500) for (const q of await qa(`SELECT id, qtype, answer FROM questions WHERE ${inList("id", fixedIds.slice(i, i + 500))}`)) qs.set(q.id, q);
+  const by = new Map(students.map(s => [s.id, { id: s.id, name: s.name, roll: s.roll, sessions: 0, adaptive: 0, answered: 0, right: 0, wrong: 0, skipped: 0, ms: 0, timed: 0, last: 0, lv: new Map() }]));
+  for (const p of prs) {
+    const s = by.get(Number(p.student_id)); if (!s) continue;
+    if (p.kind === "adaptive") {
+      const st = adState(p), log = (st.log || []).filter(l => l.at >= since);
+      for (const [k, v] of Object.entries(st.lv || {})) if (v && v.n) s.lv.set(k, v);   // the latest practice of a subtopic gives its level
+      if (!log.length) continue;
+      s.sessions++; s.adaptive++;
+      for (const l of log) { s.answered++; s[l.r === "correct" ? "right" : l.r === "wrong" ? "wrong" : "skipped"]++; s.ms += l.ms || 0; s.timed++; s.last = Math.max(s.last, l.at); }
+    } else if (p.submitted_at && Number(p.submitted_at) >= since) {
+      const a = JSON.parse(p.answers || "{}"); s.sessions++; s.last = Math.max(s.last, Number(p.submitted_at));
+      for (const id of JSON.parse(p.qids || "[]")) { const q = qs.get(id); if (!q) continue; const r = practiceMark(q, a[id]); s.answered++; s[r === "correct" ? "right" : r === "wrong" ? "wrong" : "skipped"]++; }
+    }
+  }
+  const rows = [...by.values()].map(s => {
+    const ch = new Map();
+    for (const [k, v] of s.lv) { const t = adSplit(k), ck = `${t.subject}\u0001${t.chapter}`;
+      if (!ch.has(ck)) ch.set(ck, { subject: t.subject, chapter: t.chapter, topics: [] });
+      ch.get(ck).topics.push({ topic: t.topic, level: v.level, start: v.start || v.level, n: v.n, right: v.right }); }
+    const chapters = [...ch.values()].map(c => ({ ...c, level: QLEVELS[Math.round(c.topics.reduce((a, t) => a + adIdx(t.level), 0) / c.topics.length)],
+      n: c.topics.reduce((a, t) => a + t.n, 0), right: c.topics.reduce((a, t) => a + t.right, 0) })).sort((x, y) => adIdx(x.level) - adIdx(y.level) || x.chapter.localeCompare(y.chapter));
+    const { lv, ms, timed, ...rest } = s;
+    return { ...rest, accuracy: s.answered ? Math.round((s.right / s.answered) * 100) : null, avg_secs: timed ? Math.round(ms / timed / 1000) : null, chapters };
+  });
+  const active = rows.filter(r => r.answered);
+  return { batch: b, days, students: rows.length, practised: active.length, answered: active.reduce((a, r) => a + r.answered, 0),
+    accuracy: active.length ? Math.round((active.reduce((a, r) => a + r.right, 0) / Math.max(1, active.reduce((a, r) => a + r.answered, 0))) * 100) : null, rows };
 }));
 
 // every question a student got wrong, partly right or left blank, across all published tests
@@ -2259,12 +2547,18 @@ async function genEvents(studentIds, published) {
       }
     }
   }
-  const prs = await qa(`SELECT id, student_id, qids, answers, submitted_at FROM practice WHERE ${inList("student_id", studentIds)} AND submitted_at IS NOT NULL`);
+  // fixed practice counts once submitted; adaptive practice counts answer by answer
+  const prs = await qa(`SELECT id, student_id, qids, answers, submitted_at, COALESCE(kind,'') AS kind, adapt FROM practice WHERE ${inList("student_id", studentIds)} AND (submitted_at IS NOT NULL OR kind='adaptive')`);
   const ids = [...new Set(prs.flatMap(p => JSON.parse(p.qids)))];
   const qs = new Map();
   for (let i = 0; i < ids.length; i += 500)
     for (const q of await qa(`SELECT id, qtype, answer, tpl_id, tpl_vals, COALESCE(tpl_form,0) AS tpl_form FROM questions WHERE ${inList("id", ids.slice(i, i + 500))} AND tpl_id IS NOT NULL`)) qs.set(q.id, q);
   for (const p of prs) {
+    if (p.kind === "adaptive") {
+      for (const l of adState(p).log || []) { const q = qs.get(l.id); if (!q) continue;
+        out.push({ student_id: Number(p.student_id), tpl_id: q.tpl_id, ok: l.r === "correct", at: Number(l.at), origin: `p${p.id}.${l.id}`, vals: q.tpl_vals || "", form: Number(q.tpl_form) || 0 }); }
+      continue;
+    }
     const a = JSON.parse(p.answers || "{}");
     for (const id of JSON.parse(p.qids)) {
       const q = qs.get(id); if (!q) continue;

@@ -807,9 +807,12 @@ app.put("/api/tests/:id/key", auth, central, wrap(async req => {
 }));
 app.put("/api/tests/:id/questions", auth, central, wrap(async req => {
   const t = await visibleTest(req.user, req.params.id);
+  return tx(() => saveLinks(t, req.body.links || {}));
+}));
+// link bank questions to question numbers ({qno: question_id}) and fill the answer key from them
+async function saveLinks(t, links) {
   const layout = layoutOf(t), idx = OMR.questionIndex(layout);
-  const links = req.body.links || {}; // {qno: question_id}
-  return tx(async () => {
+  {
     const before = (await qa("SELECT qno FROM test_questions WHERE test_id=?", t.id)).map(r => r.qno);
     await run("DELETE FROM test_questions WHERE test_id=?", t.id);
     const key = JSON.parse(t.answer_key || "{}");
@@ -827,8 +830,8 @@ app.put("/api/tests/:id/questions", auth, central, wrap(async req => {
     }
     await run("UPDATE tests SET answer_key=? WHERE id=?", JSON.stringify(key), t.id);
     return { ok: true };
-  });
-}));
+  }
+}
 // import a paper made outside the portal: question / solution pictures and answers, checked by an admin in the browser
 function keyAnswer(v, sec) {
   const s = String(v || "").toUpperCase().replace(/[\s(),]/g, "");
@@ -1773,6 +1776,286 @@ app.get("/api/tests/:id/repeat", auth, admin, wrap(async req => {
       wrong_pct: Math.round((c.wrong / c.n) * 100), blank_pct: Math.round((c.blank / c.n) * 100), papers: [...c.papers], date: c.date } });
   });
   return { rows: out, papers: (await batchPapers(t)).map(p => p.code) };
+}));
+// ------------------------------------------------------------------ paper creator: a whole paper from chosen chapters / subtopics and an Easy-Medium-Difficult count per section
+// Bank questions and generator versions are mixed; generator versions get numbers these batches have not had and go into the bank only when the paper is saved.
+const AP_LEVEL_ALIASES = { Easy: ["Easy", "Basic"], Medium: ["Medium"], Difficult: ["Difficult", "Hard", "Very hard"] };
+const AP_BANK_TYPES = { single: ["single"], multi: ["multi"], integer: ["integer"], decimal: ["decimal", "integer"] };
+const AP_GEN_TYPES = { single: ["single"], multi: [], integer: ["integer"], decimal: ["decimal", "integer"] };
+const AP_NEXT_LEVEL = { Easy: ["Medium", "Difficult"], Medium: ["Easy", "Difficult"], Difficult: ["Medium", "Easy"] };
+// a section's name tells its style: "paragraph" sections take paragraph questions, "matching" sections match-the-column ones first
+const apStyle = sec => (/paragraph/i.test(sec.name) ? "paragraph" : /match/i.test(sec.name) ? "matrix" : "");
+const apShuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const AP_DRAFTS = new Map(); // token -> draft (a paper shown for checking, not saved yet)
+const AP_DRAFT_MS = 3 * 60 * 60 * 1000;
+function apKeepDraft(d) {
+  const now = Date.now();
+  for (const [k, v] of AP_DRAFTS) if (now - v.at > AP_DRAFT_MS) AP_DRAFTS.delete(k);
+  while (AP_DRAFTS.size >= 40) AP_DRAFTS.delete(AP_DRAFTS.keys().next().value);
+  AP_DRAFTS.set(d.token, d);
+}
+function apDraft(req, t) {
+  const d = AP_DRAFTS.get(str((req.body || {}).token, 80));
+  if (!d || d.testId !== t.id || d.userId !== req.user.id || Date.now() - d.at > AP_DRAFT_MS) bad("This preview has expired. Press Generate again.");
+  return d;
+}
+// subject names are compared loosely: MATHS = Mathematics, Botany / Zoology = Biology
+const AP_SUBJ = { maths: "mathematics", math: "mathematics", botany: "biology", zoology: "biology" };
+const apSubj = s => { const k = String(s || "").trim().toLowerCase(); return AP_SUBJ[k] || k; };
+const AP_STANDARD = new Set(["physics", "chemistry", "mathematics", "biology"]);
+// the subjects a section draws from: its own subject, or for a mixed section (e.g. EAPCET) every subject chosen
+async function apBankSubjects() {
+  const rows = await qa("SELECT DISTINCT lower(subject) AS s FROM questions WHERE COALESCE(hidden,0)=0 UNION SELECT DISTINCT lower(subject) AS s FROM templates WHERE COALESCE(hidden,0)=0");
+  return new Set(rows.map(r => r.s));
+}
+// question ids these batches already had in their other papers
+async function apUsedByBatches(t) {
+  return new Set((await qa(`SELECT DISTINCT tq.question_id AS id FROM test_questions tq WHERE tq.test_id<>? AND tq.test_id IN
+      (SELECT tb2.test_id FROM test_batches tb2 WHERE tb2.batch_id IN (SELECT batch_id FROM test_batches WHERE test_id=?))`, t.id, t.id)).map(r => r.id));
+}
+function apSections(t) {
+  const layout = layoutOf(t), idx = OMR.questionIndex(layout);
+  return layout.sections.map((sec, si) => ({ si, name: sec.name, subject: sec.subject, qtype: sec.qtype, style: apStyle(sec), qnos: idx.filter(x => x.si === si).map(x => x.qno) }));
+}
+async function apLinks(t) { return Object.fromEntries((await qa("SELECT qno, question_id FROM test_questions WHERE test_id=?", t.id)).map(r => [r.qno, r.question_id])); }
+
+// what can be chosen: every chapter and subtopic with its Easy / Medium / Difficult counts in the bank and among the generators
+app.get("/api/tests/:id/autopaper", auth, central, wrap(async req => {
+  const t = await visibleTest(req.user, req.params.id);
+  const sections = apSections(t), links = await apLinks(t);
+  sections.forEach(s => (s.picked = s.qnos.filter(q => links[q]).length));
+  const bw = ["COALESCE(hidden,0)=0", "tpl_id IS NULL", "chapter != ''"], ba = [];
+  if (BANKS.includes(req.query.bank)) { bw.push("bank=?"); ba.push(req.query.bank); }
+  if (req.query.pyq === "1") bw.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
+  if (req.query.pyq === "0") bw.push("(year IS NULL AND COALESCE(exam,'') = '')");
+  const bank = await qa(`SELECT subject, chapter, COALESCE(topic,'') AS topic, qtype, difficulty, COALESCE(qstyle,'') AS qstyle, COUNT(*) AS n FROM questions
+     WHERE ${bw.join(" AND ")} GROUP BY subject, chapter, COALESCE(topic,''), qtype, difficulty, COALESCE(qstyle,'')`, ...ba);
+  const gen = await qa(`SELECT subject, chapter, COALESCE(topic,'') AS topic, qtype, difficulty, COUNT(*) AS n FROM templates
+     WHERE COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter, COALESCE(topic,''), qtype, difficulty`);
+  bank.forEach(r => (r.difficulty = levelOf(r.difficulty)));
+  // earlier papers' choices, to use again ("same as last week's test")
+  const others = (await qa("SELECT id, code, name, test_date, blueprint FROM tests WHERE id<>? AND COALESCE(blueprint,'') != '' ORDER BY id DESC LIMIT 30", t.id))
+    .map(r => { let b = null; try { b = JSON.parse(r.blueprint); } catch (e) { /* skip */ } return b && { id: r.id, code: r.code, name: r.name, date: r.test_date, blueprint: b }; }).filter(Boolean);
+  let blueprint = null; try { blueprint = JSON.parse(t.blueprint || "null"); } catch (e) { /* none */ }
+  return { sections, bank, gen, blueprint, others, subjects: [...(await apBankSubjects())] };
+}));
+
+// one paper-building run: keeps what is already in the paper so nothing repeats, and the pools it draws from
+async function apPlanner(t, opts) {
+  const subjects = await apBankSubjects();
+  const skipUsed = opts.skip_used !== false;
+  const batchUsed = skipUsed ? await apUsedByBatches(t) : new Set();
+  const inPaper = new Set(), genUse = new Map(), pools = new Map(), notes = [];
+  // only the generators of the chosen chapters are read
+  const chaps = [...new Set(opts.scopes.map(c => c.chapter))];
+  const tplRows = opts.source === "bank" || !chaps.length ? [] : await qa(`SELECT id, title, subject, chapter, COALESCE(topic,'') AS topic, qtype, difficulty, spec, image FROM templates
+     WHERE COALESCE(hidden,0)=0 AND chapter IN (${chaps.map(() => "?").join(",")})`, ...chaps);
+  tplRows.forEach(r => { try { r.spec = JSON.parse(r.spec || "{}"); } catch (e) { r.spec = null; } });
+  const tplAvoid = new Map(), tplDead = new Set();
+  async function avoidFor(tp) {
+    if (tplAvoid.has(tp.id)) return tplAvoid.get(tp.id);
+    // numbers these batches already had are not given again (in any form); a form already made for a set is not made again
+    const avoid = new Set(skipUsed ? (await qa(`SELECT DISTINCT q.tpl_vals FROM questions q JOIN test_questions tq ON tq.question_id=q.id WHERE q.tpl_id=? AND tq.test_id IN
+         (SELECT tb2.test_id FROM test_batches tb2 WHERE tb2.batch_id IN (SELECT batch_id FROM test_batches WHERE test_id=?))`, tp.id, t.id)).map(r => r.tpl_vals) : []);
+    const formSeen = {};
+    for (const r of await qa("SELECT tpl_vals, COALESCE(tpl_form,0) AS f FROM questions WHERE tpl_id=?", tp.id)) { avoid.add(`${r.tpl_vals}#f${r.f}`); formSeen[r.f] = (formSeen[r.f] || 0) + 1; }
+    const a = { avoid, formSeen }; tplAvoid.set(tp.id, a); return a;
+  }
+  const known = new Set([...subjects].map(apSubj));
+  const subjOf = sec => { const k = apSubj(sec.subject); return known.has(k) || AP_STANDARD.has(k) ? k : null; };
+  const scopesFor = sec => { const s = subjOf(sec); return opts.scopes.filter(c => !s || apSubj(c.subject) === s); };
+  const scopeKey = c => `${c.subject.toLowerCase()}\u0001${c.chapter}\u0001${c.topic || ""}`;
+  // a pool of random bank questions for one scope + level + section type, refilled lazily
+  async function bankPool(sec, scope, level, style) {
+    const k = `${sec.qtype}|${style}|${scopeKey(scope)}|${level}`;
+    if (pools.has(k)) return pools.get(k);
+    const w = ["COALESCE(hidden,0)=0", "tpl_id IS NULL", "lower(subject)=?", "chapter=?"], a = [scope.subject.toLowerCase(), scope.chapter];
+    if (scope.topic) { w.push("COALESCE(topic,'')=?"); a.push(scope.topic); }
+    const types = AP_BANK_TYPES[sec.qtype] || [sec.qtype], lv = AP_LEVEL_ALIASES[level];
+    w.push(`qtype IN (${types.map(() => "?").join(",")})`, `difficulty IN (${lv.map(() => "?").join(",")})`); a.push(...types, ...lv);
+    if (style) { w.push("COALESCE(qstyle,'')=?"); a.push(style); } else w.push("COALESCE(qstyle,'')<>'paragraph'");
+    if (BANKS.includes(opts.bank)) { w.push("bank=?"); a.push(opts.bank); }
+    if (opts.pyq === "1") w.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
+    if (opts.pyq === "0") w.push("(year IS NULL AND COALESCE(exam,'') = '')");
+    const rows = (await qa(`SELECT id FROM questions WHERE ${w.join(" AND ")} ORDER BY RANDOM() LIMIT 400`, ...a)).map(r => r.id).filter(id => !batchUsed.has(id));
+    pools.set(k, rows); return rows;
+  }
+  async function fromBank(sec, scope, level, skip) {
+    const styles = sec.style === "matrix" ? ["matrix", ""] : [sec.style];
+    for (const st of styles) {
+      const pool = await bankPool(sec, scope, level, st);
+      const i = pool.findIndex(id => !inPaper.has(id) && !(skip && skip.has(id)));
+      if (i >= 0) { const id = pool.splice(i, 1)[0]; inPaper.add(id); return { kind: "bank", id }; }
+    }
+    return null;
+  }
+  async function fromGen(sec, scope, level, skip) {
+    if (sec.style) return null;
+    const types = AP_GEN_TYPES[sec.qtype] || [];
+    const cands = tplRows.filter(tp => tp.spec && !tplDead.has(tp.id) && types.includes(tp.qtype) && apSubj(tp.subject) === apSubj(scope.subject) &&
+      tp.chapter === scope.chapter && (!scope.topic || tp.topic === scope.topic) && levelOf(tp.difficulty) === level && !(skip && skip.has("t" + tp.id)));
+    // generators used least in this paper first, so one paper spreads over many generators
+    apShuffle(cands).sort((x, y) => (genUse.get(x.id) || 0) - (genUse.get(y.id) || 0));
+    for (const tp of cands) {
+      const a = await avoidFor(tp);
+      let v; try { v = TPL.make(tp.spec, { avoid: a.avoid, formSeen: a.formSeen }); } catch (e) { tplDead.add(tp.id); continue; }
+      a.avoid.add(`${v.key}#f${v.form}`); if (skipUsed) a.avoid.add(v.key); a.formSeen[v.form] = (a.formSeen[v.form] || 0) + 1;
+      genUse.set(tp.id, (genUse.get(tp.id) || 0) + 1);
+      return { kind: "gen", tpl: tp, v };
+    }
+    return null;
+  }
+  // one question for one slot: the wanted source, scope and level first; then other chapters chosen; then the other source; then a nearby level
+  async function pick(sec, slot, skip) {
+    const scopes = slot.scopes, wantGen = slot.gen;
+    const tries = [];
+    for (const lv of [slot.level, ...AP_NEXT_LEVEL[slot.level]]) {
+      for (const src of wantGen ? ["gen", "bank"] : ["bank", "gen"]) {
+        if (src === "gen" && opts.source === "bank") continue;
+        tries.push([src, lv]);
+      }
+    }
+    for (const [src, lv] of tries) for (const sc of scopes) {
+      const got = src === "gen" ? await fromGen(sec, sc, lv, skip) : await fromBank(sec, sc, lv, skip);
+      if (got) return Object.assign(got, { level: lv, scope: sc });
+    }
+    return null;
+  }
+  // numbers already shown in this preview are not made again
+  async function reserve(id, key, form) { const tp = tplRows.find(r => r.id === id); if (!tp) return; const a = await avoidFor(tp); a.avoid.add(`${key}#f${form || 0}`); if (skipUsed) a.avoid.add(key); }
+  return { scopesFor, pick, fromGen, reserve, inPaper, genUse, notes, subjOf };
+}
+async function apItem(got) {
+  if (!got) return null;
+  if (got.kind === "bank") {
+    const q = await q1("SELECT id, subject, chapter, topic, qtype, qstyle, difficulty, text, solution, image, options, answer, fmt, source, year, exam FROM questions WHERE id=?", got.id);
+    q.options = JSON.parse(q.options || "[]"); q.difficulty = levelOf(q.difficulty);
+    return { kind: "bank", id: q.id, q, level: got.level, scope: got.scope };
+  }
+  const tp = got.tpl, v = got.v;
+  return { kind: "gen", tpl_id: tp.id, tpl_title: tp.title, v: { text: v.text, options: v.options || [], answer: v.answer, solution: v.solution, key: v.key, form: v.form || 0 },
+    q: { subject: tp.subject, chapter: tp.chapter, topic: tp.topic, qtype: tp.qtype, difficulty: levelOf(tp.difficulty), text: v.text, image: tp.image, options: v.options || [], answer: v.answer, solution: v.solution, fmt: "", source: "Generator: " + tp.title },
+    level: got.level, scope: got.scope };
+}
+function apClean(b) {
+  const scopes = (Array.isArray(b.scopes) ? b.scopes : []).slice(0, 2000).map(c => ({ subject: str(c && c.subject, 40), chapter: str(c && c.chapter, 120), topic: str(c && c.topic, 120) }))
+    .filter(c => c.subject && c.chapter);
+  // a whole chapter covers its subtopics: drop subtopic entries of a chapter chosen whole
+  const whole = new Set(scopes.filter(c => !c.topic).map(c => `${c.subject.toLowerCase()}\u0001${c.chapter}`));
+  const seen = new Set(), clean = [];
+  for (const c of scopes) { const k = `${c.subject.toLowerCase()}\u0001${c.chapter}\u0001${c.topic}`; if (seen.has(k) || (c.topic && whole.has(`${c.subject.toLowerCase()}\u0001${c.chapter}`))) continue; seen.add(k); clean.push(c); }
+  const levels = {};
+  for (const [si, l] of Object.entries(b.levels || {})) levels[si] = Object.fromEntries(QLEVELS.map(x => [x, Math.max(0, Math.min(300, Math.round(Number(l && l[x]) || 0)))]));
+  return { scopes: clean, levels, source: ["mix", "bank", "gen"].includes(b.source) ? b.source : "mix", gen_share: Math.max(0, Math.min(100, Math.round(Number(b.gen_share) || 0))),
+    bank: BANKS.includes(b.bank) ? b.bank : "", pyq: ["1", "0"].includes(String(b.pyq)) ? String(b.pyq) : "", skip_used: b.skip_used !== false,
+    mode: b.mode === "fill" ? "fill" : "replace", order: b.order === "easyfirst" ? "easyfirst" : "mixed" };
+}
+const apOut = (qno, it, si) => it && { qno, si, kind: it.kind, id: it.id || null, tpl_title: it.tpl_title || "", level: it.level, wanted: it.wanted, q: it.q, scope: it.scope };
+app.post("/api/tests/:id/autopaper/preview", auth, central, wrap(async req => {
+  const t = await visibleTest(req.user, req.params.id), opts = apClean(req.body || {});
+  if (!opts.scopes.length) bad("Choose at least one chapter or subtopic.");
+  const sections = apSections(t), links = await apLinks(t);
+  const P = await apPlanner(t, opts);
+  const slots = {}, notes = [];
+  // in "fill" mode the questions already picked stay and count as used
+  if (opts.mode === "fill") Object.values(links).forEach(id => P.inPaper.add(id));
+  let made = 0;
+  for (const sec of sections) {
+    const scopes = P.scopesFor(sec);
+    const target = opts.mode === "fill" ? sec.qnos.filter(q => !links[q]) : sec.qnos;
+    if (!target.length) continue;
+    if (!scopes.length) { notes.push(`${sec.name}: no chapters chosen for ${titleWord(sec.subject)}, so it was left as it was.`); continue; }
+    const want = opts.levels[sec.si] || {};
+    const total = QLEVELS.reduce((a, l) => a + (want[l] || 0), 0);
+    if (total !== target.length) bad(`${sec.name}: Easy + Medium + Difficult must add up to ${target.length} (now ${total}).`);
+    const levels = QLEVELS.flatMap(l => Array(want[l] || 0).fill(l));
+    if (opts.order !== "easyfirst") apShuffle(levels);
+    // which slots take generator versions
+    const nGen = opts.source === "gen" ? target.length : opts.source === "bank" ? 0 : Math.round(target.length * opts.gen_share / 100);
+    const genAt = new Set(apShuffle(target.map((_, i) => i)).slice(0, nGen));
+    // chapters take turns, so every chosen chapter or subtopic gets its share
+    const order = apShuffle(scopes.slice());
+    let missing = 0, swapped = { level: 0, gen: 0, bank: 0 };
+    for (let i = 0; i < target.length; i++) {
+      const first = order[i % order.length], rest = order.filter(c => c !== first);
+      const slot = { level: levels[i], gen: genAt.has(i), scopes: [first, ...apShuffle(rest)] };
+      const it = await apItem(await P.pick(sec, slot));
+      if (!it) { missing++; continue; }
+      it.wanted = { level: slot.level, gen: slot.gen };
+      if (it.level !== slot.level) swapped.level++;
+      if (slot.gen && it.kind === "bank") swapped.bank++;
+      if (!slot.gen && it.kind === "gen") swapped.gen++;
+      slots[target[i]] = Object.assign(it, { si: sec.si, prefer: { level: slot.level, gen: slot.gen, scope: first } });
+      made++;
+    }
+    if (swapped.level) notes.push(`${sec.name}: ${swapped.level} question${swapped.level === 1 ? "" : "s"} came from a different level, because the chosen chapters ran short.`);
+    if (swapped.bank && opts.source !== "bank") notes.push(`${sec.name}: ${swapped.bank} bank question${swapped.bank === 1 ? "" : "s"} used where a generator was wanted (no matching generator${AP_GEN_TYPES[sec.qtype].length ? "" : " for this question type"}).`);
+    if (swapped.gen && opts.source === "bank") notes.push(`${sec.name}: ${swapped.gen} generator version${swapped.gen === 1 ? "" : "s"} used, because the bank ran short.`);
+    const repeats = [...P.genUse.entries()].filter(([id, n]) => n > 1 && Object.values(slots).some(it => it.si === sec.si && it.tpl_id === id)).length;
+    if (repeats) notes.push(`${sec.name}: ${repeats} generator${repeats === 1 ? " is" : "s are"} used more than once, each time with different numbers, because few generators fit.`);
+    if (missing) notes.push(`${sec.name}: ${missing} question number${missing === 1 ? " is" : "s are"} still empty. The chosen chapters have nothing more of this type${opts.skip_used ? " that these batches haven't had" : ""}.`);
+  }
+  const token = crypto.randomBytes(16).toString("hex");
+  apKeepDraft({ token, testId: t.id, userId: req.user.id, at: Date.now(), opts, slots, keep: opts.mode === "fill" ? links : {}, seen: {} });
+  return { token, notes, made, slots: Object.entries(slots).map(([qno, it]) => apOut(Number(qno), it, it.si)), kept: opts.mode === "fill" ? Object.keys(links).map(Number) : [] };
+}));
+const titleWord = s => String(s || "").charAt(0) + String(s || "").slice(1).toLowerCase();
+// another question for one number of the preview: same chapter and level when there is one
+app.post("/api/tests/:id/autopaper/swap", auth, central, wrap(async req => {
+  const t = await visibleTest(req.user, req.params.id), d = apDraft(req, t), qno = Number((req.body || {}).qno);
+  const cur = d.slots[qno]; if (!cur) bad("That question number isn't in this preview.");
+  const sec = apSections(t)[cur.si];
+  const P = await apPlanner(t, d.opts);
+  Object.values(d.slots).forEach(it => it.id && P.inPaper.add(it.id)); Object.values(d.keep).forEach(id => P.inPaper.add(id));
+  // what this number already showed is not shown again
+  const seen = new Set(d.seen[qno] || []); if (cur.id) seen.add(cur.id); if (cur.tpl_id) seen.add("t" + cur.tpl_id);
+  const scopes = P.scopesFor(sec);
+  const keepGen = (req.body || {}).source === "gen" ? true : (req.body || {}).source === "bank" ? false : cur.kind === "gen";
+  // a generator question gets new numbers; the same generator is fine when it is the only one
+  for (const it of Object.values(d.slots)) if (it.tpl_id) { P.genUse.set(it.tpl_id, (P.genUse.get(it.tpl_id) || 0) + 1); await P.reserve(it.tpl_id, it.v.key, it.v.form); }
+  const slot = { level: cur.level, gen: keepGen, scopes: [cur.scope, ...apShuffle(scopes.filter(c => c !== cur.scope && !(c.chapter === cur.scope.chapter && c.topic === cur.scope.topic)))] };
+  let got = null;
+  if (keepGen) {
+    // another generator of the same chapter and level; failing that, new numbers from the same generator
+    for (const sc of slot.scopes) if (!got) { const g = await P.fromGen(sec, sc, cur.level, seen); if (g) got = Object.assign(g, { level: cur.level, scope: sc }); }
+    if (!got && cur.kind === "gen") { const g = await P.fromGen(sec, cur.scope, cur.level); if (g) got = Object.assign(g, { level: cur.level, scope: cur.scope }); }
+  }
+  if (!got) got = await P.pick(sec, slot, seen);
+  const it = await apItem(got);
+  if (!it) bad("No other question fits this number with your choices.");
+  d.seen[qno] = [...seen];
+  it.wanted = cur.wanted; it.si = cur.si; it.prefer = cur.prefer;
+  d.slots[qno] = it; d.at = Date.now();
+  return apOut(qno, it, cur.si);
+}));
+// save the preview into the test: generator versions go into the bank now, then every number is linked and the answer key filled
+app.post("/api/tests/:id/autopaper/save", auth, central, wrap(async req => {
+  const t = await visibleTest(req.user, req.params.id), d = apDraft(req, t);
+  if (await q1("SELECT 1 AS x FROM attempts WHERE test_id=? LIMIT 1", t.id)) bad("Students have already started this test online, so its questions can't be replaced.");
+  const r = await tx(async () => {
+    const links = { ...d.keep };
+    let newGen = 0;
+    for (const [qno, it] of Object.entries(d.slots)) {
+      if (it.kind === "bank") { links[qno] = it.id; continue; }
+      const q = it.q, v = it.v;
+      links[qno] = await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals, tpl_form)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, q.subject, q.chapter, q.topic, q.qtype, q.difficulty, v.text, q.image || "", JSON.stringify(v.options || []), v.answer, v.solution,
+        req.user.id, "", "Template: " + it.tpl_title, "", "portal", "", it.tpl_id, v.key, v.form || 0);
+      newGen++;
+    }
+    // sections the run left alone keep their questions
+    if (d.opts.mode === "replace") {
+      const done = new Set(Object.values(d.slots).map(it => it.si));
+      const old = await apLinks(t), secOf = Object.fromEntries(OMR.questionIndex(layoutOf(t)).map(x => [x.qno, x.si]));
+      for (const [qno, id] of Object.entries(old)) if (!done.has(secOf[qno]) && !(qno in links)) links[qno] = id;
+    }
+    await saveLinks(t, links);
+    await run("UPDATE tests SET blueprint=? WHERE id=?", JSON.stringify(d.opts), t.id);
+    return { linked: Object.keys(links).length, generated: newGen };
+  });
+  AP_DRAFTS.delete(d.token);
+  await audit(req, "Generated a paper", `${t.code}: ${r.linked} questions, ${r.generated} new generator versions`);
+  return r;
 }));
 app.get("/api/tests/:id/discussion", auth, wrap(async req => {
   if (req.user.role === "student") forbid();

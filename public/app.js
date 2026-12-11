@@ -2339,6 +2339,10 @@ Chapter: Laws of Motion` });
     const t = await GET(`/api/tests/${id}`);
     window.TPImport.page(view, t, O.getLayout(t.sheet), h("a", { href: `#/tests/${id}/questions` }, "‹ Questions"));
   }, ["central"]);
+  route(/^\/tests\/(\d+)\/generate$/, async (view, id) => {
+    await structure();
+    return autoPaperPage(view, await GET(`/api/tests/${id}`));
+  }, ["central"]);
   route(/^\/tests\/(\d+)(?:\/(key|sheets|scans|results|questions|toppers|analysis))?$/, async (view, id, tab = "results") => {
     if (tab === "toppers") tab = "analysis";
     await structure();
@@ -2955,7 +2959,10 @@ Chapter: Laws of Motion` });
       show(summary, h("div", { class: "head" }, h("div", {}, h("h2", {}, "Questions for this test"),
         h("p", { class: "small muted", style: "margin:0" }, "Pick questions for each section from the question bank. Their answers go into the answer key automatically, and students see each question with its solution in their results.")),
         h("div", { class: "row" }, h("span", { class: "pill " + (n === idx.length ? "ok" : "warn") }, `${n} of ${idx.length} picked`),
-          h("a", { class: "btn ghost small", href: `#/tests/${t.id}/import` }, "Import paper from PDF"), n ? h("a", { class: "btn gold small", href: `#/print/${t.id}` }, "Print paper") : null)),
+          h("a", { class: "btn gold small", href: `#/tests/${t.id}/generate` }, "Generate paper"),
+          h("a", { class: "btn ghost small", href: `#/tests/${t.id}/import` }, "Import paper from PDF"), n ? h("a", { class: "btn ghost small", href: `#/print/${t.id}` }, "Print paper") : null)),
+        !n ? h("div", { class: "ap-hint" }, h("div", {}, h("b", {}, "Make this paper in one go"), h("p", { class: "small", style: "margin:2px 0 0" }, "Choose chapters or subtopics for each subject and how many Easy, Medium and Difficult questions. The portal picks from the bank and makes fresh generator versions, and you check every question before saving.")),
+          h("a", { class: "btn gold", href: `#/tests/${t.id}/generate` }, "Generate paper")) : null,
         t.mode && t.mode !== "omr" && n < idx.length ? h("p", { class: "err small", style: "margin:0" }, "This is an online test: students can start it only after every question number has a question.") : null);
       show(wrap, secs.map(s => sectionCard(s)));
     }
@@ -3119,6 +3126,260 @@ Chapter: Laws of Motion` });
     }
     draw();
     body.append(summary, wrap);
+  }
+
+  // ---- paper creator: choose chapters or subtopics per subject and an Easy / Medium / Difficult count per section; the portal fills the paper
+  const AP_TYPES = { single: ["single"], multi: ["multi"], integer: ["integer"], decimal: ["decimal", "integer"] };
+  const AP_GTYPES = { single: ["single"], multi: [], integer: ["integer"], decimal: ["decimal", "integer"] };
+  const AP_SPLITS = [["30/50/20", [30, 50, 20]], ["40/40/20", [40, 40, 20]], ["20/50/30", [20, 50, 30]], ["50/30/20", [50, 30, 20]], ["33/34/33", [33, 34, 33]]];
+  const apSplit = (n, p) => { const e = Math.round(n * p[0] / 100), d = Math.round(n * p[2] / 100); return { Easy: e, Medium: Math.max(0, n - e - d), Difficult: d }; };
+  const LV_SHORT = { Easy: "E", Medium: "M", Difficult: "D" };
+  async function autoPaperPage(view, t) {
+    const layout = O.getLayout(t.sheet);
+    const head = h("div", { class: "head" }, h("div", {}, h("a", { href: `#/tests/${t.id}/questions` }, "‹ Questions"), h("h1", {}, "Generate paper"),
+      h("p", { class: "sub" }, `${t.name} · ${t.code} · ${t.sheet_title} · ${t.questions} questions`)));
+    const body = h("div", { style: "display:grid;gap:16px" });
+    show(view, head, body);
+    show(body, skeleton());
+    const q = { bank: "", pyq: "" };
+    let info = await GET(`/api/tests/${t.id}/autopaper`);
+    const picked = info.sections.reduce((a, s) => a + s.picked, 0);
+    // ---- choices
+    const bp = info.blueprint || {};
+    const st = { source: bp.source || "mix", gen_share: bp.gen_share != null ? bp.gen_share : 30, bank: bp.bank || "", pyq: bp.pyq || "", skip_used: bp.skip_used !== false,
+      mode: picked && picked < t.questions ? (bp.mode || "fill") : "replace", order: bp.order || "mixed", split: 0, levels: {} };
+    q.bank = st.bank; q.pyq = st.pyq;
+    // chosen: "subject\u0001chapter" -> "all" | Set of subtopics
+    const chosen = new Map();
+    const ck = (s, c) => `${s.toLowerCase()}\u0001${c}`;
+    function loadScopes(list) {
+      chosen.clear();
+      for (const c of list || []) { const k = ck(c.subject, c.chapter); if (!c.topic) chosen.set(k, "all"); else if (chosen.get(k) !== "all") { const s = chosen.get(k) || new Set(); s.add(c.topic); chosen.set(k, s); } }
+    }
+    loadScopes(bp.scopes);
+    const target = s => (st.mode === "fill" ? s.qnos.length - s.picked : s.qnos.length);
+    const resetLevels = () => info.sections.forEach(s => (st.levels[s.si] = apSplit(target(s), AP_SPLITS[st.split][1])));
+    resetLevels();
+    if (bp.levels) info.sections.forEach(s => { const l = bp.levels[s.si]; if (l && QLEVELS.reduce((a, x) => a + (l[x] || 0), 0) === target(s)) st.levels[s.si] = { ...l }; });
+    // subjects: a section's own subject when the bank has it; a mixed section (EAPCET) offers every subject
+    const SUBJ = { maths: "mathematics", math: "mathematics", botany: "biology", zoology: "biology" }, STANDARD = new Set(["physics", "chemistry", "mathematics", "biology"]);
+    const sk = s => { const k = String(s || "").trim().toLowerCase(); return SUBJ[k] || k; };
+    const known = new Set(info.subjects.map(sk));
+    // a section's own subject, or null for a mixed section (EAPCET) that takes every subject chosen
+    const secSubj = s => (known.has(sk(s.subject)) || STANDARD.has(sk(s.subject)) ? sk(s.subject) : null);
+    const mixed = info.sections.some(s => !secSubj(s));
+    function subjectGroups() {
+      const names = new Map();
+      for (const r of [...info.bank, ...info.gen]) if (!names.has(sk(r.subject))) names.set(sk(r.subject), r.subject);
+      const wanted = mixed ? [...names.keys()] : [...new Set(info.sections.map(secSubj))].filter(s => names.has(s));
+      return wanted.map(s => {
+        const secs = info.sections.filter(x => !secSubj(x) || secSubj(x) === s);
+        const bt = new Set(secs.flatMap(x => AP_TYPES[x.qtype] || [])), gt = new Set(secs.flatMap(x => (x.style ? [] : AP_GTYPES[x.qtype] || [])));
+        const ch = new Map();
+        const add = (r, kind) => {
+          const c = ch.get(r.chapter) || { chapter: r.chapter, b: { Easy: 0, Medium: 0, Difficult: 0 }, g: { Easy: 0, Medium: 0, Difficult: 0 }, topics: new Map() };
+          const tp = c.topics.get(r.topic) || { topic: r.topic, b: { Easy: 0, Medium: 0, Difficult: 0 }, g: { Easy: 0, Medium: 0, Difficult: 0 } };
+          const lv = QLEVELS.includes(r.difficulty) ? r.difficulty : "Medium";
+          c[kind][lv] += r.n; tp[kind][lv] += r.n; if (r.topic) c.topics.set(r.topic, tp); ch.set(r.chapter, c);
+        };
+        info.bank.forEach(r => sk(r.subject) === s && bt.has(r.qtype) && r.qstyle !== "paragraph" && add(r, "b"));
+        info.gen.forEach(r => sk(r.subject) === s && gt.has(r.qtype) && add(r, "g"));
+        return { key: s, name: names.get(s), chapters: [...ch.values()].sort((a, b) => a.chapter.localeCompare(b.chapter)) };
+      });
+    }
+    let groups = subjectGroups();
+    const sum = o => o.Easy + o.Medium + o.Difficult;
+    const countLine = (b, g) => h("span", { class: "ap-counts small" },
+      QLEVELS.map(l => h("span", { class: "ap-c lv" + (QLEVELS.indexOf(l) + 1), title: `${l}: ${b[l]} in the bank${g[l] ? ` + ${g[l]} generators` : ""}` }, `${LV_SHORT[l]} ${b[l]}${g[l] ? `+${g[l]}g` : ""}`)));
+    // ---- the page parts
+    const srcCard = h("div", { class: "card" }), chapCard = h("div", { class: "card" }), secCard = h("div", { class: "card" }), foot = h("div", { class: "card ap-foot" });
+    function drawSource() {
+      const seg = (items, val, set) => h("div", { class: "seg", role: "group" }, items.map(([k, l]) => h("button", { type: "button", class: val === k ? "on" : "", "aria-pressed": String(val === k), onclick: () => set(k) }, l)));
+      const share = h("select", { "aria-label": "Generator share", onchange: e => { st.gen_share = Number(e.target.value); } },
+        [10, 20, 30, 40, 50, 60, 70, 80, 90].map(v => h("option", { value: v, selected: v === st.gen_share }, `${v}% from generators`)));
+      const bankSel = h("select", { "aria-label": "Question bank", onchange: async e => { st.bank = e.target.value; await refetch(); } },
+        [["", "All banks"], ["main", "JEE Main"], ["adv", "JEE Advanced"], ["eapcet", "EAPCET"], ["neet", "NEET"], ["portal", "Portal bank"]].map(([v, l]) => h("option", { value: v, selected: v === st.bank }, l)));
+      const pyqSel = h("select", { "aria-label": "Past-year questions", onchange: async e => { st.pyq = e.target.value; await refetch(); } },
+        [["", "Past-year and practice"], ["1", "Past-year only"], ["0", "Practice only"]].map(([v, l]) => h("option", { value: v, selected: v === st.pyq }, l)));
+      const skip = h("input", { type: "checkbox", checked: st.skip_used, onchange: e => (st.skip_used = e.target.checked) });
+      const others = info.others.length ? h("select", { "aria-label": "Use choices from another test", onchange: e => { const o = info.others.find(x => String(x.id) === e.target.value); if (o) useBlueprint(o.blueprint); } },
+        h("option", { value: "" }, "Start from another test's choices…"), info.others.map(o => h("option", { value: o.id }, `${o.code} · ${o.name}`))) : null;
+      show(srcCard, h("div", { class: "head" }, h("h2", {}, "1. Where questions come from"), others),
+        h("div", { class: "row", style: "align-items:center" }, seg([["mix", "Bank + generators"], ["bank", "Bank only"], ["gen", "Generators only"]], st.source, k => { st.source = k; drawSource(); drawChapters(); }),
+          st.source === "mix" ? share : null),
+        h("p", { class: "small muted", style: "margin:0" }, st.source === "bank" ? "Only ready-made questions from the bank." : st.source === "gen" ? "Every question is a fresh generator version. Where no generator fits, a bank question is used and you're told."
+          : "Generator versions get numbers these batches haven't had. Where no generator fits, a bank question is used."),
+        h("div", { class: "row" }, bankSel, pyqSel),
+        h("label", { class: "chk-line small" }, skip, "Skip questions these batches already had in earlier papers"),
+        picked ? h("div", { class: "row", style: "align-items:center" }, h("span", { class: "small" }, `${picked} of ${t.questions} already picked:`),
+          seg([["fill", "Fill the empty numbers only"], ["replace", "Replace the whole paper"]], st.mode, k => { st.mode = k; resetLevels(); drawSource(); drawSections(); })) : null,
+        h("div", { class: "row", style: "align-items:center" }, h("span", { class: "small" }, "Order within a section:"),
+          seg([["mixed", "Levels mixed"], ["easyfirst", "Easy to difficult"]], st.order, k => { st.order = k; drawSource(); })));
+    }
+    async function refetch() {
+      try { info = await GET(`/api/tests/${t.id}/autopaper?` + new URLSearchParams(Object.entries({ bank: st.bank, pyq: st.pyq }).filter(([, v]) => v))); groups = subjectGroups(); drawChapters(); drawSections(); }
+      catch (e) { toast(e.message); }
+    }
+    function useBlueprint(b) {
+      Object.assign(st, { source: b.source || st.source, gen_share: b.gen_share != null ? b.gen_share : st.gen_share, bank: b.bank || "", pyq: b.pyq || "", skip_used: b.skip_used !== false, order: b.order || "mixed" });
+      loadScopes(b.scopes);
+      if (b.levels) info.sections.forEach(s => { const l = b.levels[s.si]; if (l && sum({ Easy: 0, Medium: 0, Difficult: 0, ...l }) === target(s)) st.levels[s.si] = { ...l }; });
+      drawSource(); refetch(); toast("Choices copied. Check them, then Generate.");
+    }
+    const filters = {}, opened = new Set();
+    function drawChapters() {
+      const nChosen = chosen.size;
+      const scrolls = [...chapCard.querySelectorAll(".ap-chaps")].map(x => x.scrollTop), y = window.scrollY;
+      show(chapCard, h("div", { class: "head" }, h("div", {}, h("h2", {}, "2. Chapters and subtopics"),
+          h("p", { class: "small muted", style: "margin:0" }, "Tick a chapter for all of it, or open it and tick only some subtopics. E / M / D are Easy, Medium and Difficult questions in the bank; “g” are generators.")),
+        nChosen ? h("button", { class: "btn ghost small", type: "button", onclick: () => { chosen.clear(); drawChapters(); drawSections(); } }, "Clear all") : null),
+        groups.length ? groups.map(g => subjectBox(g)) : h("p", { class: "empty" }, "The question bank has no chapters for this paper's subjects yet."));
+      chapCard.querySelectorAll(".ap-chaps").forEach((x, i) => (x.scrollTop = scrolls[i] || 0));
+      if (scrolls.length) window.scrollTo(0, y);
+    }
+    function subjectBox(g) {
+      const list = h("div", { class: "ap-chaps" });
+      const find = h("input", { placeholder: `Find a ${g.name} chapter`, "aria-label": `Find a ${g.name} chapter`, value: filters[g.key] || "" });
+      const nOn = g.chapters.filter(c => chosen.has(ck(g.name, c.chapter))).length;
+      const draw = () => {
+        const f = (filters[g.key] = find.value.trim().toLowerCase());
+        show(list, g.chapters.filter(c => !f || c.chapter.toLowerCase().includes(f) || [...c.topics.keys()].some(x => x.toLowerCase().includes(f))).map(c => chapterRow(g, c)));
+      };
+      find.oninput = draw; draw();
+      return h("div", { class: "ap-subj" }, h("div", { class: "row", style: "align-items:center" }, h("b", {}, g.name), h("span", { class: "pill " + (nOn ? "ok" : "warn") }, nOn ? `${nOn} chapter${nOn === 1 ? "" : "s"} chosen` : "none chosen"),
+        h("span", { style: "flex:1" }), find,
+        h("button", { class: "btn ghost small", type: "button", onclick: () => { g.chapters.forEach(c => chosen.set(ck(g.name, c.chapter), "all")); drawChapters(); drawSections(); } }, "All"),
+        nOn ? h("button", { class: "btn ghost small", type: "button", onclick: () => { g.chapters.forEach(c => chosen.delete(ck(g.name, c.chapter))); drawChapters(); drawSections(); } }, "None") : null), list);
+    }
+    function chapterRow(g, c) {
+      const k = ck(g.name, c.chapter), v = chosen.get(k), tops = [...c.topics.values()].sort((a, b) => a.topic.localeCompare(b.topic));
+      const box = h("input", { type: "checkbox", checked: v === "all" || (v instanceof Set && v.size === tops.length && tops.length > 0), "aria-label": c.chapter });
+      box.indeterminate = v instanceof Set && v.size > 0 && v.size < tops.length;
+      box.onclick = e => e.stopPropagation();
+      box.onchange = () => { if (box.checked) chosen.set(k, "all"); else chosen.delete(k); drawChapters(); drawSections(); };
+      const det = h("details", { class: "ap-chap" + (v ? " on" : ""), open: opened.has(k) || v instanceof Set || undefined, ontoggle: () => (det.open ? opened.add(k) : opened.delete(k)) },
+        h("summary", {}, box, h("span", { class: "ap-name" }, c.chapter), v instanceof Set ? h("span", { class: "pill navy" }, `${v.size} of ${tops.length} subtopics`) : null, countLine(c.b, c.g)),
+        tops.length ? h("div", { class: "ap-tops" }, tops.map(tp => {
+          const on = v === "all" || (v instanceof Set && v.has(tp.topic));
+          const tb = h("input", { type: "checkbox", checked: on, onchange: () => {
+            let s = chosen.get(k); s = s === "all" ? new Set(tops.map(x => x.topic)) : s instanceof Set ? s : new Set();
+            if (tb.checked) s.add(tp.topic); else s.delete(tp.topic);
+            if (!s.size) chosen.delete(k); else if (s.size === tops.length) chosen.set(k, "all"); else chosen.set(k, s);
+            drawChapters(); drawSections(); } });
+          return h("label", { class: "ap-top" }, tb, h("span", { class: "ap-name" }, tp.topic), countLine(tp.b, tp.g));
+        })) : h("p", { class: "small muted", style: "margin:4px 0 0 28px" }, "No subtopics recorded for this chapter."));
+      return det;
+    }
+    function scopes() {
+      const out = [];
+      for (const g of groups) for (const c of g.chapters) {
+        const v = chosen.get(ck(g.name, c.chapter)); if (!v) continue;
+        if (v === "all") out.push({ subject: g.name, chapter: c.chapter, topic: "" }); else v.forEach(tp => out.push({ subject: g.name, chapter: c.chapter, topic: tp }));
+      }
+      return out;
+    }
+    // how many questions the chosen chapters hold for one section, by level
+    function available(s) {
+      const own = secSubj(s);
+      const out = { b: { Easy: 0, Medium: 0, Difficult: 0 }, g: { Easy: 0, Medium: 0, Difficult: 0 } };
+      const types = AP_TYPES[s.qtype] || [], gtypes = s.style ? [] : AP_GTYPES[s.qtype] || [];
+      const sc = scopes().filter(c => !own || sk(c.subject) === own);
+      const has = r => sc.some(c => c.subject.toLowerCase() === r.subject.toLowerCase() && c.chapter === r.chapter && (!c.topic || c.topic === r.topic));
+      info.bank.forEach(r => { if (types.includes(r.qtype) && (s.style === "paragraph" ? r.qstyle === "paragraph" : r.qstyle !== "paragraph") && has(r)) out.b[QLEVELS.includes(r.difficulty) ? r.difficulty : "Medium"] += r.n; });
+      info.gen.forEach(r => { if (gtypes.includes(r.qtype) && has(r)) out.g[QLEVELS.includes(r.difficulty) ? r.difficulty : "Medium"] += r.n; });
+      return { ...out, any: sc.length > 0 };
+    }
+    function drawSections() {
+      const splitSel = h("select", { "aria-label": "Easy / Medium / Difficult split", onchange: e => { st.split = Number(e.target.value); resetLevels(); drawSections(); } },
+        AP_SPLITS.map(([l], i) => h("option", { value: i, selected: i === st.split }, `Easy/Medium/Difficult ${l} %`)));
+      const rows = info.sections.map(s => {
+        const n = target(s), L = st.levels[s.si], a = available(s), tot = sum(L), ok = tot === n;
+        const inp = lv => h("input", { type: "number", min: 0, max: n, value: L[lv], class: "ap-num", "aria-label": `${s.name} ${lv}`, oninput: e => { L[lv] = Math.max(0, Math.round(Number(e.target.value) || 0)); upd(); } });
+        const msg = h("span", { class: "small" });
+        const upd = () => { const tt = sum(L); msg.className = "small " + (tt === n ? "muted" : "err"); msg.textContent = tt === n ? "" : `adds up to ${tt}, needs ${n}`; checkGo(); };
+        const short = QLEVELS.filter(lv => L[lv] > a.b[lv] + (st.source === "bank" ? 0 : a.g[lv] * 50));
+        upd();
+        return h("tr", { class: n ? "" : "muted" }, h("td", {}, h("b", {}, s.name), h("div", { class: "small muted" }, `Q${s.qnos[0]}–Q${s.qnos[s.qnos.length - 1]}`)), h("td", { class: "num" }, String(n)),
+          ...QLEVELS.map(lv => h("td", {}, n ? inp(lv) : "–")),
+          h("td", { class: "small" }, !n ? "Already full" : !a.any ? h("span", { class: "err" }, "No chapter chosen for this subject, so it stays as it is") :
+            h("span", {}, countLine(a.b, a.g), short.length ? h("div", { class: "warn-t" }, `Few ${short.join(", ").toLowerCase()} here: the paper will borrow from nearby levels.`) : null), msg));
+      });
+      show(secCard, h("div", { class: "head" }, h("div", {}, h("h2", {}, "3. Easy, Medium and Difficult in each section"),
+          h("p", { class: "small muted", style: "margin:0" }, "The right-hand column shows what your chosen chapters hold for each section.")), splitSel),
+        h("div", { class: "tablebox" }, h("table", { class: "ap-table" }, h("thead", {}, h("tr", {}, h("th", {}, "Section"), h("th", {}, "Questions"), h("th", {}, "Easy"), h("th", {}, "Medium"), h("th", {}, "Difficult"), h("th", {}, "In your chapters"))),
+          h("tbody", {}, rows))));
+      checkGo();
+    }
+    const goErr = h("span", { class: "err small" });
+    const goBtn = h("button", { class: "btn gold", type: "button", onclick: () => generate() }, "Generate paper");
+    function checkGo() {
+      const sc = scopes();
+      const bad = !sc.length ? "Choose at least one chapter." : info.sections.filter(s => target(s) && sum(st.levels[s.si]) !== target(s)).map(s => `${s.name} doesn't add up.`)[0] || "";
+      goErr.textContent = bad; goBtn.disabled = !!bad;
+    }
+    show(foot, h("div", { class: "row", style: "align-items:center" }, goErr, h("span", { style: "flex:1" }), goBtn));
+    const choices = h("div", { style: "display:grid;gap:16px" }, srcCard, chapCard, secCard, foot);
+    drawSource(); drawChapters(); drawSections();
+    show(body, choices);
+    // ---- preview
+    let draft = null;
+    const payload = () => ({ scopes: scopes(), levels: Object.fromEntries(info.sections.map(s => [s.si, st.levels[s.si]])), source: st.source, gen_share: st.gen_share,
+      bank: st.bank, pyq: st.pyq, skip_used: st.skip_used, mode: st.mode, order: st.order });
+    async function generate() {
+      goBtn.disabled = true; goBtn.textContent = "Generating…";
+      try { draft = await POST(`/api/tests/${t.id}/autopaper/preview`, payload()); drawPreview(); window.scrollTo(0, 0); return true; }
+      catch (e) { goErr.textContent = e.message; toast(e.message); return false; }
+      finally { goBtn.textContent = "Generate paper"; checkGo(); }
+    }
+    function itemCard(it) {
+      const x = it.q, sp = splitOptions(x);
+      const opts = sp.options.length ? sp.options : x.options || [];
+      const swapBtn = h("button", { class: "btn ghost small", type: "button" }, "Swap");
+      swapBtn.onclick = async () => {
+        swapBtn.disabled = true; swapBtn.textContent = "Finding…";
+        try { const n = await POST(`/api/tests/${t.id}/autopaper/swap`, { token: draft.token, qno: it.qno }); Object.assign(it, n); card.replaceWith(itemCard(it)); drawSummary(); }
+        catch (e) { toast(e.message); swapBtn.disabled = false; swapBtn.textContent = "Swap"; }
+      };
+      const moved = it.wanted && it.wanted.level !== it.level;
+      const card = h("article", { class: "qc ap-q" },
+        h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `Q${it.qno}`), h("span", { class: "small muted qc-meta" }, [x.chapter, x.topic].filter(Boolean).join(" · ")),
+          h("span", { class: "pill lv" + (QLEVELS.indexOf(it.level) + 1), title: moved ? `${it.wanted.level} was wanted; the chosen chapters ran short` : "" }, it.level + (moved ? " *" : "")),
+          it.kind === "gen" ? h("span", { class: "pill gold-p", title: it.tpl_title }, "Generator") : h("span", { class: "pill navy" }, x.exam ? `${x.exam}${x.year ? " " + x.year : ""}` : "Bank"), swapBtn),
+        x.fmt === "html" ? richNode(sp.stem) : h("div", { style: "white-space:pre-wrap" }, x.text || ""),
+        x.image ? h("img", { src: x.image, alt: `Question ${it.qno} figure`, class: "qprev-img" }) : null,
+        opts.length ? h("div", { class: "qprev-opts" }, opts.map((o, i) => h("div", { class: "tpl-opt" + (String(x.answer).includes("ABCD"[i]) ? " right" : "") }, h("b", {}, `(${"ABCD"[i]}) `), x.fmt === "html" ? richNode(o) : o))) : null,
+        h("div", { class: "small" }, h("b", {}, "Answer: "), String(x.answer).replace(":", " to "), it.kind === "gen" ? h("span", { class: "muted" }, ` · from “${it.tpl_title}”`) : h("span", { class: "muted" }, ` · ID ${it.id}`)),
+        x.solution ? (() => { const d = h("details", { class: "qc-sol" }, h("summary", {}, "Solution")); d.addEventListener("toggle", () => { if (d.open && d.children.length === 1) { d.append(x.fmt === "html" ? richNode(x.solution) : h("div", { style: "white-space:pre-wrap" }, x.solution)); renderMath(d); } }); return d; })() : null);
+      return card;
+    }
+    const sumBox = h("div", { class: "stats" });
+    function drawSummary() {
+      const s = draft.slots, c = k => s.filter(k).length;
+      show(sumBox, [["Questions", s.length], ["From the bank", c(x => x.kind === "bank")], ["New generator versions", c(x => x.kind === "gen")],
+        ...QLEVELS.map(l => [l, c(x => x.level === l)])].map(([l, n]) => h("div", { class: "stat" }, h("b", {}, String(n)), h("span", {}, l))));
+    }
+    function drawPreview() {
+      const bySec = info.sections.map(s => ({ s, items: draft.slots.filter(x => x.si === s.si).sort((a, b) => a.qno - b.qno) })).filter(x => x.items.length);
+      const saveBtn = h("button", { class: "btn gold", type: "button" }, "Save to test");
+      saveBtn.onclick = async () => {
+        saveBtn.disabled = true; saveBtn.textContent = "Saving…";
+        try { const r = await POST(`/api/tests/${t.id}/autopaper/save`, { token: draft.token }); toast(`Saved: ${r.linked} questions in the paper${r.generated ? `, ${r.generated} new generator versions` : ""}.`); location.hash = `#/tests/${t.id}/questions`; }
+        catch (e) { toast(e.message); saveBtn.disabled = false; saveBtn.textContent = "Save to test"; }
+      };
+      const back = h("button", { class: "btn ghost", type: "button", onclick: () => { show(body, choices); window.scrollTo(0, 0); } }, "‹ Change choices");
+      const again = h("button", { class: "btn ghost", type: "button", onclick: async () => { again.disabled = true; again.textContent = "Generating…"; if (!(await generate())) { again.disabled = false; again.textContent = "Generate again"; } } }, "Generate again");
+      drawSummary();
+      show(body, h("div", { class: "card" }, h("div", { class: "head" }, h("div", {}, h("h2", {}, "Check the paper"),
+          h("p", { class: "small muted", style: "margin:0" }, "Nothing is saved yet. Swap any question for another of the same chapter and level. Save puts the questions into the test and fills the answer key.")),
+          h("div", { class: "row" }, back, again, saveBtn)), sumBox,
+          draft.notes.length ? h("div", { class: "ap-notes" }, h("b", {}, "Good to know"), h("ul", {}, draft.notes.map(n => h("li", {}, n)))) : null,
+          draft.kept.length ? h("p", { class: "small muted", style: "margin:0" }, `${draft.kept.length} question${draft.kept.length === 1 ? "" : "s"} you picked earlier stay as they are.`) : null),
+        bySec.map(({ s, items }) => h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, s.name), h("span", { class: "small muted" }, `${items.length} question${items.length === 1 ? "" : "s"}`)),
+          h("div", { class: "ap-list" }, items.map(itemCard)))),
+        h("div", { class: "card ap-foot" }, h("div", { class: "row" }, back.cloneNode(true), h("span", { style: "flex:1" }), (() => { const b2 = h("button", { class: "btn gold", type: "button", onclick: () => saveBtn.click() }, "Save to test"); return b2; })())));
+      // the cloned back button needs its handler again
+      body.querySelectorAll(".ap-foot .btn.ghost").forEach(b => (b.onclick = () => { show(body, choices); window.scrollTo(0, 0); }));
+    }
   }
 
   // ---- print sheets

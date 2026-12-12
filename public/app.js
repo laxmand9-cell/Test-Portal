@@ -456,6 +456,7 @@
     document.body.classList.toggle("menu-open", open);
     $("#menu-btn").setAttribute("aria-expanded", String(open));
     $("#scrim").hidden = !open;
+    if (open) { const first = $("#nav a.on") || $("#nav a"); if (first) first.focus({ preventScroll: true }); }
   }
   $("#menu-btn").addEventListener("click", () => setMenu(!document.body.classList.contains("menu-open")));
   $("#scrim").addEventListener("click", () => setMenu(false));
@@ -471,9 +472,12 @@
       : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/attendance", "Attendance", "attendance"], ["#/students", "Students", "students"], ["#/enquiries", "Enquiries", "enquiry"],
         ...(me.role === "central" ? [["#/bank", "Question bank", "bank"], ["#/structure", "Zones & batches", "structure"], ["#/admins", "Admins", "admins"]] : [["#/structure", "Campuses & batches", "structure"]]),
         ["#/account", "Account", "account"]];
-    $("#nav").replaceChildren(...items.map(([href, t, ic]) => {
+    const head = h("div", { class: "drawer-head" }, h("span", {}, "Menu"),
+      h("button", { class: "drawer-close", type: "button", "aria-label": "Close menu", onclick: () => { setMenu(false); $("#menu-btn").focus(); },
+        html: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>' }));
+    $("#nav").replaceChildren(head, ...items.map(([href, t, ic]) => {
       const on = "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href)) || (href === "#/dashboard" && (hash.startsWith("/readiness") || hash.startsWith("/practice-analysis"))) || (href === "#/practice" && hash.startsWith("/mistakes"));
-      return h("a", { href, class: on ? "on" : "", "aria-current": on ? "page" : null }, navIcon(ic), h("span", {}, t));
+      return h("a", { href, class: on ? "on" : "", "aria-current": on ? "page" : null, onclick: () => setMenu(false) }, navIcon(ic), h("span", {}, t));
     }));
     const place = me.role === "zone" ? me.zone : me.role === "campus" ? me.campus : student ? `Roll ${me.roll}` : "";
     $("#who").textContent = me.name || me.username;

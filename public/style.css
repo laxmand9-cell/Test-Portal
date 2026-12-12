@@ -656,31 +656,35 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--n
 .menu-btn { display: none; background: transparent; border: 0; color: #fff; padding: 6px; border-radius: 10px; cursor: pointer }
 .scrim { position: fixed; inset: 0; background: rgb(6 12 28 / .5); z-index: 44; animation: tp-fade .2s ease both }
 
-/* wide screens: side menu */
+/* the menu stays hidden; a three-line button in the top bar opens it from the left, on every screen size */
+.bar { padding: calc(10px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left)) }
+.brand { flex: 1 }
+.who { gap: 8px }
+.drawer-head { display: none }
+body.role-admin .menu-btn { display: inline-grid; place-items: center; margin-left: -4px }
+body.role-admin .bar nav { position: fixed; z-index: 50; top: 0; bottom: 0; left: 0; width: min(290px, 84vw); flex-direction: column; flex-wrap: nowrap; gap: 4px;
+  padding: calc(14px + env(safe-area-inset-top)) 12px 20px max(12px, env(safe-area-inset-left)); background: linear-gradient(175deg, var(--frame-1), var(--frame-2));
+  transform: translateX(-105%); visibility: hidden; transition: transform .25s cubic-bezier(.2, .8, .3, 1), visibility 0s linear .25s; box-shadow: 8px 0 30px rgb(0 0 0 / .3); overflow-y: auto }
+body.role-admin.menu-open .bar nav { transform: none; visibility: visible; transition: transform .25s cubic-bezier(.2, .8, .3, 1) }
+body.role-admin .bar nav a { padding: 12px 14px; font-size: 15px }
+body.role-admin .drawer-head { display: flex }
 @media (min-width: 1024px) {
-  .bar { position: fixed; top: 0; bottom: 0; left: 0; width: var(--side); flex-direction: column; align-items: stretch; padding: 20px 14px calc(16px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
-    background: linear-gradient(175deg, var(--frame-1) 0%, var(--frame-2) 100%); overflow-y: auto; box-shadow: none; z-index: 20 }
-  .brand { padding: 0 6px 16px; border-bottom: 1px solid rgb(255 255 255 / .12) }
-  .bar nav { flex-direction: column; flex: 1; gap: 4px; flex-wrap: nowrap }
-  .bar nav a { padding: 10px 12px }
-  .who { flex-direction: column; align-items: stretch; gap: 8px; padding-top: 14px; border-top: 1px solid rgb(255 255 255 / .12) }
-  .me { padding: 6px; border-radius: 12px } .me:hover { background: rgb(255 255 255 / .08) }
-  .logout { justify-content: flex-start; padding: 9px 12px }
-  body.role-admin:not(.login-mode):not(.exam-mode) #app, body.role-student:not(.login-mode):not(.exam-mode) #app { padding-left: var(--side) }
+  body.role-student .menu-btn { display: inline-grid; place-items: center; margin-left: -4px }
+  body.role-student .bar nav { position: fixed; z-index: 50; top: 0; bottom: 0; left: 0; width: 290px; flex-direction: column; flex-wrap: nowrap; gap: 4px;
+    padding: 14px 12px 20px max(12px, env(safe-area-inset-left)); background: linear-gradient(175deg, var(--frame-1), var(--frame-2));
+    transform: translateX(-105%); visibility: hidden; transition: transform .25s cubic-bezier(.2, .8, .3, 1), visibility 0s linear .25s; box-shadow: 8px 0 30px rgb(0 0 0 / .3); overflow-y: auto }
+  body.role-student.menu-open .bar nav { transform: none; visibility: visible; transition: transform .25s cubic-bezier(.2, .8, .3, 1) }
+  body.role-student .bar nav a { padding: 12px 14px; font-size: 15px }
+  body.role-student .drawer-head { display: flex }
   .view { padding-top: 26px }
 }
-/* narrow screens: top bar; admins open the menu from the left, students get tabs at the bottom */
+.drawer-head { align-items: center; justify-content: space-between; gap: 10px; padding: 2px 4px 12px 6px; margin-bottom: 6px; border-bottom: 1px solid rgb(255 255 255 / .12); color: #fff; font-weight: 800; font-size: 15px }
+.drawer-close { background: transparent; border: 0; color: rgb(255 255 255 / .85); padding: 6px; border-radius: 10px; cursor: pointer; display: inline-grid; place-items: center }
+.drawer-close:hover { background: rgb(255 255 255 / .1); color: #fff }
+/* narrow screens: name and Log out word hidden in the top bar; students keep their tabs at the bottom */
 @media (max-width: 1023.98px) {
-  .bar { padding: calc(10px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left)) }
-  .brand { flex: 1 }
   .who { gap: 6px }
   .me-text, .logout span { display: none }
-  body.role-admin .menu-btn { display: inline-grid; place-items: center; margin-left: -4px }
-  body.role-admin .bar nav { position: fixed; z-index: 50; top: 0; bottom: 0; left: 0; width: min(290px, 84vw); flex-direction: column; flex-wrap: nowrap; gap: 4px;
-    padding: calc(18px + env(safe-area-inset-top)) 12px 20px max(12px, env(safe-area-inset-left)); background: linear-gradient(175deg, var(--frame-1), var(--frame-2));
-    transform: translateX(-105%); transition: transform .25s cubic-bezier(.2, .8, .3, 1); box-shadow: 8px 0 30px rgb(0 0 0 / .3); overflow-y: auto }
-  body.role-admin.menu-open .bar nav { transform: none }
-  body.role-admin .bar nav a { padding: 12px 14px; font-size: 15px }
   body.role-student .bar nav { position: fixed; z-index: 25; left: 0; right: 0; bottom: 0; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0;
     background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -4px 16px rgb(16 24 40 / .08); padding: 6px max(8px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)) }
   body.role-student .bar nav a { flex-direction: column; gap: 3px; padding: 6px 4px; color: var(--muted); font-size: 11.5px; font-weight: 600; text-align: center; box-shadow: none; background: none }

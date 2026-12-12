@@ -51,6 +51,10 @@ Settings (environment variables):
 
 If neither can keep data (for example Render's free plan with no database), the portal still starts, but it shows the central team a red warning.
 
+**Question pictures** are kept in the database (the `images` table), so a backup holds them too. The ready-made sets' pictures also ship with the code in `public/qimg`; on first start they are copied into the database, and the copies in the code are only used to send them faster.
+
+**Starting a fresh question bank:** Question bank → **Clear bank**. Tick the banks, type CLEAR and your password. Questions students already had in a test or a practice are kept out of sight so old results and reviews still open; the rest are deleted, with pictures nothing uses any more. Generators are not touched. Download a backup first.
+
 ## Putting it online (Render)
 
 `render.yaml` sets everything up: the Starter plan ($7/month) and a 1 GB disk at `/var/data` holding the database file ($0.25/month).

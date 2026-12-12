@@ -1200,6 +1200,7 @@
     let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => load(false), 300); };
     show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Question bank"), h("p", { class: "sub" }, "Choose a bank, then PYQ or Non-PYQ, subject and chapter.")),
       h("div", { class: "row" }, h("button", { class: "btn ghost", type: "button", onclick: () => findDuplicates(() => load(true)) }, "Find duplicates"),
+        h("button", { class: "btn ghost", type: "button", onclick: () => clearBankBox(V.bank, () => load(false)) }, "Clear bank"),
         h("button", { class: "btn ghost", type: "button", onclick: () => wordBox(matching, params(), [BANK_TABS.find(b => b[0] === V.bank)[1], V.subject && nice(V.subject), V.chapter && V.chapter !== "__none" ? V.chapter : ""].filter(Boolean).join(" · ")) }, "Download Word"),
         h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
       packsCard(() => load(false)), tabsBox,
@@ -1207,6 +1208,58 @@
         h("div", { class: "row" }, chap, topicSel, yr, typ, dif), h("div", { class: "row", style: "align-items:center" }, q, count, h("span", { class: "shrink" }, size)), pagerTop, list, pager));
     load(false);
   }, ["central"]);
+
+  // empty one or more banks before uploading a fresh one: shows what happens, then asks for CLEAR and the admin's password
+  function clearBankBox(current, after) {
+    const ticks = new Set(current ? [current] : []);
+    modal((b, close) => {
+      const list = h("div", { style: "display:grid;gap:6px" }, h("p", { class: "small muted", style: "margin:0" }, "Counting questions…"));
+      const what = h("div", { class: "small" });
+      const nm = h("input", { id: "clear-word", autocomplete: "off", spellcheck: "false", placeholder: "CLEAR" });
+      const pw = h("input", { id: "clear-pass", type: "password", autocomplete: "current-password" });
+      const err = h("p", { class: "err small" });
+      const go = h("button", { class: "btn danger-solid", type: "submit", disabled: true }, "Clear bank");
+      let last = null, seq = 0;
+      const check = () => (go.disabled = !last || !ticks.size || !(last.remove + last.keep) || nm.value.trim().toUpperCase() !== "CLEAR" || !pw.value);
+      nm.oninput = check; pw.oninput = check;
+      async function count() {
+        const my = ++seq; last = null; check();
+        if (!ticks.size) { show(what, h("p", { style: "margin:0" }, "Tick the banks you want to clear.")); return; }
+        show(what, h("p", { class: "muted", style: "margin:0" }, "Working out what happens…"));
+        let r; try { r = await GET(`/api/bank/clear?banks=${[...ticks].join("|")}`); } catch (x) { if (my === seq) show(what, h("p", { class: "err", style: "margin:0" }, x.message)); return; }
+        if (my !== seq) return;
+        last = r; check();
+        const n = v => Number(v).toLocaleString("en-IN");
+        if (!(r.remove + r.keep)) { show(what, h("p", { style: "margin:0" }, "These banks are already empty.")); return; }
+        show(what, h("ul", { style: "margin:0;padding-left:18px;display:grid;gap:4px" },
+          h("li", {}, h("b", {}, `${n(r.remove)} question${r.remove === 1 ? "" : "s"}`), " will be deleted."),
+          r.keep ? h("li", {}, h("b", {}, `${n(r.keep)} question${r.keep === 1 ? "" : "s"}`), " that students already had in a test or a practice leave the bank but are kept out of sight, so old results, saved marks, solutions and practice reviews still open.") : null,
+          h("li", {}, "Tests you already made keep their questions and still work."),
+          h("li", {}, "Question generators are not touched."),
+          r.pictures ? h("li", {}, h("b", {}, `${n(r.pictures)} picture${r.pictures === 1 ? "" : "s"}`), " that no question will use any more are deleted from the database.") : null));
+      }
+      GET("/api/bank/clear").then(r => {
+        show(list, BANK_TABS.map(([k, label]) => {
+          const t = (r.banks || {})[k] || { total: 0 };
+          return h("label", { class: "chk-line" }, h("input", { type: "checkbox", checked: ticks.has(k), disabled: !t.total,
+            onchange: e => { e.target.checked ? ticks.add(k) : ticks.delete(k); count(); } }), `${label} (${Number(t.total).toLocaleString("en-IN")} questions)`);
+        }));
+        [...ticks].forEach(k => { if (!((r.banks || {})[k] || {}).total) ticks.delete(k); });
+        count();
+      }).catch(x => show(list, h("p", { class: "err small", style: "margin:0" }, x.message)));
+      b.append(h("form", { class: "danger-box", onsubmit: async e => { e.preventDefault(); go.disabled = true; err.textContent = ""; go.textContent = "Clearing…";
+          try { const r = await POST("/api/bank/clear", { banks: [...ticks], confirm: nm.value, password: pw.value }); close();
+            toast(`Bank cleared: ${r.deleted} deleted${r.kept ? `, ${r.kept} kept for old tests and practice` : ""}`); after(); }
+          catch (x) { err.textContent = x.message; go.textContent = "Clear bank"; check(); } } },
+        h("h2", {}, "Clear the question bank?"),
+        h("p", { style: "margin:0" }, "Use this to start again with a fresh bank. Deleted questions can't be brought back, so download a backup first."),
+        h("div", { class: "row" }, h("a", { class: "btn ghost small", href: "/api/backup", download: "" }, "Download backup")),
+        list, what,
+        field(h("span", {}, "Type ", h("b", { class: "mono" }, "CLEAR"), " to confirm"), nm),
+        field("Your password", pw, "The password you log in with"), err,
+        h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+    });
+  }
 
   // groups of identical / nearly identical questions, side by side, with delete
   function findDuplicates(after) {

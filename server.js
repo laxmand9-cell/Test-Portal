@@ -12,6 +12,7 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const { openDatabase } = require("./db");
+const BANKTOOLS = require("./bank-tools");
 const OMR = require("./public/vendor/omr_core.js");
 const TPL = require("./public/vendor/tpl_core.js");
 
@@ -55,14 +56,29 @@ app.use((req, res, next) => {
 });
 // question figures never change once made (names are content hashes), so phones can keep them
 app.use("/qimg", express.static(path.join(__dirname, "public", "qimg"), { maxAge: "30d", immutable: true }));
-// pictures added in the portal (imported papers) live in the database, so backups include them
+// every question picture is kept in the database (images table), so backups include them; the copies that came
+// with the code (above) are only a faster way to send the ready-made sets' pictures
+// recently sent pictures stay in memory (up to about 40 MB), so a class opening the same paper doesn't ask the database again and again
+const IMG_CACHE = new Map(), IMG_CACHE_MAX = 40 * 1024 * 1024;
+let imgCacheBytes = 0;
+function cacheImage(id, type, buf) {
+  if (buf.length > 2 * 1024 * 1024) return;
+  IMG_CACHE.set(id, { type, buf }); imgCacheBytes += buf.length;
+  for (const [k, v] of IMG_CACHE) { if (imgCacheBytes <= IMG_CACHE_MAX) break; IMG_CACHE.delete(k); imgCacheBytes -= v.buf.length; }
+}
 app.get("/qimg/:f", async (req, res, next) => {
   const m = /^([0-9a-f]{16,40})\.(webp|jpg|png)$/.exec(req.params.f);
   if (!m || !q1) return next();
   try {
-    const r = await q1("SELECT type, data FROM images WHERE id=?", m[1]);
-    if (!r) return res.status(404).end();
-    res.set("Cache-Control", "public, max-age=2592000, immutable").type(r.type).send(Buffer.from(r.data, "base64"));
+    let hit = IMG_CACHE.get(m[1]);
+    if (hit) { IMG_CACHE.delete(m[1]); IMG_CACHE.set(m[1], hit); }   // most recently used goes to the end
+    else {
+      const r = await q1("SELECT type, data FROM images WHERE id=?", m[1]);
+      if (!r) return res.status(404).end();
+      hit = { type: r.type, buf: Buffer.from(r.data, "base64") };
+      cacheImage(m[1], hit.type, hit.buf);
+    }
+    res.set("Cache-Control", "public, max-age=2592000, immutable").type(hit.type).send(hit.buf);
   } catch (e) { next(e); }
 });
 const IMG_EXT = { "image/webp": "webp", "image/jpeg": "jpg", "image/png": "png" };
@@ -589,7 +605,7 @@ app.get("/api/questions", auth, admin, wrap(async req => {
                    banks: Object.fromEntries((await qa("SELECT bank, COUNT(*) AS n FROM questions WHERE COALESCE(hidden,0)=0 GROUP BY bank")).map(r => [r.bank, Number(r.n)])),
                    pyq_counts: BANKS.includes(req.query.bank) ? await q1(`SELECT SUM(CASE WHEN year IS NOT NULL OR COALESCE(exam,'') != '' THEN 1 ELSE 0 END) AS pyq,
                      SUM(CASE WHEN year IS NULL AND COALESCE(exam,'') = '' THEN 1 ELSE 0 END) AS practice FROM questions WHERE bank=? AND COALESCE(hidden,0)=0`, req.query.bank) : null };
-  return { rows, facets, offset, limit, matching: (await q1(`SELECT COUNT(*) AS n FROM questions WHERE ${w}`, ...args)).n, total: (await q1("SELECT COUNT(*) AS n FROM questions")).n };
+  return { rows, facets, offset, limit, matching: (await q1(`SELECT COUNT(*) AS n FROM questions WHERE ${w}`, ...args)).n, total: (await q1("SELECT COUNT(*) AS n FROM questions WHERE COALESCE(hidden,0)<>2")).n };   // not counting questions a bank clear kept only for old tests
 }));
 // change level (or exam) for many questions at once: either the ticked ids, or everything matching the filters
 app.post("/api/questions/bulk", auth, central, wrap(async req => {
@@ -727,7 +743,38 @@ app.post("/api/packs/:id/load", auth, central, wrap(async req => {
   });
   await run("DELETE FROM settings WHERE key=?", "pack." + req.params.id);
   await run("INSERT INTO settings (key, value) VALUES (?, ?)", "pack." + req.params.id, String(Date.now()));
+  copyPicturesSoon();   // the set's pictures go into the database too
   return { added: todo.length, total: have.size + todo.length };
+}));
+
+// pictures that came with the code are copied into the database (once after start, and after a ready-made set is added)
+let copyingPictures = null;
+function copyPicturesSoon() {
+  if (copyingPictures) return copyingPictures;
+  copyingPictures = (async () => {
+    try {
+      const r = await BANKTOOLS.copyFilePictures(db, path.join(__dirname, "public", "qimg"));
+      if (r.copied || r.missing) console.log(`Question pictures: ${r.copied} copied into the database, ${r.already} were there already${r.missing ? `, ${r.missing} not found` : ""}.`);
+      await run("DELETE FROM settings WHERE key='migr.qimg-files-1'");
+      await run("INSERT INTO settings (key, value) VALUES ('migr.qimg-files-1', ?)", JSON.stringify({ at: Date.now(), ...r }));
+    } catch (e) { console.warn("Could not copy question pictures into the database (will try again on next start):", e.message); }
+    finally { copyingPictures = null; }
+  })();
+  return copyingPictures;
+}
+// clear the question bank so a fresh one can be uploaded (central team only; asks for CLEAR to be typed)
+const clearBanks = v => String(v || "").split(/[|,]/).map(s => s.trim()).filter(b => BANKS.includes(b));
+app.get("/api/bank/clear", auth, central, wrap(async req => BANKTOOLS.clearPreview(db, clearBanks(req.query.banks))));
+app.post("/api/bank/clear", auth, central, wrap(async req => {
+  const b = req.body || {}, banks = clearBanks(Array.isArray(b.banks) ? b.banks.join(",") : b.banks);
+  if (!banks.length) bad("Choose at least one bank to clear.");
+  if (String(b.confirm || "").trim().toUpperCase() !== "CLEAR") bad("Type CLEAR to confirm.");
+  const me = await q1("SELECT pass FROM users WHERE id=?", req.user.id);
+  if (!(await checkPassword(String(b.password || ""), me.pass))) bad("Your password is not correct.");
+  const r = await BANKTOOLS.clearBank(db, banks);
+  IMG_CACHE.clear(); imgCacheBytes = 0;
+  await audit(req, "clear question bank", `${banks.join(", ")}: ${r.deleted} deleted, ${r.kept} kept for old tests and practice, ${r.pictures} pictures deleted`);
+  return r;
 }));
 
 // ------------------------------------------------------------------ tests
@@ -2888,4 +2935,6 @@ app.get("*", (req, res) => res.sendFile(path.join(__dirname, "public", "index.ht
     console.log(`Created central admin "${u}".${process.env.ADMIN_PASSWORD ? "" : ` First password: ${p}`} Log in and change the password.`);
   }
   app.listen(PORT, () => console.log(`Test portal running on http://localhost:${PORT}`));
+  // once: the ready-made sets' pictures (files in public/qimg) are copied into the database, in the background
+  if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.qimg-files-1'"))) copyPicturesSoon();
 })().catch(e => { console.error("Could not start:", e.message); process.exit(1); });

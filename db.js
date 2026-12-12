@@ -57,6 +57,9 @@ const TABLES = [
      updated_at BIGINT, UNIQUE(student_id, tpl_id))`,
   `attendance (id {ID}, batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE, day TEXT NOT NULL,
      students TEXT NOT NULL DEFAULT '[]', absent TEXT NOT NULL DEFAULT '[]', taken_by INTEGER, taken_at BIGINT, UNIQUE(batch_id, day))`,
+  `score_tests (test_id INTEGER PRIMARY KEY REFERENCES tests(id) ON DELETE CASCADE, sig TEXT NOT NULL, at BIGINT NOT NULL, summary TEXT NOT NULL DEFAULT '{}')`,
+  `score_rows (test_id INTEGER NOT NULL REFERENCES tests(id) ON DELETE CASCADE, student_id INTEGER NOT NULL, batch_id INTEGER, campus_id INTEGER, zone_id INTEGER,
+     head TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(test_id, student_id))`,
   `enquiry_notes (id {ID}, enquiry_id INTEGER NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE, user_id INTEGER, who TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', created_at BIGINT)`,
 ];
 const TABLE_NAMES = TABLES.map(t => t.split(" ")[0]);
@@ -70,7 +73,7 @@ const ADDED_COLUMNS = [["questions", "fmt", "TEXT DEFAULT ''"], ["questions", "s
 const INDEXES = ["CREATE INDEX IF NOT EXISTS results_student ON results (student_id)", "CREATE INDEX IF NOT EXISTS test_questions_q ON test_questions (question_id)",
   "CREATE INDEX IF NOT EXISTS test_batches_batch ON test_batches (batch_id)", "CREATE INDEX IF NOT EXISTS users_batch ON users (batch_id, role)",
   "CREATE INDEX IF NOT EXISTS users_campus ON users (campus_id, role)", "CREATE INDEX IF NOT EXISTS attempts_student ON attempts (student_id)",
-  "CREATE INDEX IF NOT EXISTS attempts_open ON attempts (submitted_at, ends_at)", "CREATE INDEX IF NOT EXISTS attendance_day ON attendance (day)","CREATE INDEX IF NOT EXISTS enquiries_mobile ON enquiries (mobile)", "CREATE INDEX IF NOT EXISTS enquiries_campus ON enquiries (campus_id, status)", "CREATE INDEX IF NOT EXISTS enquiry_notes_e ON enquiry_notes (enquiry_id)", "CREATE INDEX IF NOT EXISTS questions_ref ON questions (ref)", "CREATE INDEX IF NOT EXISTS questions_bank ON questions (bank, subject)", "CREATE INDEX IF NOT EXISTS questions_chapter ON questions (subject, chapter)", "CREATE INDEX IF NOT EXISTS questions_tpl ON questions (tpl_id)", "CREATE INDEX IF NOT EXISTS practice_student ON practice (student_id)"];
+  "CREATE INDEX IF NOT EXISTS attempts_open ON attempts (submitted_at, ends_at)", "CREATE INDEX IF NOT EXISTS attendance_day ON attendance (day)", "CREATE INDEX IF NOT EXISTS score_rows_student ON score_rows (student_id)", "CREATE INDEX IF NOT EXISTS score_rows_batch ON score_rows (test_id, batch_id)","CREATE INDEX IF NOT EXISTS enquiries_mobile ON enquiries (mobile)", "CREATE INDEX IF NOT EXISTS enquiries_campus ON enquiries (campus_id, status)", "CREATE INDEX IF NOT EXISTS enquiry_notes_e ON enquiry_notes (enquiry_id)", "CREATE INDEX IF NOT EXISTS questions_ref ON questions (ref)", "CREATE INDEX IF NOT EXISTS questions_bank ON questions (bank, subject)", "CREATE INDEX IF NOT EXISTS questions_chapter ON questions (subject, chapter)", "CREATE INDEX IF NOT EXISTS questions_tpl ON questions (tpl_id)", "CREATE INDEX IF NOT EXISTS practice_student ON practice (student_id)"];
 const PG_NOW = "to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS')";
 
 // PostgreSQL error -> the same messages the SQLite backend gives, so callers handle one kind
@@ -115,7 +118,7 @@ async function openPostgres(url) {
       finally { client.release(); }
     },
     // login sessions are left out of backups: a backup file must never let someone log in as another person
-    async dump() { const out = {}; for (const t of TABLE_NAMES) if (t !== "sessions") out[t] = (await pool.query(`SELECT * FROM ${t}`)).rows; return out; },
+    async dump() { const out = {}; for (const t of TABLE_NAMES) if (!["sessions", "score_rows", "score_tests"].includes(t)) out[t] = (await pool.query(`SELECT * FROM ${t}`)).rows; return out; },
   };
 }
 
@@ -146,9 +149,9 @@ function openSqlite(dataDir) {
     },
     backupTo(target) {
       d.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`);
-      const copy = new DatabaseSync(target); copy.exec("DELETE FROM sessions"); copy.close();   // no live logins in a backup file
+      const copy = new DatabaseSync(target); copy.exec("DELETE FROM sessions; DELETE FROM score_rows; DELETE FROM score_tests;"); copy.close();   // no live logins in a backup file
     },
-    async dump() { const out = {}; for (const t of TABLE_NAMES) if (t !== "sessions") out[t] = d.prepare(`SELECT * FROM ${t}`).all(); return out; },
+    async dump() { const out = {}; for (const t of TABLE_NAMES) if (!["sessions", "score_rows", "score_tests"].includes(t)) out[t] = d.prepare(`SELECT * FROM ${t}`).all(); return out; },
   };
 }
 

@@ -920,7 +920,7 @@ app.post("/api/tests/:id/results", auth, admin, wrap(async req => {
       await run(`INSERT INTO results (test_id, student_id, answers, source, uploaded_by) VALUES (?,?,?,?,?)
            ON CONFLICT(test_id, student_id) DO UPDATE SET answers=excluded.answers, source=excluded.source, uploaded_by=excluded.uploaded_by, uploaded_at=datetime('now')`,
         t.id, st.id, JSON.stringify(answers), str(r.source, 200), req.user.id);
-      dropScores(t.id); saved.push(r.roll);
+      dropScores(t.id); markStale(t.id); saved.push(r.roll);
     }
   });
   return { saved: saved.length, rejected };
@@ -1021,9 +1021,17 @@ async function sharedOf(t, val) {
 // rank = 1 + how many scored more (list sorted high to low)
 const rankAbove = (sorted, mine) => { let lo = 0, hi = sorted.length; while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m] > mine) lo = m + 1; else hi = m; } return lo + 1; };
 async function studentReport(t, studentId) {
-  const val = await scoredCached(t), { scored, max, layout } = val, sh = await sharedOf(t, val);
-  const s = sh.byId.get(studentId);
-  if (!s) throw new HttpError(404, "No sheet read for this student yet.");
+  const sh = { ...(await storedScores(t)) }, max = sh.max, layout = layoutOf(t);   // a copy: the saved summary is shared
+  const mineRow = await q1("SELECT student_id, batch_id, campus_id, zone_id, head FROM score_rows WHERE test_id=? AND student_id=?", t.id, studentId);
+  const res = mineRow && await q1("SELECT answers FROM results WHERE test_id=? AND student_id=?", t.id, studentId);
+  if (!mineRow || !res) throw new HttpError(404, "No sheet read for this student yet.");
+  const s = { ...headOf(mineRow), detail: markOne(t, res.answers).detail };
+  const scored = { length: sh.n };
+  const linkedRows = await qa(`SELECT tq.qno, q.text, q.image, q.options, q.solution, q.chapter, q.topic, q.difficulty, q.fmt, q.source FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=?`, t.id);
+  sh.linked = Object.fromEntries(linkedRows.map(r => [r.qno, { text: r.text, image: r.image, options: JSON.parse(r.options || "[]"), solution: r.solution, chapter: r.chapter, topic: r.topic, level: r.difficulty, fmt: r.fmt, source: r.source }]));
+  sh.fullOf = Object.fromEntries(OMR.questionIndex(layout).map(x => [x.qno, x.sec]));
+  sh.avg = a => (a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(1) : 0);
+  sh.byBatch = new Map([[s.batch_id, (await qa("SELECT student_id, batch_id, campus_id, zone_id, head FROM score_rows WHERE test_id=? AND batch_id=?", t.id, s.batch_id)).map(headOf)]]);
   const mineAtt = await q1("SELECT started_at, submitted_at, state FROM attempts WHERE test_id=? AND student_id=? AND submitted_at IS NOT NULL", t.id, studentId);
   const myTime = mineAtt ? parseJ(mineAtt.state, {}).time || {} : null;
   const batchMates = sh.byBatch.get(s.batch_id) || [s], avg = sh.avg;
@@ -1102,6 +1110,63 @@ async function scoredCached(t) {
     return v;
   } catch (e) { if (scoreCache.get(t.id) === entry) scoreCache.delete(t.id); throw e; }
 }
+// ---- marks saved once per test, so student pages never mark a whole test again
+// score_rows: each student's total, subject marks and ranks; score_tests: the test's averages and how many got each question right.
+// They are made again only when the test's results, key or sheet change (or once an hour, so moved or renamed students show).
+const staleScores = new Set(), storingScores = new Map(), summaryMem = new Map(), STORE_MAX_AGE = 60 * 60e3, SUMMARY_MEM_MAX = 100;
+async function scoreSig(t) {
+  const r = await q1("SELECT COUNT(*) AS n, MAX(uploaded_at) AS m FROM results WHERE test_id=?", t.id);
+  return `${r.n}|${r.m}|` + crypto.createHash("sha1").update(`${t.answer_key || ""}|${t.sheet}`).digest("hex");
+}
+const SCORE_HEAD = ["total", "subjects", "correct", "partial", "wrong", "blank", "rank_all", "rank_all_of", "rank_campus", "rank_campus_of", "rank_batch", "rank_batch_of"];
+async function storedScores(t) {
+  const id = Number(t.id);
+  if (storingScores.has(id)) return storingScores.get(id);
+  const sig = await scoreSig(t), fresh = x => x && x.sig === sig && !staleScores.has(id) && Date.now() - x.at < STORE_MAX_AGE;
+  const mem = summaryMem.get(id);
+  if (fresh(mem)) return mem.val;
+  const row = await q1("SELECT sig, at, summary FROM score_tests WHERE test_id=?", id);
+  const saved = row && { sig: row.sig, at: Number(row.at), val: parseJ(row.summary, null) };
+  if (fresh(saved) && saved.val) return remember(id, saved);
+  const p = (async () => {
+    staleScores.delete(id);
+    const val = await scoredCached(t), { scored, max, layout } = val;
+    const subjects = [...new Set(layout.sections.map(x => x.subject))];
+    const avg = a => (a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(1) : 0);
+    const rightN = {}, tried = {};
+    for (const x of scored) for (const d of x.detail) { if (["correct", "bonus"].includes(d.result)) rightN[d.q] = (rightN[d.q] || 0) + 1; if (["correct", "bonus", "wrong", "partial"].includes(d.result)) tried[d.q] = (tried[d.q] || 0) + 1; }
+    const atts = await qa("SELECT state FROM attempts WHERE test_id=? AND submitted_at IS NOT NULL", id), avgTime = {};
+    for (const a of atts) { const tm = parseJ(a.state, {}).time || {}; for (const k in tm) avgTime[k] = (avgTime[k] || 0) + (Number(tm[k]) || 0) / atts.length; }
+    const summary = { max, n: scored.length, subjects, rightN, tried, avgTime, hasTimes: atts.length > 0,
+      subject_max: layout.sections.reduce((m, x) => ((m[x.subject] = (m[x.subject] || 0) + x.count * x.marks.correct), m), {}),
+      all_avg: avg(scored.map(x => x.total)), top_total: scored.length ? Math.max(...scored.map(x => x.total)) : 0,
+      subjAll: Object.fromEntries(subjects.map(k => { const all = scored.map(x => (x.subjects || {})[k] || 0); return [k, { avg: avg(all), top: all.length ? Math.max(...all) : 0, sorted: all.slice().sort((x, y) => y - x) }]; })) };
+    await tx(async () => {
+      await run("DELETE FROM score_rows WHERE test_id=?", id);
+      for (let i = 0; i < scored.length; i += 100) {
+        const part = scored.slice(i, i + 100), args = [];
+        for (const x of part) args.push(id, x.student_id, x.batch_id, x.campus_id, x.zone_id, JSON.stringify(Object.fromEntries(SCORE_HEAD.map(k => [k, x[k]]))));
+        await run(`INSERT INTO score_rows (test_id, student_id, batch_id, campus_id, zone_id, head) VALUES ${part.map(() => "(?,?,?,?,?,?)").join(",")}`, ...args);
+      }
+      await run("DELETE FROM score_tests WHERE test_id=?", id);
+      await run("INSERT INTO score_tests (test_id, sig, at, summary) VALUES (?,?,?,?)", id, sig, Date.now(), JSON.stringify(summary));
+    });
+    return remember(id, { sig, at: Date.now(), val: summary });
+  })();
+  storingScores.set(id, p);
+  try { return await p; } finally { storingScores.delete(id); }
+}
+function remember(id, entry) {
+  summaryMem.delete(id); summaryMem.set(id, entry);
+  while (summaryMem.size > SUMMARY_MEM_MAX) summaryMem.delete(summaryMem.keys().next().value);
+  return entry.val;
+}
+const markStale = id => { staleScores.add(Number(id)); summaryMem.delete(Number(id)); };
+// one student's marked answers for one test, without marking anybody else
+function markOne(t, answers) {
+  return OMR.scoreAll([{ roll: "", test: t.code, paper: "", layout: t.sheet, status: "OK", answers: parseJ(answers, {}) }], { "*": parseJ(t.answer_key, {}) }, OMR.getLayout)[0];
+}
+const headOf = r => ({ ...parseJ(r.head, {}), student_id: r.student_id, batch_id: r.batch_id, campus_id: r.campus_id, zone_id: r.zone_id });
 app.get("/api/dashboard", auth, admin, wrap(async req => {
   const u = req.user, qy = req.query;
   const scope = await campusScope(u);
@@ -1122,10 +1187,9 @@ app.get("/api/dashboard", auth, admin, wrap(async req => {
   const gname = id => (by === "zone" ? names.zones.get(id) : by === "campus" ? names.campuses.get(id) : by === "batch" ? names.batches.get(id) : "All students") || "?";
   const outTests = [], groups = new Map(), subjects = new Set();
   for (const t of tests) {
-    const { scored, max, layout } = await scoredCached(t);
-    const mine = scored.filter(keep);
+    const sum = await storedScores(t), max = sum.max, smax = sum.subject_max;
+    const mine = (await qa(`SELECT student_id, batch_id, campus_id, zone_id, head FROM score_rows WHERE test_id=? AND ${inList("campus_id", scope)}`, t.id)).map(headOf).filter(keep);
     if (!mine.length || !max) continue;
-    const smax = layout.sections.reduce((m, x) => ((m[x.subject] = (m[x.subject] || 0) + x.count * x.marks.correct), m), {});
     const pct = s => (s.total / max) * 100;
     const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
     const sub = {};
@@ -1397,7 +1461,7 @@ async function finishAttempt(att, t, state) {
          WHERE results.source = 'Online test'`,
       t.id, att.student_id, JSON.stringify(answersFromState(st, layout)), "Online test", att.student_id);
   });
-  dropScores(t.id);
+  dropScores(t.id); markStale(t.id);
 }
 // tests whose time ran out without a submit are submitted with the last saved answers
 async function finishExpired() {
@@ -1568,7 +1632,7 @@ app.delete("/api/tests/:id/attempts/:sid", auth, admin, wrap(async req => {
   if (!u || !inScope(await campusScope(req.user), u.campus_id)) forbid();
   await tx(async () => { await run("DELETE FROM attempts WHERE test_id=? AND student_id=?", t.id, req.params.sid);
     await run("DELETE FROM results WHERE test_id=? AND student_id=? AND source='Online test'", t.id, req.params.sid); });
-  dropScores(t.id);
+  dropScores(t.id); markStale(t.id);
   return { ok: true };
 }));
 
@@ -1578,12 +1642,14 @@ app.get("/api/my/tests", auth, wrap(async req => {
   const tests = await qa(`SELECT t.* FROM tests t JOIN results r ON r.test_id=t.id
              WHERE r.student_id=? AND t.published=1 ORDER BY t.test_date DESC, t.id DESC`, req.user.id);
   const atts = new Map((await qa("SELECT test_id, started_at, submitted_at FROM attempts WHERE student_id=? AND submitted_at IS NOT NULL", req.user.id)).map(a => [a.test_id, a]));
-  const out = [];
+  const out = [], sums = new Map();
+  for (const t of tests) sums.set(t.id, await storedScores(t));
+  const heads = tests.length ? new Map((await qa(`SELECT student_id, batch_id, campus_id, zone_id, test_id, head FROM score_rows WHERE student_id=? AND ${inList("test_id", tests.map(t => t.id))}`, req.user.id)).map(r => [r.test_id, headOf(r)])) : new Map();
   for (const t of tests) {
-    const val = await scoredCached(t), sh = await sharedOf(t, val), s = sh.byId.get(req.user.id);
+    const sh = sums.get(t.id), s = heads.get(t.id);
     if (!s) continue;
     const a = atts.get(t.id);
-    out.push({ id: t.id, code: t.code, name: t.name, test_date: t.test_date, sheet: t.sheet, total: s.total, max: val.max, questions: OMR.totalQ(val.layout),
+    out.push({ id: t.id, code: t.code, name: t.name, test_date: t.test_date, sheet: t.sheet, total: s.total, max: sh.max, questions: OMR.totalQ(layoutOf(t)),
       duration: t.duration || DEFAULT_MIN[t.sheet] || null, attempt: a ? { started_at: a.started_at, submitted_at: a.submitted_at, duration: t.duration || null } : null,
       rank_all: s.rank_all, rank_all_of: s.rank_all_of, subjects: sh.subjects,
       correct: s.correct, wrong: s.wrong, blank: s.blank,
@@ -2117,11 +2183,10 @@ app.get("/api/tests/:id/discussion", auth, wrap(async req => {
 // ------------------------------------------------------------------ chapter strength and practice (students)
 // every question the student met in a published test that is linked to the bank, with its chapter
 async function myQuestions(studentId) {
-  const tests = await qa(`SELECT t.* FROM tests t JOIN results r ON r.test_id=t.id WHERE r.student_id=? AND t.published=1 ORDER BY t.test_date, t.id`, studentId);
+  const tests = await qa(`SELECT t.*, r.answers AS my_answers FROM tests t JOIN results r ON r.test_id=t.id WHERE r.student_id=? AND t.published=1 ORDER BY t.test_date, t.id`, studentId);
   const out = [];
   for (const t of tests) {
-    const { scored } = await scoredCached(t);
-    const me = scored.find(x => x.student_id === studentId); if (!me) continue;
+    const me = markOne(t, t.my_answers);
     const linked = new Map((await qa(`SELECT tq.qno, q.id, q.subject, q.chapter, q.topic FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=?`, t.id)).map(r => [r.qno, r]));
     const fullOf = Object.fromEntries(OMR.questionIndex(layoutOf(t)).map(x => [x.qno, x.sec.marks.correct]));
     for (const d of me.detail) {
@@ -2517,13 +2582,11 @@ app.get("/api/practice-report", auth, admin, wrap(async req => {
 // every question a student got wrong, partly right or left blank, across all published tests
 app.get("/api/my/mistakes", auth, wrap(async req => {
   if (req.user.role !== "student") forbid();
-  const tests = await qa(`SELECT t.* FROM tests t JOIN results r ON r.test_id=t.id WHERE r.student_id=? AND t.published=1 ORDER BY t.test_date, t.id`, req.user.id);
+  const tests = await qa(`SELECT t.*, r.answers AS my_answers FROM tests t JOIN results r ON r.test_id=t.id WHERE r.student_id=? AND t.published=1 ORDER BY t.test_date, t.id`, req.user.id);
   const items = [], noQuestion = [];
   for (const t of tests) {
-    const { scored } = await scoredCached(t);
-    const me = scored.find(x => x.student_id === req.user.id); if (!me) continue;
+    const me = markOne(t, t.my_answers), sum = await storedScores(t), scored = { length: sum.n }, right = sum.rightN || {};
     const linked = new Map((await qa(`SELECT tq.qno, q.subject, q.chapter, q.topic, q.difficulty, q.qtype FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=?`, t.id)).map(r => [r.qno, r]));
-    const right = {}; for (const x of scored) for (const d of x.detail) if (d.result === "correct" || d.result === "bonus") right[d.q] = (right[d.q] || 0) + 1;
     let missing = 0;
     for (const d of me.detail) {
       if (!["wrong", "blank", "partial"].includes(d.result)) continue;
@@ -2562,9 +2625,9 @@ async function genEvents(studentIds, published) {
   for (const t of tests) {
     const linked = new Map((await qa(`SELECT tq.qno, q.tpl_id, q.tpl_vals, COALESCE(q.tpl_form,0) AS tpl_form FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=? AND q.tpl_id IS NOT NULL`, t.id)).map(r => [r.qno, r]));
     const at = Date.parse(t.test_date || "") || Date.parse(String(t.created_at || "").replace(" ", "T") + "Z") || 0;
-    const { scored } = await scoredCached(t);
-    for (const s of scored) {
-      if (!want.has(Number(s.student_id))) continue;
+    const mineRes = await qa(`SELECT student_id, answers FROM results WHERE test_id=? AND ${inList("student_id", [...want])}`, t.id);
+    for (const r of mineRes) {
+      const s = { student_id: r.student_id, detail: markOne(t, r.answers).detail };
       for (const d of s.detail) {
         const q = linked.get(d.q);
         if (!q || ["dropped", "nokey", "badkey"].includes(d.result)) continue;

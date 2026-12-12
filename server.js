@@ -44,10 +44,13 @@ const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
 app.use(compression());
+app.use(["/api/login", "/api/enquiry-form"], express.json({ limit: "50kb" }));
 app.use(express.json({ limit: "25mb" }));
 app.use((req, res, next) => {
   res.set("X-Content-Type-Options", "nosniff");
   res.set("Referrer-Policy", "same-origin");
+  res.set("X-Frame-Options", "DENY");   // other sites can't show the portal inside a frame to trick clicks
+  if (req.path.startsWith("/api/")) res.set("Cache-Control", "no-store");
   next();
 });
 // question figures never change once made (names are content hashes), so phones can keep them
@@ -588,8 +591,10 @@ app.post("/api/questions/bulk", auth, central, wrap(async req => {
       changes += (await run(`UPDATE questions SET ${cols.join(", ")} WHERE id IN (${part.map(() => "?").join(",")})`, ...vals, ...part)).changes; } });
     return { changed: changes };
   }
-  const { w, args } = questionFilter(req.body.filter || {});
-  if (w === "1=1") bad("Choose a filter first, so the whole bank isn't changed by mistake.");
+  const f = req.body.filter || {};
+  const NARROW = ["bank", "qstyle", "tpl", "chapter", "paper", "subject", "topic", "qtype", "difficulty", "exam", "year", "ids", "pyq", "unused_for", "q"];
+  if (!NARROW.some(k => f[k] != null && String(f[k]).trim() !== "")) bad("Choose a filter first, so the whole bank isn't changed by mistake.");
+  const { w, args } = questionFilter(f);
   return { changed: (await run(`UPDATE questions SET ${cols.join(", ")} WHERE ${w}`, ...vals, ...args)).changes };
 }));
 // duplicate finder: same or nearly the same question text (maths, spacing and HTML ignored)
@@ -938,7 +943,7 @@ async function scoreTest(t) {
 }
 app.get("/api/tests/:id/analysis", auth, admin, wrap(async req => {
   const t = await visibleTest(req.user, req.params.id);
-  const { scored, max, layout, keyCount } = await scoreTest(t);
+  const { scored, max, layout, keyCount } = await scoredCached(t);
   const scope = await campusScope(req.user);
   const mine = scored.filter(s => inScope(scope, s.campus_id));
   const subjects = [...new Set(layout.sections.map(s => s.subject))];
@@ -1039,7 +1044,7 @@ async function studentReport(t, studentId) {
 // ------------------------------------------------------------------ toppers of one test: rank lists, best zone / campus, counts in top N
 app.get("/api/tests/:id/toppers", auth, admin, wrap(async req => {
   const t = await visibleTest(req.user, req.params.id);
-  const { scored, max, layout } = await scoreTest(t);
+  const { scored, max, layout } = await scoredCached(t);
   const scope = await campusScope(req.user);
   const names = {};
   for (const tbl of ["zones", "campuses", "batches"]) names[tbl] = new Map((await qa(`SELECT id, name FROM ${tbl}`)).map(r => [r.id, r.name]));
@@ -1188,7 +1193,9 @@ app.put("/api/attendance", auth, admin, wrap(async req => {
   // a student who has left the batch since stays in that day's record
   const all = old ? [...new Set([...JSON.parse(old.students), ...studs])] : studs;
   if (old) await run("UPDATE attendance SET students=?, absent=?, taken_by=?, taken_at=? WHERE id=?", JSON.stringify(all), JSON.stringify(absent), req.user.id, Date.now(), old.id);
-  else await run("INSERT INTO attendance (batch_id, day, students, absent, taken_by, taken_at) VALUES (?,?,?,?,?,?)", b.id, day, JSON.stringify(all), JSON.stringify(absent), req.user.id, Date.now());
+  else await run(`INSERT INTO attendance (batch_id, day, students, absent, taken_by, taken_at) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(batch_id, day) DO UPDATE SET students=excluded.students, absent=excluded.absent, taken_by=excluded.taken_by, taken_at=excluded.taken_at`,
+    b.id, day, JSON.stringify(all), JSON.stringify(absent), req.user.id, Date.now());
   return { ok: true, present: all.length - absent.length, absent: absent.length };
 }));
 // a month of one batch: each student's absent days and attendance %
@@ -1372,9 +1379,13 @@ async function finishAttempt(att, t, state) {
   const layout = layoutOf(t);
   const st = state || JSON.parse(att.state || "{}");
   await tx(async () => {
-    await run("UPDATE attempts SET state=?, submitted_at=? WHERE id=? AND submitted_at IS NULL", JSON.stringify(st), Date.now(), att.id);
+    // two submits at once (double click, two tabs): only the one that marks the attempt submitted writes the marks
+    const done = await run("UPDATE attempts SET state=?, submitted_at=? WHERE id=? AND submitted_at IS NULL", JSON.stringify(st), Date.now(), att.id);
+    if (!done.changes) return;
+    // a marked OMR sheet for the same test is never replaced by online answers
     await run(`INSERT INTO results (test_id, student_id, answers, source, uploaded_by) VALUES (?,?,?,?,?)
-         ON CONFLICT(test_id, student_id) DO UPDATE SET answers=excluded.answers, source=excluded.source, uploaded_by=excluded.uploaded_by, uploaded_at=datetime('now')`,
+         ON CONFLICT(test_id, student_id) DO UPDATE SET answers=excluded.answers, source=excluded.source, uploaded_by=excluded.uploaded_by, uploaded_at=datetime('now')
+         WHERE results.source = 'Online test'`,
       t.id, att.student_id, JSON.stringify(answersFromState(st, layout)), "Online test", att.student_id);
   });
   dropScores(t.id);
@@ -1439,6 +1450,7 @@ app.post("/api/my/cbt/:id/start", auth, wrap(async req => {
   if (status === "submitted") bad("You have already submitted this test.");
   if (status === "not_open") bad("This test has not opened yet.");
   if (status === "closed") bad("This test is closed.");
+  if (!att && await q1("SELECT 1 AS x FROM results WHERE test_id=? AND student_id=?", t.id, req.user.id)) bad("Your answers for this test are already marked.");
   const paper = await cbtPaper(t);
   if (paper.questions.some(q => q.missing)) bad("This test is not ready yet. Please tell your teacher.");
   if (!att) {
@@ -1503,7 +1515,8 @@ app.put("/api/my/cbt/:id/save", auth, wrap(async req => {
   if (Date.now() > att.ends_at + GRACE_MS) { await finishAttempt(att, t); return { submitted: true }; }
   const st = cleanState(req.body.state);
   if (overExits(t, exitCount(att, st))) { await finishAttempt(att, t, st); return { submitted: true, reason: "exits" }; }
-  await run("UPDATE attempts SET state=?, saved_at=? WHERE id=?", JSON.stringify(st), Date.now(), att.id);
+  const saved = await run("UPDATE attempts SET state=?, saved_at=? WHERE id=? AND submitted_at IS NULL", JSON.stringify(st), Date.now(), att.id);
+  if (!saved.changes) return { submitted: true };
   return { ok: true, now: Date.now(), ends_at: att.ends_at };
 }));
 // the exam screen reports the moment a student leaves it (sent even if the page is going to the background)
@@ -2153,7 +2166,9 @@ app.post("/api/my/practice", auth, wrap(async req => {
   const recent = new Set((await qa("SELECT qids FROM practice WHERE student_id=? ORDER BY id DESC LIMIT 5", req.user.id)).flatMap(r => JSON.parse(r.qids)));
   const per = Math.ceil(count / chosen.length), pick = [];
   for (const c of chosen) {
-    const pool = await qa(`SELECT id FROM questions WHERE COALESCE(hidden,0)=0 AND answer != '' AND qtype IN ('single','integer','decimal') AND subject=? AND chapter=? ${level ? "AND difficulty=?" : ""}`,
+    // questions of tests not yet published stay out, so an upcoming paper (and its answers) can't be seen through practice
+    const pool = await qa(`SELECT id FROM questions WHERE COALESCE(hidden,0)=0 AND answer != '' AND qtype IN ('single','integer','decimal') AND subject=? AND chapter=? ${level ? "AND difficulty=?" : ""}
+      AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND x.published=0)`,
       ...[c.subject, c.chapter, ...(level ? [level] : [])]);
     const ids = pool.map(r => r.id).filter(id => !rightIds.has(id));
     const again = b.retry ? ids.filter(id => wrongIds.has(id)).sort(() => Math.random() - 0.5).slice(0, Math.ceil(per * 0.3)) : [];
@@ -2353,7 +2368,7 @@ function adMove(lv, result, ms, av) {
   lv.n++;
   if (result === "correct") {
     lv.right++;
-    if (ms <= AD_STEP_MS) lv.streak++;
+    if (ms <= AD_STEP_MS) lv.streak++; else lv.streak = 0;   // two quick right answers in a row move the level up
     if (lv.streak >= 2) { lv.streak = 0; const up = levels.find(l => adIdx(l) > adIdx(lv.level)); if (up) { lv.level = up; return "up"; } }
     return null;
   }
@@ -2418,7 +2433,8 @@ app.post("/api/my/practice/:id/answer", auth, wrap(async req => {
   const cur = st.cur;
   if (!cur || Number(b.qid) !== cur.id) bad("This question was already answered. Open the practice again to carry on.");
   const q = await q1("SELECT id, qtype, answer, solution, fmt FROM questions WHERE id=?", cur.id);
-  if (!q) bad("This question is no longer in the bank.");
+  // the question was deleted from the bank meanwhile: drop it so the practice can go on with the next one
+  if (!q) { st.cur = null; await adSave(p, st); bad("This question was removed from the bank. Open the practice again to carry on."); }
   const a = b.skip ? "" : str(b.answer, 12).toUpperCase(), result = practiceMark(q, a), now = Date.now(), ms = Math.min(AD_TIME_CAP, Math.max(0, now - Number(cur.at || now)));
   const lv = st.lv[cur.k] || (st.lv[cur.k] = { level: cur.level, start: cur.level, streak: 0, n: 0, right: 0, wrong: 0 });
   const tl = lv.level, move = adMove(lv, result, ms, (st.av || {})[cur.k]);
@@ -2785,9 +2801,9 @@ app.get("*", (req, res) => res.sendFile(path.join(__dirname, "public", "index.ht
   console.log(`Data is stored in ${db.kind === "postgres" ? "PostgreSQL (DATABASE_URL)" : db.file}`);
   if (!(await q1("SELECT id FROM users WHERE role='central' LIMIT 1"))) {
     const u = process.env.ADMIN_USER || "admin";
-    const p = process.env.ADMIN_PASSWORD || "change-me-now";
+    const p = process.env.ADMIN_PASSWORD || crypto.randomBytes(9).toString("base64url");
     await insert("INSERT INTO users (username, pass, role, name) VALUES (?,?,?,?)", u, await hashPassword(p), "central", "Central admin");
-    console.log(`Created central admin "${u}". Log in and change the password.`);
+    console.log(`Created central admin "${u}".${process.env.ADMIN_PASSWORD ? "" : ` First password: ${p}`} Log in and change the password.`);
   }
   app.listen(PORT, () => console.log(`Test portal running on http://localhost:${PORT}`));
 })().catch(e => { console.error("Could not start:", e.message); process.exit(1); });

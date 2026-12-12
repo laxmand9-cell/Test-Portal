@@ -262,11 +262,12 @@
   const MATH_DELIMS = [{ left: "$$", right: "$$", display: true }, { left: "\\[", right: "\\]", display: true }, { left: "\\(", right: "\\)", display: false }, { left: "$", right: "$", display: false }];
   const hasMath = t => /\\\(|\\\[|\$[^$\n]+\$/.test(t || "");
   async function renderMath(el) {
-    if (!el || !hasMath(el.textContent)) return;
+    // enquiry pages hold text typed by the public: it is never typeset as maths
+    if (!el || el.classList?.contains("no-math") || !hasMath(el.textContent)) return;
     try {
       if (!katexCss) { katexCss = h("link", { rel: "stylesheet", href: "/vendor/katex/katex.min.css" }); document.head.append(katexCss); }
       await need("katex", "katexauto");
-      window.renderMathInElement(el, { delimiters: MATH_DELIMS, throwOnError: false, ignoredClasses: ["katex", "no-math"], ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code", "option", "input", "select"] });
+      window.renderMathInElement(el, { delimiters: MATH_DELIMS, throwOnError: false, maxSize: 10, maxExpand: 200, ignoredClasses: ["katex", "no-math"], ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code", "option", "input", "select"] });
     } catch (e) { /* maths stays as plain text */ }
   }
   // diagrams are made small before upload: at most 1000 px wide, WEBP; usually 20-80 KB
@@ -387,6 +388,7 @@
     document.body.classList.toggle("login-mode", hash === "/login");
     if (hash === "/login") { $("#bar").hidden = true; return loginView(view); }
     drawBar(hash);
+    view.classList.toggle("no-math", /^\/enquiries/.test(hash));
     for (const r of routes) {
       const m = hash.match(r.re);
       if (!m) continue;
@@ -508,7 +510,11 @@
     }
     return null;
   }
-  $("#logout").addEventListener("click", async () => { await POST("/api/logout"); state.me = null; state.s = null; location.hash = "#/login"; });
+  // logging out reloads the page, so nothing of this account stays on a shared phone; if the server can't be reached, say so
+  $("#logout").addEventListener("click", async () => {
+    try { await POST("/api/logout"); } catch (e) { alert("Could not log out. Check the internet connection and try again."); return; }
+    state.me = null; state.s = null; location.replace("/#/login"); location.reload();
+  });
 
   // ================================================================ login
   function loginView(view) {

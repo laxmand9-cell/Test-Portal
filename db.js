@@ -66,7 +66,11 @@ const ADDED_COLUMNS = [["questions", "fmt", "TEXT DEFAULT ''"], ["questions", "s
   ["tests", "max_exits", "INTEGER DEFAULT 0"], ["attempts", "exits", "TEXT DEFAULT '[]'"],
   ["questions", "hidden", "INTEGER DEFAULT 0"], ["questions", "bank", "TEXT DEFAULT ''"], ["questions", "qstyle", "TEXT DEFAULT ''"],
   ["campuses", "code", "TEXT DEFAULT ''"], ["batches", "type_id", "INTEGER"], ["batches", "section", "INTEGER"], ["batch_types", "next_id", "INTEGER"], ["questions", "tpl_id", "INTEGER"], ["questions", "tpl_vals", "TEXT DEFAULT ''"], ["practice", "kind", "TEXT DEFAULT ''"], ["questions", "tpl_form", "INTEGER DEFAULT 0"], ["templates", "variety", "TEXT"], ["tests", "blueprint", "TEXT DEFAULT ''"], ["practice", "adapt", "TEXT DEFAULT ''"]];
-const INDEXES = ["CREATE INDEX IF NOT EXISTS enquiries_mobile ON enquiries (mobile)", "CREATE INDEX IF NOT EXISTS enquiries_campus ON enquiries (campus_id, status)", "CREATE INDEX IF NOT EXISTS enquiry_notes_e ON enquiry_notes (enquiry_id)", "CREATE INDEX IF NOT EXISTS questions_ref ON questions (ref)", "CREATE INDEX IF NOT EXISTS questions_bank ON questions (bank, subject)", "CREATE INDEX IF NOT EXISTS questions_chapter ON questions (subject, chapter)", "CREATE INDEX IF NOT EXISTS questions_tpl ON questions (tpl_id)", "CREATE INDEX IF NOT EXISTS practice_student ON practice (student_id)"];
+// indexes for lookups that run on most student and teacher pages (added Dec 2026 for larger institutes)
+const INDEXES = ["CREATE INDEX IF NOT EXISTS results_student ON results (student_id)", "CREATE INDEX IF NOT EXISTS test_questions_q ON test_questions (question_id)",
+  "CREATE INDEX IF NOT EXISTS test_batches_batch ON test_batches (batch_id)", "CREATE INDEX IF NOT EXISTS users_batch ON users (batch_id, role)",
+  "CREATE INDEX IF NOT EXISTS users_campus ON users (campus_id, role)", "CREATE INDEX IF NOT EXISTS attempts_student ON attempts (student_id)",
+  "CREATE INDEX IF NOT EXISTS attempts_open ON attempts (submitted_at, ends_at)", "CREATE INDEX IF NOT EXISTS attendance_day ON attendance (day)","CREATE INDEX IF NOT EXISTS enquiries_mobile ON enquiries (mobile)", "CREATE INDEX IF NOT EXISTS enquiries_campus ON enquiries (campus_id, status)", "CREATE INDEX IF NOT EXISTS enquiry_notes_e ON enquiry_notes (enquiry_id)", "CREATE INDEX IF NOT EXISTS questions_ref ON questions (ref)", "CREATE INDEX IF NOT EXISTS questions_bank ON questions (bank, subject)", "CREATE INDEX IF NOT EXISTS questions_chapter ON questions (subject, chapter)", "CREATE INDEX IF NOT EXISTS questions_tpl ON questions (tpl_id)", "CREATE INDEX IF NOT EXISTS practice_student ON practice (student_id)"];
 const PG_NOW = "to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS')";
 
 // PostgreSQL error -> the same messages the SQLite backend gives, so callers handle one kind
@@ -110,7 +114,8 @@ async function openPostgres(url) {
       } catch (e) { await client.query("ROLLBACK").catch(() => {}); throw normalizePgError(e); }
       finally { client.release(); }
     },
-    async dump() { const out = {}; for (const t of TABLE_NAMES) out[t] = (await pool.query(`SELECT * FROM ${t}`)).rows; return out; },
+    // login sessions are left out of backups: a backup file must never let someone log in as another person
+    async dump() { const out = {}; for (const t of TABLE_NAMES) if (t !== "sessions") out[t] = (await pool.query(`SELECT * FROM ${t}`)).rows; return out; },
   };
 }
 
@@ -139,8 +144,11 @@ function openSqlite(dataDir) {
       catch (e) { d.exec("ROLLBACK"); throw e; }
       finally { inTx = false; }
     },
-    backupTo(target) { d.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`); },
-    async dump() { const out = {}; for (const t of TABLE_NAMES) out[t] = d.prepare(`SELECT * FROM ${t}`).all(); return out; },
+    backupTo(target) {
+      d.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`);
+      const copy = new DatabaseSync(target); copy.exec("DELETE FROM sessions"); copy.close();   // no live logins in a backup file
+    },
+    async dump() { const out = {}; for (const t of TABLE_NAMES) if (t !== "sessions") out[t] = d.prepare(`SELECT * FROM ${t}`).all(); return out; },
   };
 }
 

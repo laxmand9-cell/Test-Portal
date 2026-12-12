@@ -64,6 +64,10 @@ Every push to the `main` branch updates the live site automatically.
 
 **Backups:** under **Account**, the central team can download a full backup (JSON for PostgreSQL, a `.db` file otherwise). Keep one every week.
 
+## Selling to another institute
+
+Each institute gets its own copy with its own database. The steps are in [NEW-INSTITUTE.md](NEW-INSTITUTE.md).
+
 ## Adding students from Excel
 
 Under **Students**, choose **Import from Excel**. The columns are roll, name, zone, campus and batch, plus optional username and password. The zone, campus and batch names must match the portal.

@@ -74,6 +74,15 @@ async function saveImage(dataUrl) {
   await run("INSERT INTO images (id, type, data) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING", id, m[1], m[2]);
   return `/qimg/${id}.${IMG_EXT[m[1]]}`;
 }
+// the app installed on phones carries this institute's name (each institute runs its own copy of the portal)
+const MANIFEST = JSON.parse(fs.readFileSync(path.join(__dirname, "public", "manifest.webmanifest"), "utf8"));
+app.get("/manifest.webmanifest", async (req, res) => {
+  let name = "";
+  try { if (q1) name = ((await q1("SELECT value FROM settings WHERE key='paper.institute'")) || {}).value || ""; } catch (e) { /* default name */ }
+  name = String(name).trim();
+  const short = name ? name.split(/[,(]/)[0].trim().slice(0, 24) : MANIFEST.short_name;
+  res.set("Cache-Control", "no-cache").type("application/manifest+json").send(JSON.stringify({ ...MANIFEST, name: name ? `${name} Test Portal` : MANIFEST.name, short_name: short }));
+});
 app.use(express.static(path.join(__dirname, "public"), {
   index: "index.html", maxAge: "1h",
   // the app-update file must always be checked fresh, so phones pick up new versions
@@ -2799,6 +2808,11 @@ app.get("*", (req, res) => res.sendFile(path.join(__dirname, "public", "index.ht
     await run("INSERT INTO settings (key, value) VALUES ('migr.chem-opts-1', ?)", String(Date.now()));
   }
   console.log(`Data is stored in ${db.kind === "postgres" ? "PostgreSQL (DATABASE_URL)" : db.file}`);
+  // a new institute's copy can start with its name and tagline already set (INSTITUTE_NAME, INSTITUTE_TAGLINE); the central team can change them later
+  for (const [env, key] of [["INSTITUTE_NAME", "institute"], ["INSTITUTE_TAGLINE", "tagline"]]) {
+    const v = str(process.env[env], PAPER_KEYS[key]);
+    if (v && !(await q1("SELECT key FROM settings WHERE key=?", "paper." + key))) await run("INSERT INTO settings (key, value) VALUES (?,?)", "paper." + key, v);
+  }
   if (!(await q1("SELECT id FROM users WHERE role='central' LIMIT 1"))) {
     const u = process.env.ADMIN_USER || "admin";
     const p = process.env.ADMIN_PASSWORD || crypto.randomBytes(9).toString("base64url");

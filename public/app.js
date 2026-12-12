@@ -452,6 +452,7 @@
     $("#brand-name").textContent = name ? name.split(/[,(]/)[0].trim().slice(0, 28) : "Test Portal";
     $("#brand-sub").textContent = "Test Portal";
     $("#brand-sub").hidden = !name;
+    if (name) { const short = name.split(/[,(]/)[0].trim(); document.title = `${short} Test Portal`; document.querySelector('meta[name="apple-mobile-web-app-title"]')?.setAttribute("content", short.slice(0, 24)); }
     show($("#brand-logo"), b.logo ? h("img", { src: b.logo, alt: "" }) : h("span", {}, initials(name || "Test Portal").slice(0, 1)));
   }
   function setMenu(open) {
@@ -523,7 +524,7 @@
     const err = h("p", { class: "err small" });
     const eye = h("button", { class: "eye", type: "button", "aria-label": "Show password", html: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 5C6.5 5 2.7 9.3 1.5 12c1.2 2.7 5 7 10.5 7s9.3-4.3 10.5-7C21.3 9.3 17.5 5 12 5zm0 11.5A4.5 4.5 0 1 1 12 7.5a4.5 4.5 0 0 1 0 9zm0-7a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/></svg>', onclick: () => { const show = p.type === "password"; p.type = show ? "text" : "password"; eye.setAttribute("aria-label", show ? "Hide password" : "Show password"); eye.classList.toggle("on", show); } });
     const brandBox = h("div", { class: "login-brand" }, h("h1", {}, "Test Portal"));
-    GET("/api/brand").then(b => { if (b.logo || b.institute) show(brandBox, b.logo ? h("img", { src: b.logo, alt: b.institute || "Logo" }) : null,
+    GET("/api/brand").then(b => { if (b.institute) document.title = `${b.institute.split(/[,(]/)[0].trim()} Test Portal`; if (b.logo || b.institute) show(brandBox, b.logo ? h("img", { src: b.logo, alt: b.institute || "Logo" }) : null,
       b.institute ? h("div", { class: "login-org" }, b.institute) : null, b.tagline ? h("div", { class: "small muted" }, b.tagline) : null); }).catch(() => {});
     const form = h("form", { class: "card login", onsubmit: async e => {
       e.preventDefault(); err.textContent = "";
@@ -4984,6 +4985,9 @@ Chapter: Laws of Motion` });
       try { await POST("/api/me/password", { current: cur.value, next: nx.value }); msg.className = "small"; msg.textContent = "Password changed."; cur.value = nx.value = ""; }
       catch (x) { msg.className = "small err"; msg.textContent = x.message; }
     } }, h("h2", {}, "Change password"), field("Current password", cur), field("New password", nx, "At least 6 characters"), msg, h("div", {}, h("button", { class: "btn", type: "submit" }, "Change password"))),
+      state.me.role === "central" ? h("div", { class: "card", style: "max-width:460px" }, h("h2", {}, "Logo and institute name"),
+        h("p", { class: "small" }, "Shown at the top of the portal, on the login page, on the app installed on phones and on printed papers."),
+        h("div", {}, h("a", { class: "btn ghost", href: "#/settings/paper" }, "Change logo and name"))) : null,
       state.me.role === "central" ? h("div", { class: "card", style: "max-width:460px" }, h("h2", {}, "Backup"),
         h("p", { class: "small" }, "Downloads one file with everything: zones, students, question bank, tests and marks. Keep a copy every week, for example in Google Drive. If anything ever goes wrong, the portal can be restored from it."),
         h("div", {}, h("a", { class: "btn", href: "/api/backup", download: "" }, "Download backup"))) : null);

@@ -184,7 +184,7 @@
     // the portal's Word template: one two-column table per question (Question | ..., Option A | ..., Answer | ...)
     const LABEL = { question: "text", questiontext: "text", optiona: "a", optionb: "b", optionc: "c", optiond: "d", a: "a", b: "b", c: "c", d: "d",
       answer: "answer", correctanswer: "answer", key: "answer", solution: "solution", explanation: "solution", subject: "subject", chapter: "chapter", topic: "topic",
-      subtopic: "topic", level: "difficulty", difficulty: "difficulty", type: "type", questiontype: "type", exam: "exam" };
+      subtopic: "topic", level: "difficulty", difficulty: "difficulty", type: "type", questiontype: "type", exam: "exam", neet: "neet", neettag: "neet" };
     const cellText = tc => kids(tc, W, "p").map(paraText).join("\n").replace(/\n{3,}/g, "\n\n").trim();
     const questions = [], pairTables = []; let lastPara = "", templateTables = 0;
     function templateTable(tbl) {

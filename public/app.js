@@ -1042,9 +1042,44 @@
 
   // ================================================================ question bank
   const QT = { single: "Single correct", multi: "One or more correct", integer: "Integer", decimal: "Decimal" };
-  const QLEVELS = ["Easy", "Medium", "Difficult"];
+  // five levels: L1-L3 JEE Main, L4-L5 JEE Advanced (older Easy / Medium / Difficult read as L1 / L2 / L3)
+  const QLEVELS = ["L1", "L2", "L3", "L4", "L5"];
+  const LV_NAME = { L1: "Foundation", L2: "Main Standard", L3: "Main Tough", L4: "Advanced Standard", L5: "Advanced Tough" };
+  const LV_OLD = { easy: "L1", basic: "L1", medium: "L2", moderate: "L2", difficult: "L3", hard: "L3", tough: "L3", "very hard": "L4", advanced: "L4" };
+  const lvOf = v => { const t = String(v == null ? "" : v).trim(), m = /^(?:l|level|lvl)?\s*[-:]?\s*([1-5])\b/i.exec(t); if (m) return "L" + m[1];
+    const low = t.toLowerCase().replace(/\s+/g, " "); return LV_OLD[low] || QLEVELS.find(l => LV_NAME[l].toLowerCase() === low) || "L2"; };
+  const lvLabel = l => `${lvOf(l)} ${LV_NAME[lvOf(l)]}`;
+  const lvCls = l => "lv" + (QLEVELS.indexOf(lvOf(l)) + 1);
+  const lvPill = (l, extra, title) => h("span", { class: "pill " + lvCls(l), title: title || "" }, lvLabel(l) + (extra || ""));
+  // one-or-more-correct and paragraph questions are JEE Advanced: never below level 4
+  const lvFix = (l, qtype, qstyle) => ((qtype === "multi" || qstyle === "paragraph") && QLEVELS.indexOf(lvOf(l)) < 3 ? "L4" : lvOf(l));
+  const LV_RULE = "One-or-more-correct and paragraph questions are always level 4 or 5.";
   // ---- question bank: JEE Main bank / JEE Advanced bank (past-year or practice → subject → chapter) and the Portal bank (imported papers, own questions)
-  const BANK_TABS = [["main", "JEE Main bank"], ["adv", "JEE Advanced bank"], ["eapcet", "EAPCET bank"], ["neet", "NEET bank"], ["portal", "Portal bank"]];
+  // tabs: JEE Advanced (level 4-5 of the JEE Main bank) and NEET (NEET-tagged Physics/Chemistry + the Botany/Zoology bank) are views, not separate stores
+  const BANK_TABS = [["main", "JEE Main bank"], ["adv", "JEE Advanced"], ["eapcet", "EAPCET bank"], ["neet", "NEET"], ["portal", "Portal bank"]];
+  const BANK_TAB_NOTE = { adv: "level 4 and 5", neet: "tagged + Biology" };
+  // where a question is kept
+  const STORE_TABS = [["main", "JEE Main bank (Physics, Chemistry, Maths)"], ["neet", "NEET bank (Botany, Zoology)"], ["eapcet", "EAPCET bank"], ["portal", "Portal bank"]];
+  const storeOf = (bank, subject) => (/^(botany|zoology|biology)$/i.test(subject || "") ? "neet" : bank === "adv" || bank === "neet" ? "main" : bank || "portal");
+  const canNeet = subject => /^(physics|chemistry)$/i.test(String(subject || "").trim());
+  // the chapter and subtopic list (kept on the server; changed on the Chapters & subtopics page)
+  let SYL_CACHE = null;
+  const loadSyl = async fresh => (!fresh && SYL_CACHE) || (SYL_CACHE = await GET("/api/syllabus"));
+  const sylNorm = x => String(x || "").toLowerCase().replace(/\s+/g, " ").trim();
+  const sylSubject = (syl, subject) => Object.keys(syl).find(k => sylNorm(k) === sylNorm(subject) || (/^math/i.test(k) && /^math/i.test(subject || "")));
+  const sylChapters = (syl, subject) => { const k = sylSubject(syl, subject); return k ? syl[k] : []; };
+  // same forgiving match as the server: "_" or "and" for "&", punctuation ignored, and short names like "ORM-I" or "LCD"
+  const sylLoose = x => sylNorm(x).replace(/([a-z])_s\b/g, "$1s").replace(/_/g, "&").replace(/\band\b/g, "&").replace(/[^a-z0-9&]+/g, "");
+  const sylShort = name => { const m = String(name).match(/^(.*?)\s*\(([^)]+)\)(.*)$/); return m ? [m[2] + m[3], m[1] + m[3]].map(sylLoose).filter(Boolean) : []; };
+  const sylFind = (chs, name) => {
+    if (!name) return null;
+    const hit = chs.find(c => sylNorm(c.chapter) === sylNorm(name)) || chs.find(c => sylLoose(c.chapter) === sylLoose(name));
+    if (hit) return hit;
+    const short = chs.filter(c => sylShort(c.chapter).includes(sylLoose(name)));
+    return short.length === 1 ? short[0] : null;
+  };
+  const sylTopic = (topics, name) => !name ? null : topics.find(t => sylNorm(t) === sylNorm(name)) || topics.find(t => sylLoose(t) === sylLoose(name)) || null;
+  const sylIndex = (syl, subject, chapter) => { const i = sylChapters(syl, subject).indexOf(sylFind(sylChapters(syl, subject), chapter)); return i < 0 ? 999 : i; };
   const BANK_SUBJECTS = { main: ["Physics", "Chemistry", "Mathematics"], adv: ["Physics", "Chemistry", "Mathematics"], eapcet: ["Mathematics", "Physics", "Chemistry"],
     neet: ["Physics", "Chemistry", "Botany", "Zoology"], portal: [] };
   const SUBJ_ORDER = ["physics", "chemistry", "mathematics", "maths", "biology", "botany", "zoology"];
@@ -1063,7 +1098,7 @@
       for (let k = 0; k < 4; k++) if (q.options[k]) await W.content(q.options[k], q.fmt, `(${o.letters ? o.letters[k] : "ABCD"[k]}) `);
     if (o.answer) W.runs(`<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Answer: </w:t></w:r><w:r><w:t>${String(o.answer).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</w:t></w:r>`);
     if (o.sol && q.solution) await W.content(q.solution, q.fmt, "Solution: ");
-    if (o.tags) { if (q.chapter) W.line(`Chapter: ${q.chapter}`, { sz: 18, color: "666666" }); if (q.topic) W.line(`Topic: ${q.topic}`, { sz: 18, color: "666666" }); W.line(`Level: ${q.difficulty || "Medium"}`, { sz: 18, color: "666666" }); }
+    if (o.tags) { if (q.chapter) W.line(`Chapter: ${q.chapter}`, { sz: 18, color: "666666" }); if (q.topic) W.line(`Topic: ${q.topic}`, { sz: 18, color: "666666" }); W.line(`Level: ${lvLabel(q.difficulty)}`, { sz: 18, color: "666666" }); }
     W.gap();
   }
   function wordBox(matching, params, title, preset) {
@@ -1128,7 +1163,7 @@
       typ.replaceChildren(...list.map(([k, v]) => h("option", { value: k, selected: k === keep }, v)));
       if (typ.value !== keep) typ.value = "";
     };
-    const dif = h("select", { id: "qb-diff", "aria-label": "Level" }, h("option", { value: "" }, "Any level"), QLEVELS.map(d => h("option", {}, d)));
+    const dif = h("select", { id: "qb-diff", "aria-label": "Level" }, h("option", { value: "" }, "Any level"), QLEVELS.map(d => h("option", { value: d }, lvLabel(d))));
     const size = h("select", { id: "qb-size", "aria-label": "Questions per page" }, [10, 15, 20].map(n => h("option", { value: n }, `${n} per page`)));
     const q = h("input", { id: "qb-q", placeholder: "Search words, chapter or exam", "aria-label": "Search" });
     const tabsBox = h("div", { class: "bank-tabs", role: "tablist" }), pyqBox = h("div", { class: "seg" }), subjBox = h("div", { class: "subj-pills" });
@@ -1156,7 +1191,7 @@
       const n = +size.value, jee = V.bank !== "portal";
       const p = params();
       p.set("limit", n); p.set("offset", page * n); p.set("full", "1");
-      const r = await GET("/api/questions?" + p), F = r.facets;
+      const [r] = await Promise.all([GET("/api/questions?" + p), loadSyl().catch(() => null)]), F = r.facets;
       void jee; return drawLoaded(r, F, n, keepPage);
     }
     function params() {
@@ -1167,7 +1202,7 @@
     function drawLoaded(r, F, n, keepPage) {
       const jee = V.bank !== "portal";
       tabsBox.replaceChildren(...BANK_TABS.map(([k, t]) => h("button", { type: "button", role: "tab", class: V.bank === k ? "on" : "", "aria-selected": String(V.bank === k), onclick: () => pick("bank", k) },
-        h("b", {}, t), h("span", {}, `${(F.banks || {})[k] || 0} questions`))),
+        h("b", {}, t), h("span", {}, `${(F.banks || {})[k] || 0} questions${BANK_TAB_NOTE[k] ? " · " + BANK_TAB_NOTE[k] : ""}`))),
         h("button", { type: "button", role: "tab", class: "gen-tab", onclick: () => (location.hash = "#/templates") }, h("b", {}, "Question generator"), h("span", {}, "New numbers every time")));
       const pc = F.pyq_counts || {};
       pyqBox.hidden = !jee;
@@ -1180,17 +1215,21 @@
       subjBox.replaceChildren(...[["", "All subjects", tot], ...subs.map(x => [x, nice(x), Object.entries(F.subject_counts || {}).filter(([k]) => k.toLowerCase() === x.toLowerCase()).reduce((a, [, n]) => a + n, 0)])].map(([v, t, c]) =>
         h("button", { type: "button", class: "sp" + (V.subject.toLowerCase() === v.toLowerCase() ? " on" : "") + (c ? "" : " none"), onclick: () => pick("subject", v) }, t, h("small", {}, c))));
       const sv = V.subject.toLowerCase();
-      fill(chap, V.subject ? `All ${nice(V.subject)} chapters` : "All chapters", [...F.chapters.filter(c => !sv || c.subject.toLowerCase() === sv).map(c => [c.chapter, `${c.chapter} (${c.n})`]),
+      const syl = (SYL_CACHE && SYL_CACHE.syllabus) || {};
+      const chs = F.chapters.filter(c => !sv || c.subject.toLowerCase() === sv).sort((a, b) => sylIndex(syl, a.subject, a.chapter) - sylIndex(syl, b.subject, b.chapter) || a.chapter.localeCompare(b.chapter));
+      fill(chap, V.subject ? `All ${nice(V.subject)} chapters` : "All chapters", [...chs.map(c => [c.chapter, `${c.chapter} (${c.n})`]),
         ...((F.untagged || []).some(x => !sv || x.toLowerCase() === sv) ? [["__none", "Not tagged yet"]] : [])], V.chapter);
       // subtopics of the chosen chapter
       const tps = V.chapter && V.chapter !== "__none" ? (F.topics || []).filter(x => x.chapter === V.chapter && (!sv || x.subject.toLowerCase() === sv)) : [];
+      const tOrder = t => { const c = sylFind(sylChapters(syl, t.subject), t.chapter); const i = c ? c.topics.indexOf(sylTopic(c.topics, t.topic)) : -1; return i < 0 ? 999 : i; };
+      tps.sort((a, b) => tOrder(a) - tOrder(b) || a.topic.localeCompare(b.topic));
       fill(topicSel, "All subtopics", tps.map(x => [x.topic, `${x.topic} (${x.n})`]), topicSel.value); topicSel.hidden = !tps.length;
       fill(paper, "All imported papers", (F.papers || []).map(x => [x, x]), paper.value); paper.hidden = jee || !(F.papers || []).length;
       fill(yr, "Any year", F.years.map(y => [y, y]), yr.value); yr.hidden = !jee || V.pyq !== "1";
       matching = r.matching;
       ids.length = 0; ids.push(...r.rows.map(x => x.id));
       count.textContent = matching ? `${matching} question${matching === 1 ? "" : "s"} · showing ${page * n + 1}–${page * n + r.rows.length}` : "";
-      const emptyMsg = !((F.banks || {})[V.bank]) ? (["adv", "eapcet", "neet"].includes(V.bank) ? `The ${BANK_TABS.find(b => b[0] === V.bank)[1]} is empty for now.` : V.bank === "portal" ? "No questions here yet. Questions from papers you import (a test's Questions tab → Import from PDF) and questions you add yourself appear here." : "This bank is empty. Add a ready-made set above.") : "No questions match these filters.";
+      const emptyMsg = !((F.banks || {})[V.bank]) ? (V.bank === "adv" ? "No level 4 or 5 questions in the JEE Main bank yet." : V.bank === "neet" ? "No NEET questions yet: Physics and Chemistry questions with the NEET tag, and Botany and Zoology questions, show here." : V.bank === "eapcet" ? "The EAPCET bank is empty for now." : V.bank === "portal" ? "No questions here yet. Questions from papers you import (a test's Questions tab → Import from PDF) and questions you add yourself appear here." : "This bank is empty. Add a ready-made set above.") : "No questions match these filters.";
       show(list, r.rows.length ? r.rows.map((x, i) => questionCard(x, page * n + i + 1, ids)) : h("p", { class: "empty" }, emptyMsg));
       drawPager(pager); drawPager(pagerTop);
       if (keepPage === true) list.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -1199,7 +1238,8 @@
     [yr, paper, typ, dif, size, topicSel].forEach(x => (x.onchange = () => load(false)));
     let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => load(false), 300); };
     show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Question bank"), h("p", { class: "sub" }, "Choose a bank, then PYQ or Non-PYQ, subject and chapter.")),
-      h("div", { class: "row" }, h("button", { class: "btn ghost", type: "button", onclick: () => findDuplicates(() => load(true)) }, "Find duplicates"),
+      h("div", { class: "row" }, h("a", { class: "btn ghost", href: "#/syllabus" }, "Chapters & subtopics"),
+        h("button", { class: "btn ghost", type: "button", onclick: () => findDuplicates(() => load(true)) }, "Find duplicates"),
         h("button", { class: "btn ghost", type: "button", onclick: () => clearBankBox(V.bank, () => load(false)) }, "Clear bank"),
         h("button", { class: "btn ghost", type: "button", onclick: () => wordBox(matching, params(), [BANK_TABS.find(b => b[0] === V.bank)[1], V.subject && nice(V.subject), V.chapter && V.chapter !== "__none" ? V.chapter : ""].filter(Boolean).join(" · ")) }, "Download Word"),
         h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
@@ -1211,7 +1251,7 @@
 
   // empty one or more banks before uploading a fresh one: shows what happens, then asks for CLEAR and the admin's password
   function clearBankBox(current, after) {
-    const ticks = new Set(current ? [current] : []);
+    const ticks = new Set(current ? [storeOf(current)] : []);
     modal((b, close) => {
       const list = h("div", { style: "display:grid;gap:6px" }, h("p", { class: "small muted", style: "margin:0" }, "Counting questions…"));
       const what = h("div", { class: "small" });
@@ -1239,7 +1279,7 @@
           r.pictures ? h("li", {}, h("b", {}, `${n(r.pictures)} picture${r.pictures === 1 ? "" : "s"}`), " that no question will use any more are deleted from the database.") : null));
       }
       GET("/api/bank/clear").then(r => {
-        show(list, BANK_TABS.map(([k, label]) => {
+        show(list, STORE_TABS.map(([k, label]) => {
           const t = (r.banks || {})[k] || { total: 0 };
           return h("label", { class: "chk-line" }, h("input", { type: "checkbox", checked: ticks.has(k), disabled: !t.total,
             onchange: e => { e.target.checked ? ticks.add(k) : ticks.delete(k); count(); } }), `${label} (${Number(t.total).toLocaleString("en-IN")} questions)`);
@@ -1347,7 +1387,7 @@
     return h("article", { class: "qc" },
       h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `${no}.`),
         h("span", { class: "small muted qc-meta" }, [x.chapter, x.topic, x.qstyle === "paragraph" ? "Paragraph" : x.qstyle === "matrix" ? "Match the column" : "", QT[x.qtype]].filter(Boolean).join(" · ")),
-        h("span", { class: "pill lv" + (QLEVELS.indexOf(x.difficulty) + 1) }, x.difficulty), x.source ? h("span", { class: "pill navy" }, x.source) : x.exam ? h("span", { class: "pill" }, x.exam) : null),
+        lvPill(x.difficulty), x.neet ? h("span", { class: "pill neet" }, "NEET") : null, x.source ? h("span", { class: "pill navy" }, x.source) : x.exam ? h("span", { class: "pill" }, x.exam) : null),
       x.fmt === "html" ? richNode(splitOptions(x).stem) : x.text ? h("div", { style: "white-space:pre-wrap" }, x.text) : null,
       x.image ? h("img", { src: x.image, alt: `Question ${x.id}`, style: "max-width:100%;border-radius:4px" }) : null,
       tryIt(x),
@@ -1378,7 +1418,7 @@
           h("span", { class: "small muted" }, i >= 0 ? `${i + 1} of ${ids.length}` : ""),
           h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: () => closeFn() }, "✕")),
         h("div", { class: "chips" }, [q.exam, q.chapter, q.topic, QT[q.qtype]].filter(Boolean).map(t => h("span", { class: "chip" }, t)),
-          h("span", { class: "pill lv" + (QLEVELS.indexOf(q.difficulty) + 1) }, q.difficulty), q.source ? h("span", { class: "pill navy" }, q.source) : null),
+          lvPill(q.difficulty), q.neet ? h("span", { class: "pill neet" }, "NEET") : null, q.source ? h("span", { class: "pill navy" }, q.source) : null),
         q.fmt === "html" ? richNode(splitOptions(q).stem) : q.text ? h("div", { style: "white-space:pre-wrap" }, q.text) : null,
         q.image ? h("img", { src: q.image, alt: `Question ${q.id}`, style: "max-width:100%;border-radius:4px" }) : null,
         tryIt(q),
@@ -1416,17 +1456,57 @@
     return box;
   }
 
+  // chapter and subtopic choosers for one subject, from the chapter list; a name that isn't in the list is kept and marked
+  function placePicker(syl, getSubject, ch0, tp0, ids) {
+    const chapter = h("select", { id: ids[0] }), topic = h("select", { id: ids[1] });
+    let curCh = ch0 || "", curTp = tp0 || "";
+    function draw() {
+      const chs = sylChapters(syl, getSubject());
+      const known = sylFind(chs, curCh);
+      if (known) curCh = known.chapter;
+      chapter.replaceChildren(h("option", { value: "" }, chs.length ? "Choose a chapter" : "No chapters for this subject yet"),
+        ...chs.map(c => h("option", { value: c.chapter, selected: c.chapter === curCh }, c.chapter)),
+        curCh && !known ? h("option", { value: curCh, selected: true }, `${curCh} (not in the list)`) : null);
+      const tps = known ? known.topics : [];
+      const kt = sylTopic(tps, curTp); if (kt) curTp = kt;
+      topic.replaceChildren(h("option", { value: "" }, tps.length ? "Choose a subtopic" : "No subtopics"),
+        ...tps.map(t => h("option", { value: t, selected: t === curTp }, t)),
+        curTp && !kt ? h("option", { value: curTp, selected: true }, `${curTp} (not in the list)`) : null);
+    }
+    chapter.onchange = () => { curCh = chapter.value; curTp = ""; draw(); };
+    topic.onchange = () => { curTp = topic.value; };
+    draw();
+    return { chapter, topic, draw };
+  }
+  // a level chooser that keeps one-or-more-correct and paragraph questions at level 4 or 5
+  function levelPicker(id, value, getType, getStyle) {
+    const sel = h("select", { id }, QLEVELS.map(l => h("option", { value: l, selected: lvOf(value) === l }, lvLabel(l))));
+    const note = h("span", { class: "h" });
+    const sync = () => {
+      const adv = getType() === "multi" || getStyle() === "paragraph";
+      [...sel.options].forEach((o, i) => (o.disabled = adv && i < 3));
+      if (adv && QLEVELS.indexOf(sel.value) < 3) sel.value = "L4";
+      note.textContent = adv ? LV_RULE : QLEVELS.indexOf(sel.value) >= 3 ? "JEE Advanced level" : "JEE Main level";
+    };
+    sel.addEventListener("change", sync);
+    return { sel, note, sync };
+  }
+
   route(/^\/bank\/(new|\d+)$/, async (view, id) => {
     const isNew = id === "new";
-    const qd = isNew ? { subject: "Physics", chapter: "", topic: "", qtype: "single", difficulty: "Medium", exam: "", text: "", image: "", options: ["", "", "", ""], answer: "", solution: "" } : await GET(`/api/questions/${id}`);
+    const [qd, S] = await Promise.all([isNew ? { subject: "Physics", chapter: "", topic: "", qtype: "single", difficulty: "L2", exam: "", text: "", image: "", options: ["", "", "", ""], answer: "", solution: "", bank: "main" } : GET(`/api/questions/${id}`), loadSyl(true)]);
     const subject = h("input", { id: "q-subject", value: qd.subject, list: "subj-list", maxlength: 40 });
-    const chapter = h("input", { id: "q-chapter", value: qd.chapter, maxlength: 120 });
-    const topic = h("input", { id: "q-topic", value: qd.topic, maxlength: 120 });
+    const place = placePicker(S.syllabus, () => subject.value, qd.chapter, qd.topic, ["q-chapter", "q-topic"]);
+    const chapter = place.chapter, topic = place.topic;
     const qtype = h("select", { id: "q-type" }, Object.entries(QT).map(([k, v]) => h("option", { value: k, selected: qd.qtype === k }, v)));
-    const diff = h("select", { id: "q-diff" }, QLEVELS.map(d => h("option", { selected: qd.difficulty === d }, d)));
     const exam = h("input", { id: "q-exam", value: qd.exam || "", list: "exam-list", maxlength: 40, placeholder: "e.g. JEE Main" });
     const qstyle = h("select", { id: "q-style" }, [["", "Normal"], ["paragraph", "Paragraph"], ["matrix", "Match the column"]].map(([k, v]) => h("option", { value: k, selected: (qd.qstyle || "") === k }, v)));
-    const bank = h("select", { id: "q-bank" }, BANK_TABS.map(([k, t]) => h("option", { value: k, selected: (qd.bank || "portal") === k }, t)));
+    const lvp = levelPicker("q-diff", qd.difficulty, () => qtype.value, () => qstyle.value), diff = lvp.sel;
+    const bank = h("select", { id: "q-bank" }, STORE_TABS.map(([k, t]) => h("option", { value: k, selected: storeOf(qd.bank, qd.subject) === k }, t)));
+    const neet = h("input", { id: "q-neet", type: "checkbox", checked: !!Number(qd.neet) });
+    const neetBox = h("label", { class: "chk-line" }, neet, " NEET question (also shows in the NEET tab)");
+    const syncPlace = () => { place.draw(); neetBox.hidden = !canNeet(subject.value); if (/^(botany|zoology|biology)$/i.test(subject.value.trim())) bank.value = "neet"; else if (bank.value === "neet") bank.value = "main"; };
+    subject.addEventListener("input", syncPlace); qstyle.addEventListener("change", () => lvp.sync());
     const text = h("textarea", { id: "q-text", rows: 6 }, qd.text);
     let image = qd.image || "";
     const imgPrev = h("img", { alt: "Question image", style: "max-width:100%;border-radius:4px" });
@@ -1467,21 +1547,22 @@
       const mc = qtype.value === "single" || qtype.value === "multi";
       optBox.hidden = !mc || (isHtml && !opts.some(o => o.value));
       ansHint.textContent = qtype.value === "single" ? "One letter, e.g. B" : qtype.value === "multi" ? "Letters, e.g. AC" : "A number, e.g. 12 or 4.25, or a range 4.2:4.3";
-      drawPrev();
+      lvp.sync(); drawPrev();
     };
     qtype.onchange = sync;
     const preview = qd.source ? h("p", { class: "small" }, h("span", { class: "pill navy" }, qd.source)) : null;
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, isNew ? "New question" : `Question ${id}`))), preview,
       h("form", { class: "card", onsubmit: async e => {
         e.preventDefault(); err.textContent = "";
-        const body = { subject: subject.value, chapter: chapter.value, topic: topic.value, qtype: qtype.value, difficulty: diff.value, text: text.value, image, options: opts.map(o => o.value), answer: answer.value, solution: solution.value, fmt: qd.fmt || "", source: qd.source || "", bank: bank.value, qstyle: qstyle.value, exam: exam.value };
+        const body = { subject: subject.value, chapter: chapter.value, topic: topic.value, qtype: qtype.value, difficulty: diff.value, text: text.value, image, options: opts.map(o => o.value), answer: answer.value, solution: solution.value, fmt: qd.fmt || "", source: qd.source || "", bank: bank.value, qstyle: qstyle.value, exam: exam.value, neet: canNeet(subject.value) && neet.checked ? 1 : 0 };
         try { if (isNew) { const r = await POST("/api/questions", body); toast("Question saved"); location.hash = `#/bank/${r.id}`; } else { await PUT(`/api/questions/${id}`, body); toast("Saved"); } }
         catch (x) { err.textContent = x.message; }
       } },
         h("datalist", { id: "subj-list" }, ["Physics", "Chemistry", "Mathematics", "Botany", "Zoology"].map(s => h("option", { value: s }))),
-        h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Topic", topic, "Optional")),
+        h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Subtopic", topic, h("a", { href: "#/syllabus" }, "Change the chapter list"))),
         h("datalist", { id: "exam-list" }, ["JEE Main", "JEE Advanced", "NEET", "EAPCET", "Board"].map(s => h("option", { value: s }))),
-        h("div", { class: "row" }, field("Question type", qtype), field("Level", diff), field("Exam", exam, "Optional"), field("Bank", bank), field("Style", qstyle, "Paragraph or match the column (JEE Advanced)")),
+        h("div", { class: "row" }, field("Question type", qtype), h("label", { class: "f" }, "Level", lvp.note, diff), field("Exam", exam, "Optional"), field("Bank", bank), field("Style", qstyle, "Paragraph or match the column (JEE Advanced)")),
+        neetBox,
         h("label", { class: "f" }, "Question", h("span", { class: "h no-math" }, "Type to change words. Tap any maths to change it (it opens like Word's equation editor), or use Insert maths. You can also copy text with equations from Word and paste it here."),
           text),
         h("div", { class: "row" }, field("Diagram (optional)", imgIn, "Choose a picture, or copy a screenshot and press Ctrl+V anywhere on this page. It is made small automatically."), rmImg), imgSize, imgPrev,
@@ -1493,7 +1574,7 @@
     // (when the options are written inside the question itself, the separate option boxes are not needed)
     const optsInText = isHtml && !opts.some(o => o.value);
     richEditor(text, false, !isHtml); richEditor(solution, false, !isHtml); if (!optsInText) opts.forEach(o => richEditor(o, true, !isHtml));
-    sync(); showImg();
+    sync(); showImg(); syncPlace();
   }, ["central"]);
 
   // ================================================================ bulk upload of questions
@@ -1507,14 +1588,29 @@
     return a.replace(/\s+/g, "").replace(/\s*(to|-)\s*(?=\d)/i, ":");
   }
   function bulkFinish(q, common) {
-    const out = Object.assign({ subject: common.subject, chapter: common.chapter, topic: common.topic, difficulty: common.difficulty, exam: common.exam, bank: common.bank }, Object.fromEntries(Object.entries(q).filter(([, v]) => v !== "" && v != null)));
+    const out = Object.assign({ subject: common.subject, chapter: common.chapter, topic: common.topic, difficulty: common.difficulty, exam: common.exam, bank: common.bank, neet: common.neet }, Object.fromEntries(Object.entries(q).filter(([, v]) => v !== "" && v != null)));
     const opts = (q.options || []).map(o => String(o || "").trim());
     const hasOpts = opts.some(Boolean);
     out.options = hasOpts ? [0, 1, 2, 3].map(i => opts[i] || "") : [];
     out.answer = bulkAnswer(q.answer, hasOpts);
     const t = BULK_TYPES[String(q.type || "").trim().toLowerCase()];
     out.qtype = t || (hasOpts ? (out.answer.length > 1 ? "multi" : "single") : /\./.test(out.answer) ? "decimal" : "integer");
-    if (out.difficulty) out.difficulty = ({ easy: "Easy", medium: "Medium", difficult: "Difficult", hard: "Difficult", basic: "Easy" })[String(out.difficulty).toLowerCase()] || "Medium";
+    // level: 1-5, L1-L5, a level name, or the older Easy / Medium / Difficult; one-or-more-correct and paragraph go to level 4 at least
+    out.difficulty = lvFix(out.difficulty || "L2", out.qtype, out.qstyle);
+    // NEET: a "yes" in the NEET column / line, or NEET in the exam; only Physics and Chemistry carry the tag (Botany and Zoology are NEET anyway)
+    out.neet = canNeet(out.subject) && (/^(1|y|yes|true|neet)$/i.test(String(out.neet == null ? "" : out.neet).trim()) || /neet/i.test(out.exam || "")) ? 1 : 0;
+    out.bank = storeOf(out.bank, out.subject);
+    // chapter and subtopic are checked against the chapter list (case and spaces don't matter); a name not in it is a warning
+    const warns = [], syl = (SYL_CACHE && SYL_CACHE.syllabus) || null;
+    if (syl && out.subject) {
+      const chs = sylChapters(syl, out.subject), c = sylFind(chs, out.chapter);
+      if (!chs.length) warns.push(`subject "${out.subject}" has no chapter list`);
+      else if (!out.chapter) warns.push("no chapter");
+      else if (!c) warns.push(`chapter "${out.chapter}" is not in the list`);
+      else { out.chapter = c.chapter; const t = sylTopic(c.topics, out.topic);
+        if (out.topic && !t) warns.push(`subtopic "${out.topic}" is not in the list`); else if (t) out.topic = t; }
+    }
+    out.warnings = warns;
     const probs = [];
     if (!String(out.text || "").trim() && !out.diagram) probs.push("no question text");
     if (!out.subject) probs.push("no subject");
@@ -1529,7 +1625,7 @@
   function parseBulkText(src) {
     const lines = String(src || "").replace(/\r/g, "").split("\n");
     const START = /^\s*(?:Q(?:uestion)?\s*\.?\s*(\d+)\s*[.):-]?|(\d+)\s*[.)])\s*(.*)$/i;
-    const FIELD = /^\s*(answer|ans|key|solution|sol|explanation|diagram|image|figure|fig|chapter|topic|type|level|difficulty|subject|exam)\s*[:\-–]\s*(.*)$/i;
+    const FIELD = /^\s*(answer|ans|key|solution|sol|explanation|diagram|image|figure|fig|chapter|subtopic|topic|type|level|difficulty|subject|exam|neet)\s*[:\-–]\s*(.*)$/i;
     const FIELD2 = /^\s*(answer|ans|sol|solution)\s*[.)]?\s+(\S.*)$/i;   // "Ans. (B)", "Sol. Using ..."
     const OPT = /^\s*\(?([A-Da-d])\s*[).]\s*(.*)$/;
     const out = []; let cur = null, where = "text";
@@ -1549,7 +1645,7 @@
         if (/^(answer|ans|key)$/.test(k)) { cur.answer = v; where = "answer"; }
         else if (/^(solution|sol|explanation)$/.test(k)) { cur.solution = v; where = "solution"; }
         else if (/^(diagram|image|figure|fig)$/.test(k)) { cur.diagram = v; where = "meta"; }
-        else { cur[{ level: "difficulty" }[k] || k] = v; where = "meta"; }
+        else { cur[{ level: "difficulty", subtopic: "topic" }[k] || k] = v; where = "meta"; }
         continue;
       }
       if (where === "solution") { cur.solution += (cur.solution ? "\n" : "") + line; continue; }
@@ -1576,7 +1672,7 @@
     const pick = (r, ...names) => { for (const [k, v] of Object.entries(r)) if (names.includes(key(k))) return v == null ? "" : String(v); return ""; };
     return rows.map((r, i) => ({ no: String(i + 2), text: pick(r, "question", "questiontext", "q"), options: ["a", "b", "c", "d"].map(L => pick(r, "option" + L, "opt" + L, L)),
       answer: pick(r, "answer", "ans", "key", "correctanswer"), solution: pick(r, "solution", "sol", "explanation"), diagram: pick(r, "diagram", "image", "figure", "picture"),
-      subject: pick(r, "subject"), chapter: pick(r, "chapter"), topic: pick(r, "topic", "subtopic"), type: pick(r, "type", "questiontype"), difficulty: pick(r, "level", "difficulty"), exam: pick(r, "exam") }))
+      subject: pick(r, "subject"), chapter: pick(r, "chapter"), topic: pick(r, "topic", "subtopic"), type: pick(r, "type", "questiontype"), difficulty: pick(r, "level", "difficulty"), exam: pick(r, "exam"), neet: pick(r, "neet") }))
       .filter(q => q.text || q.options.some(Boolean) || q.answer);
   }
   // ================================================================ question templates
@@ -1632,7 +1728,7 @@
     const wrongs = [g.wrong1, g.wrong2, g.wrong3, ...String(g.wrong || g.wrongs || "").split("\n")].map(x => String(x || "").trim()).filter(Boolean).slice(0, 3);
     const t = String(g.qtype || "").toLowerCase();
     const qtype = /int|whole/.test(t) ? "integer" : /dec|num/.test(t) ? "decimal" : "single";
-    const level = /easy/i.test(g.difficulty) ? "Easy" : /diff|hard/i.test(g.difficulty) ? "Difficult" : "Medium";
+    const level = lvOf(g.difficulty || "L2");
     const subj = /chem/i.test(g.subject) ? "Chemistry" : /math/i.test(g.subject) ? "Mathematics" : "Physics";
     return { title: (g.title || "").trim(), subject: subj, chapter: (g.chapter || "").trim(), topic: (g.topic || "").trim(), difficulty: level, image: "",
       qtype, text: unBrace(g.text), solution: unBrace(g.solution), vars, calcs, answer: (g.answer || "").trim(), wrongs, unit: (g.unit || "").trim(),
@@ -1695,12 +1791,12 @@
     const NEW = "__new__";
     const fillTop = () => {
       const ts = mine.filter(r => r.chapter === g.chapter && r.topic).map(r => r.topic);
-      const keep = g.topic && !ts.includes(g.topic) ? [h("option", { value: g.topic, selected: true }, `${g.topic} (not in bank)`)] : [];
+      const keep = g.topic && !ts.includes(g.topic) ? [h("option", { value: g.topic, selected: true }, `${g.topic} (not in the list)`)] : [];
       top.replaceChildren(h("option", { value: "" }, "— no subtopic —"), ...keep, ...ts.map(t => h("option", { value: t, selected: t === g.topic }, t)), h("option", { value: NEW }, "+ New subtopic…"));
       topNew.hidden = true;
     };
     const chs = [...new Set(mine.map(r => r.chapter))];
-    const fillChap = () => chap.replaceChildren(...(!g.chapter ? [h("option", { value: "", selected: true }, "— choose chapter —")] : []), ...(g.chapter && !chs.includes(g.chapter) ? [h("option", { value: g.chapter }, `${g.chapter} (not in bank)`)] : []),
+    const fillChap = () => chap.replaceChildren(...(!g.chapter ? [h("option", { value: "", selected: true }, "— choose chapter —")] : []), ...(g.chapter && !chs.includes(g.chapter) ? [h("option", { value: g.chapter }, `${g.chapter} (not in the list)`)] : []),
       ...chs.map(c => h("option", { value: c, selected: c === g.chapter }, c)));
     fillChap(); fillTop();
     chap.onchange = () => {
@@ -1797,6 +1893,108 @@
         h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: () => check() }, "Check"), saveBtn, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel")), err, res));
     });
   }
+  // ================================================================ chapters and subtopics (central team's own list)
+  const sylView = { subject: "", open: new Set(), find: "" };
+  route(/^\/syllabus$/, async view => {
+    const data = await loadSyl(true), syl = data.syllabus, subjects = Object.keys(syl);
+    if (!sylView.subject || !subjects.includes(sylView.subject)) sylView.subject = subjects[0] || "";
+    const S = sylView.subject, chs = syl[S] || [], sk = sylNorm(S);
+    // how many questions and generators sit under each chapter and subtopic
+    const cnt = { q: new Map(), g: new Map() };
+    const keyOf = (c, t) => `${sylNorm(c)}|${t == null ? "*" : sylNorm(t)}`;
+    for (const [kind, rows] of [["q", data.counts || []], ["g", data.gens || []]])
+      for (const r of rows) if (sylNorm(r.subject) === sk || (/^math/i.test(r.subject) && /^math/i.test(S))) {
+        const m = cnt[kind]; m.set(keyOf(r.chapter, r.topic), (m.get(keyOf(r.chapter, r.topic)) || 0) + r.n); m.set(keyOf(r.chapter), (m.get(keyOf(r.chapter)) || 0) + r.n);
+      }
+    const n = (kind, c, t) => cnt[kind].get(keyOf(c, t)) || 0;
+    const nText = (c, t) => { const q = n("q", c, t), g = n("g", c, t); return [q ? `${q} question${q === 1 ? "" : "s"}` : "", g ? `${g} generator${g === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ") || "empty"; };
+    const send = async body => { try { const r = await POST("/api/syllabus", { subject: S, ...body }); SYL_CACHE = null; render(); return r; } catch (x) { toast(x.message); throw x; } };
+    function nameBox(title, hint, value, onSave) {
+      modal((b, close) => {
+        const inp = h("input", { id: "sy-name", value: value || "", maxlength: 120 }), err = h("p", { class: "err small" });
+        b.append(h("form", { style: "display:grid;gap:12px", onsubmit: async e => { e.preventDefault(); try { await onSave(inp.value.trim()); close(); } catch (x) { err.textContent = x.message; } } },
+          h("h2", {}, title), field("Name", inp, hint), err,
+          h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+      });
+    }
+    // delete: the questions under it move to another chapter / subtopic, or stay in the bank with no chapter (or subtopic)
+    function deleteBox(ch, topic) {
+      const isCh = topic == null, q = n("q", ch.chapter, topic), g = n("g", ch.chapter, topic);
+      modal((b, close) => {
+        const others = isCh ? chs.filter(c => c !== ch) : chs;
+        const how = h("select", { id: "sy-how" }, [["move", "Move them to another chapter or subtopic"], ["keep", isCh ? "Keep them in the bank with no chapter" : "Keep them in this chapter with no subtopic"]].map(([v, t]) => h("option", { value: v }, t)));
+        const toCh = h("select", { id: "sy-to-ch", "aria-label": "Move to chapter" }, others.map(c => h("option", { value: c.chapter, selected: !isCh && c === ch }, c.chapter)));
+        const toTp = h("select", { id: "sy-to-tp", "aria-label": "Move to subtopic" });
+        const fillTp = () => { const c = others.find(x => x.chapter === toCh.value); toTp.replaceChildren(h("option", { value: "" }, "(no subtopic)"), ...(c ? c.topics.filter(t => !(c === ch && t === topic)) : []).map(t => h("option", { value: t }, t))); };
+        toCh.onchange = fillTp; fillTp();
+        const movePart = h("div", { class: "row" }, field("Chapter", toCh), field("Subtopic", toTp));
+        const sync = () => { movePart.hidden = how.value !== "move"; }; how.onchange = sync;
+        const hasAny = q + g > 0, err = h("p", { class: "err small" });
+        if (!hasAny || !others.length) how.value = "keep";
+        b.append(h("div", { style: "display:grid;gap:12px" },
+          h("h2", {}, isCh ? `Delete the chapter “${ch.chapter}”?` : `Delete the subtopic “${topic}”?`),
+          h("p", {}, hasAny ? `It has ${nText(ch.chapter, topic)}. No question is deleted.` : "Nothing in the bank uses it."),
+          isCh && ch.topics.length ? h("p", { class: "small muted" }, `Its ${ch.topics.length} subtopic${ch.topics.length === 1 ? "" : "s"} go too.`) : null,
+          hasAny ? field("What happens to them", how) : null, hasAny ? movePart : null, err,
+          h("div", { class: "row" }, h("button", { class: "btn danger", type: "button", onclick: async () => {
+            const body = { op: isCh ? "delete-chapter" : "delete-topic", chapter: ch.chapter, topic: isCh ? undefined : topic };
+            if (hasAny && how.value === "move") { if (!toCh.value) { err.textContent = "Choose a chapter."; return; } body.move_to = { chapter: toCh.value, topic: toTp.value }; }
+            try { const r = await send(body); close(); toast(r.moved ? `Deleted; ${r.moved} moved` : "Deleted"); } catch (x) { err.textContent = x.message; }
+          } }, "Delete"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+        sync();
+      });
+    }
+    const small = (label, onclick, extra) => h("button", { class: "btn small ghost", type: "button", onclick, ...(extra || {}) }, label);
+    const find = h("input", { id: "sy-find", type: "search", placeholder: "Find a chapter or subtopic", value: sylView.find, "aria-label": "Find a chapter or subtopic" });
+    const listBox = h("div", { class: "sy-list" });
+    function drawList() {
+      const f = sylNorm(sylView.find);
+      const shown = chs.map((c, i) => [c, i]).filter(([c]) => !f || sylNorm(c.chapter).includes(f) || c.topics.some(t => sylNorm(t).includes(f)));
+      listBox.replaceChildren(...(shown.length ? shown.map(([c, i]) => {
+        const open = sylView.open.has(c.chapter) || (!!f && !sylNorm(c.chapter).includes(f));
+        const det = h("details", { class: "sy-ch", open, ontoggle: () => { det.open ? sylView.open.add(c.chapter) : sylView.open.delete(c.chapter); } },
+          h("summary", {}, h("span", { class: "sy-no" }, String(i + 1)), h("b", {}, c.chapter), h("span", { class: "small muted" }, ` · ${c.topics.length} subtopic${c.topics.length === 1 ? "" : "s"} · ${nText(c.chapter)}`)),
+          h("div", { class: "row sy-tools" },
+            small("Add subtopic", () => nameBox(`New subtopic in ${c.chapter}`, "It goes at the end of this chapter.", "", nm => send({ op: "add-topic", chapter: c.chapter, name: nm }).then(() => sylView.open.add(c.chapter)))),
+            small("Rename", () => nameBox("Rename chapter", "Questions and generators tagged with the old name move to the new one.", c.chapter, nm => send({ op: "rename-chapter", chapter: c.chapter, name: nm }).then(() => { if (sylView.open.delete(c.chapter)) sylView.open.add(nm); }))),
+            small("Move up", () => send({ op: "move-chapter", chapter: c.chapter, dir: "up" }), { disabled: i === 0 }),
+            small("Move down", () => send({ op: "move-chapter", chapter: c.chapter, dir: "down" }), { disabled: i === chs.length - 1 }),
+            small("Add chapter after this", () => nameBox(`New chapter in ${S}`, `It goes after ${c.chapter}.`, "", nm => send({ op: "add-chapter", after: c.chapter, name: nm }))),
+            h("button", { class: "btn small danger", type: "button", onclick: () => deleteBox(c) }, "Delete chapter")),
+          c.topics.length ? h("ol", { class: "sy-tp" }, c.topics.map((t, j) => h("li", { class: f && sylNorm(t).includes(f) ? "hit" : "" },
+            h("span", {}, t, h("span", { class: "small muted" }, ` · ${nText(c.chapter, t)}`)),
+            h("span", { class: "sy-tools" },
+              small("Rename", () => nameBox("Rename subtopic", "Questions and generators tagged with the old name move to the new one.", t, nm => send({ op: "rename-topic", chapter: c.chapter, topic: t, name: nm }))),
+              small("↑", () => send({ op: "move-topic", chapter: c.chapter, topic: t, dir: "up" }), { disabled: j === 0, "aria-label": "Move up", title: "Move up" }),
+              small("↓", () => send({ op: "move-topic", chapter: c.chapter, topic: t, dir: "down" }), { disabled: j === c.topics.length - 1, "aria-label": "Move down", title: "Move down" }),
+              small("Delete", () => deleteBox(c, t)))))) : h("p", { class: "small muted" }, "No subtopics yet."));
+        return det;
+      }) : [h("p", { class: "muted" }, chs.length ? "Nothing matches." : "No chapters yet.")]));
+    }
+    find.oninput = () => { sylView.find = find.value; drawList(); };
+    drawList();
+    // names questions use that are not in the list (from uploads before the list, or a different spelling)
+    const known = new Set(chs.map(c => sylNorm(c.chapter)));
+    const strays = [...new Set((data.counts || []).filter(r => (sylNorm(r.subject) === sk || (/^math/i.test(r.subject) && /^math/i.test(S))) && r.chapter && !known.has(sylNorm(r.chapter))).map(r => r.chapter))];
+    const untagged = n("q", "");
+    const levels = h("details", { class: "card" }, h("summary", {}, h("b", {}, "The 5 levels")),
+      h("div", { class: "tablebox" }, h("table", {}, h("tbody", {}, (data.levels || []).map(l => h("tr", {}, h("td", {}, h("span", { class: "pill " + lvCls(l.id) }, lvLabel(l.id))), h("td", { class: "small" }, l.note)))))),
+      h("p", { class: "small muted" }, LV_RULE));
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Chapters & subtopics"),
+        h("p", { class: "sub" }, "The list the question bank, uploads, the paper creator and practice use. Deleting never deletes a question.")),
+      h("button", { class: "btn gold", type: "button", onclick: () => nameBox(`New chapter in ${S}`, "It goes at the end of the list.", "", nm => send({ op: "add-chapter", name: nm })) }, "Add chapter")),
+      h("div", { class: "tabs" }, subjects.map(s => h("a", { href: "#/syllabus", class: s === S ? "on" : "", onclick: e => { e.preventDefault(); sylView.subject = s; sylView.find = ""; render(); } }, `${s} (${syl[s].length})`)),
+        h("a", { href: "#/syllabus", onclick: e => { e.preventDefault(); nameBox("New subject", "For example Botany or Zoology.", "", nm => send({ op: "add-subject", name: nm }).then(() => { sylView.subject = nm; })); } }, "+ Subject")),
+      h("div", { class: "card", style: "display:grid;gap:10px" },
+        h("div", { class: "row" }, find, h("span", { class: "small muted" }, `${chs.length} chapters · ${chs.reduce((a, c) => a + c.topics.length, 0)} subtopics`),
+          small("Open all", () => { chs.forEach(c => sylView.open.add(c.chapter)); drawList(); }), small("Close all", () => { sylView.open.clear(); drawList(); }),
+          !chs.length ? small(`Delete ${S}`, () => confirmBox(`Delete the subject ${S}?`, "Delete", () => send({ op: "delete-subject" }))) : null),
+        untagged ? h("p", { class: "small" }, h("span", { class: "pill warn" }, `${untagged} with no chapter`), " Open them in the question bank to give each a chapter.") : null,
+        strays.length ? h("p", { class: "small" }, h("span", { class: "pill warn" }, "Not in the list"), ` Some questions use ${strays.length === 1 ? "a chapter name" : "chapter names"} not in this list: `,
+          strays.slice(0, 12).map((c, i) => h("span", {}, i ? ", " : "", c, " ", h("a", { href: "#/syllabus", onclick: e => { e.preventDefault(); send({ op: "add-chapter", name: c }); } }, "(add)"))), strays.length > 12 ? ` and ${strays.length - 12} more` : "") : null,
+        listBox),
+      levels);
+  }, ["central"]);
   route(/^\/templates$/, async view => {
     await need("tpl");
     const subj = h("select", { id: "tp-subject", "aria-label": "Subject" }, h("option", { value: "" }, "Choose subject"), ["Physics", "Chemistry", "Mathematics"].map(x => h("option", {}, x)));
@@ -1969,7 +2167,7 @@
   route(/^\/templates\/(new|\d+)$/, async (view, id) => {
     await need("tpl");
     const isNew = id === "new";
-    const t = isNew ? { subject: "Physics", qtype: "single", difficulty: "Medium", image: "",
+    const t = isNew ? { subject: "Physics", qtype: "single", difficulty: "L2", image: "",
       spec: { vars: [{ name: "u", from: 10, to: 40, step: 5, list: "" }], calcs: [], wrongs: ["", "", ""], decimals: 2, text: "", answer: "", solution: "" } } : await GET(`/api/templates/${id}`);
     const S = t.spec;
     const title = h("input", { id: "tp-title", maxlength: 120, value: t.title || "", placeholder: "e.g. Projectile – maximum height" });
@@ -1981,13 +2179,13 @@
       const sj = gPlace.subject.toLowerCase(), mine = BT.filter(r => r.subject.toLowerCase() === sj);
       const okC = mine.some(r => r.chapter === gPlace.chapter), okT = !gPlace.topic || mine.some(r => r.chapter === gPlace.chapter && r.topic === gPlace.topic);
       placeNote.className = "small " + (okC && okT ? "muted" : "warn-t");
-      placeNote.textContent = !gPlace.chapter ? "Pick the chapter and subtopic from the lists, so the questions sit with the bank's." : okC && okT ? "✓ Same chapter and subtopic as the question bank." : `${okC ? "This subtopic" : "This chapter"} is new (not in the question bank yet). Fine if that's what you want; otherwise pick one from the list.`;
+      placeNote.textContent = !gPlace.chapter ? "Pick the chapter and subtopic from the chapter list." : okC && okT ? "✓ In the chapter list." : `${okC ? "This subtopic" : "This chapter"} is not in the chapter list. Fine if that's what you want; otherwise pick one from the list.`;
     };
     const drawPlace = () => {
       placeBox.replaceChildren(h("span", {}, "Chapter and subtopic"), placePick(gPlace, BT, drawNote)); drawNote();
     };
     subject.addEventListener("change", () => { gPlace.subject = subject.value; gPlace.chapter = ""; gPlace.topic = ""; drawPlace(); });
-    const level = h("select", { id: "tp-level" }, QLEVELS.map(d => h("option", { selected: t.difficulty === d }, d)));
+    const level = h("select", { id: "tp-level" }, QLEVELS.map(d => h("option", { value: d, selected: lvOf(t.difficulty) === d }, lvLabel(d))));
     const qtype = h("select", { id: "tp-type" }, TPL_TYPES.map(([v, l]) => h("option", { value: v, selected: t.qtype === v }, l)));
     const text = h("textarea", { id: "tp-text", rows: 4, placeholder: "A ball is thrown at {u} m/s at {theta}° above the horizontal. Find the maximum height. (g = {g} m/s²)" }, S.text || "");
     const solution = h("textarea", { id: "tp-sol", rows: 4, placeholder: "H = (u sin θ)² / 2g = {=H} m" }, S.solution || "");
@@ -2111,11 +2309,24 @@
 
   route(/^\/bank\/bulk$/, async view => {
     const subject = h("select", { id: "bk-subject" }, ["Physics", "Chemistry", "Mathematics", "Botany", "Zoology"].map(x => h("option", {}, x)));
-    const chapter = h("input", { id: "bk-chapter", maxlength: 120, placeholder: "e.g. Rotational Motion" });
+    const chapter = h("input", { id: "bk-chapter", maxlength: 120, placeholder: "e.g. Rigid Body Dynamics" });
     const topic = h("input", { id: "bk-topic", maxlength: 120, placeholder: "Optional" });
-    const level = h("select", { id: "bk-level" }, QLEVELS.map(d => h("option", { selected: d === "Medium" }, d)));
+    const level = h("select", { id: "bk-level" }, QLEVELS.map(d => h("option", { value: d, selected: d === "L2" }, lvLabel(d))));
     const exam = h("input", { id: "bk-exam", maxlength: 40, list: "exam-list2", placeholder: "e.g. JEE Main" });
-    const bank = h("select", { id: "bk-bank" }, BANK_TABS.map(([k, t]) => h("option", { value: k, selected: k === "portal" }, t)));
+    const bank = h("select", { id: "bk-bank" }, STORE_TABS.map(([k, t]) => h("option", { value: k, selected: k === "main" }, t)));
+    const neetBox = h("input", { type: "checkbox", id: "bk-neet" });
+    const neetRow = h("label", { class: "chk small" }, neetBox, " NEET tag on every question (Physics and Chemistry; they then also show under NEET)");
+    const sylList = h("datalist", { id: "bk-ch-list" }), topList = h("datalist", { id: "bk-tp-list" });
+    chapter.setAttribute("list", "bk-ch-list"); topic.setAttribute("list", "bk-tp-list");
+    const syncCommon = () => {
+      neetRow.hidden = !canNeet(subject.value); if (neetRow.hidden) neetBox.checked = false;
+      const syl = SYL_CACHE && SYL_CACHE.syllabus, chs = syl ? sylChapters(syl, subject.value) : [];
+      sylList.replaceChildren(...chs.map(c => h("option", { value: c.chapter })));
+      const c = sylFind(chs, chapter.value);
+      topList.replaceChildren(...(c ? c.topics : []).map(t => h("option", { value: t })));
+    };
+    subject.addEventListener("change", syncCommon); chapter.addEventListener("input", syncCommon);
+    loadSyl().then(syncCommon).catch(() => {});
     const pasteBox = h("textarea", { id: "bk-text", rows: 16, class: "mono bk-text", spellcheck: "false", placeholder:
 `Q1. A ball is thrown up with speed \\( 20\\,\\text{m/s} \\). Find the maximum height. \\( (g = 10\\,\\text{m/s}^2) \\)
 (A) 10 m
@@ -2128,7 +2339,7 @@ Solution: \\( H = \\frac{u^2}{2g} = 20 \\) m
 Q2. The figure shows a block on an incline. Find its acceleration in \\( \\text{m/s}^2 \\).
 Diagram: incline.png
 Answer: 5
-Chapter: Laws of Motion` });
+Chapter: Newton's Laws of Motion` });
     const sheetIn = h("input", { type: "file", id: "bk-sheet", accept: ".xlsx,.xls,.csv" });
     const picsIn = h("input", { type: "file", id: "bk-pics", accept: "image/png,image/jpeg,image/webp", multiple: true });
     const picsNote = h("span", { class: "small muted" });
@@ -2173,16 +2384,16 @@ Chapter: Laws of Motion` });
     const tabs = h("div", { class: "seg", role: "group", "aria-label": "How to upload" });
     const textPane = h("div", {}, h("div", { class: "bk-help small" },
       h("b", {}, "Pattern: "), "start each question with ", h("code", { class: "no-math" }, "Q1."), " or ", h("code", { class: "no-math" }, "1."), ", options on lines ", h("code", { class: "no-math" }, "(A) … (D)"),
-      ", then ", h("code", { class: "no-math" }, "Answer: B"), ". Optional lines: ", h("code", { class: "no-math" }, "Solution:"), ", ", h("code", { class: "no-math" }, "Diagram: file.png"), ", ", h("code", { class: "no-math" }, "Chapter:"), ", ", h("code", { class: "no-math" }, "Topic:"), ", ", h("code", { class: "no-math" }, "Level:"),
+      ", then ", h("code", { class: "no-math" }, "Answer: B"), ". Optional lines: ", h("code", { class: "no-math" }, "Solution:"), ", ", h("code", { class: "no-math" }, "Diagram: file.png"), ", ", h("code", { class: "no-math" }, "Chapter:"), ", ", h("code", { class: "no-math" }, "Subtopic:"), ", ", h("code", { class: "no-math" }, "Level: 1 to 5"), ", ", h("code", { class: "no-math" }, "NEET: yes"),
       ". Numerical questions have no options; their answer is a number. Maths in LaTeX between ", h("code", { class: "no-math" }, "\\( … \\)"), ". You can write in Word in this pattern and paste it all here."),
       texBar(() => pasteBox), pasteBox);
-    const sheetPane = h("div", { hidden: true }, h("p", { class: "small" }, "One question per row. Columns: Subject, Chapter, Topic, Type, Level, Exam, Question, Option A, Option B, Option C, Option D, Answer, Solution, Diagram. Empty cells use the common details above."),
+    const sheetPane = h("div", { hidden: true }, h("p", { class: "small" }, "One question per row. Columns: Subject, Chapter, Subtopic, Type, Level (1 to 5), Exam, NEET (yes or empty), Question, Option A, Option B, Option C, Option D, Answer, Solution, Diagram. Empty cells use the common details above."),
       h("div", { class: "row" }, h("button", { class: "btn ghost small", type: "button", onclick: async () => {
         try { await need("xlsx"); } catch (x) { toast(x.message); return; }
-        const XL = window.XLSX, ws = XL.utils.aoa_to_sheet([["Subject", "Chapter", "Topic", "Type", "Level", "Exam", "Question", "Option A", "Option B", "Option C", "Option D", "Answer", "Solution", "Diagram"],
-          ["Physics", "Kinematics", "Projectile", "single", "Easy", "JEE Main", "A ball is thrown up with speed \\( 20 \\) m/s. Find the maximum height. \\( (g = 10\\,\\text{m/s}^2) \\)", "10 m", "20 m", "30 m", "40 m", "B", "\\( H = \\frac{u^2}{2g} = 20 \\) m", ""],
-          ["Physics", "Laws of Motion", "", "integer", "Medium", "", "Find the acceleration of the block shown (in \\( \\text{m/s}^2 \\)).", "", "", "", "", "5", "", "incline.png"]]);
-        ws["!cols"] = [10, 16, 14, 9, 9, 10, 60, 14, 14, 14, 14, 8, 40, 14].map(w => ({ wch: w }));
+        const XL = window.XLSX, ws = XL.utils.aoa_to_sheet([["Subject", "Chapter", "Subtopic", "Type", "Level", "Exam", "NEET", "Question", "Option A", "Option B", "Option C", "Option D", "Answer", "Solution", "Diagram"],
+          ["Physics", "Projectile Motion", "Projectile motion (ground to ground)", "single", "1", "JEE Main", "yes", "A ball is thrown up with speed \\( 20 \\) m/s. Find the maximum height. \\( (g = 10\\,\\text{m/s}^2) \\)", "10 m", "20 m", "30 m", "40 m", "B", "\\( H = \\frac{u^2}{2g} = 20 \\) m", ""],
+          ["Physics", "Newton's Laws of Motion", "", "integer", "2", "", "", "Find the acceleration of the block shown (in \\( \\text{m/s}^2 \\)).", "", "", "", "", "5", "", "incline.png"]]);
+        ws["!cols"] = [10, 16, 24, 9, 7, 10, 7, 60, 14, 14, 14, 14, 8, 40, 14].map(w => ({ wch: w }));
         const wb = XL.utils.book_new(); XL.utils.book_append_sheet(wb, ws, "Questions"); XL.writeFile(wb, "question-upload-template.xlsx");
       } }, "Download Excel template")), field("Excel or CSV file", sheetIn));
     sheetIn.onchange = async () => {
@@ -2196,9 +2407,10 @@ Chapter: Laws of Motion` });
     };
     drawTabs();
     const result = h("div"), err = h("p", { class: "err small" });
-    const common = () => ({ subject: subject.value, chapter: chapter.value.trim(), topic: topic.value.trim(), difficulty: level.value, exam: exam.value.trim(), bank: bank.value });
-    function check() {
+    const common = () => ({ subject: subject.value, chapter: chapter.value.trim(), topic: topic.value.trim(), difficulty: level.value, exam: exam.value.trim(), bank: bank.value, neet: neetBox.checked ? "yes" : "" });
+    async function check() {
       err.textContent = "";
+      try { await loadSyl(); } catch (e) {}
       if (mode === "word" && !word) { err.textContent = "Choose the Word file first (and wait until it says it has been read)."; show(result); return; }
       const raw = mode === "text" ? parseBulkText(pasteBox.value) : mode === "word" ? (word.templateTables ? word.questions.map(q => Object.assign({ solution: "", answer: "" }, q)) : parseBulkText(word.text)) : sheetRows ? parseBulkSheet(sheetRows) : [];
       if (!raw.length) { err.textContent = mode === "text" ? "Nothing to read yet. Paste questions in the box." : mode === "word" ? (word.templateTables ? "The template's question tables are empty. Fill at least one (the EXAMPLE tables are not uploaded)." : "No questions found in the Word file. Each question should start with Q1. or 1., or use the Word template.") : "Choose the Excel file first."; show(result); return; }
@@ -2223,7 +2435,8 @@ Chapter: Laws of Motion` });
         h("div", { class: "head" }, h("div", {}, h("h2", {}, `${items.length} question${items.length === 1 ? "" : "s"} read`),
           h("p", { class: bad.length ? "err small" : "small muted", style: "margin:0" }, bad.length ? `${bad.length} need fixing (marked red). Fix them in the box above and check again.` : "All look fine. Check the maths and pictures below, then save.")), save),
         h("div", { class: "bk-list" }, items.map((q, i) => h("div", { class: "bk-item" + (q.problems.length ? " bad" : "") },
-          h("div", { class: "bk-meta small" }, h("b", {}, mode === "text" ? `Q${q.no || i + 1}` : mode === "word" ? `Question ${i + 1}` : `Row ${q.no}`), ` · ${QT[q.qtype]} · ${q.subject}${q.chapter ? " · " + q.chapter : ""}${q.topic ? " · " + q.topic : ""} · ${q.difficulty}`),
+          h("div", { class: "bk-meta small" }, h("b", {}, mode === "text" ? `Q${q.no || i + 1}` : mode === "word" ? `Question ${i + 1}` : `Row ${q.no}`), ` · ${QT[q.qtype]} · ${q.subject}${q.chapter ? " · " + q.chapter : ""}${q.topic ? " · " + q.topic : ""} · ${lvLabel(q.difficulty)}${q.neet ? " · NEET" : ""}`),
+          q.warnings && q.warnings.length ? h("p", { class: "small", style: "margin:4px 0;color:var(--warn,#b7791f)" }, "Note: " + q.warnings.join("; ") + ". It will still be saved; you can add it to the chapter list later.") : null,
           q.problems.length ? h("p", { class: "err small", style: "margin:4px 0" }, "⚠ " + q.problems.join("; ")) : null,
           q.text ? (q.fmt === "html" ? richNode(q.text) : h("div", { style: "white-space:pre-wrap" }, q.text)) : null,
           q.diagram && pics.has(String(q.diagram).trim().toLowerCase()) ? h("img", { class: "bk-img", alt: q.diagram, src: URL.createObjectURL(pics.get(String(q.diagram).trim().toLowerCase())) }) : null,
@@ -2240,7 +2453,7 @@ Chapter: Laws of Motion` });
           const chunk = [];
           for (const q of items.slice(i, i + 25)) {
             const f = q.diagram ? pics.get(String(q.diagram).trim().toLowerCase()) : null;
-            chunk.push({ row: q.no, subject: q.subject, chapter: q.chapter, topic: q.topic, qtype: q.qtype, difficulty: q.difficulty, exam: q.exam, bank: q.bank,
+            chunk.push({ row: q.no, subject: q.subject, chapter: q.chapter, topic: q.topic, qtype: q.qtype, difficulty: q.difficulty, exam: q.exam, bank: q.bank, neet: q.neet ? 1 : 0,
               text: q.text, options: q.options, answer: q.answer, solution: q.solution, fmt: q.fmt || "", image: f ? await shrinkImage(f) : "" });
           }
           const r = await POST("/api/questions/upload", { questions: chunk });
@@ -2248,7 +2461,7 @@ Chapter: Laws of Motion` });
           done.push(...r.ids);
         }
         toast(`${done.length} questions saved`);
-        show(result, h("div", { class: "card" }, h("h2", {}, `${done.length} questions saved to the ${BANK_TABS.find(b => b[0] === bank.value)[1]}`),
+        show(result, h("div", { class: "card" }, h("h2", {}, `${done.length} questions saved to the ${(STORE_TABS.find(b => b[0] === bank.value) || ["", "question bank"])[1]}`),
           h("p", { class: "small muted" }, `Question IDs ${done[0]}–${done[done.length - 1]}.`),
           h("div", { class: "row" }, h("a", { class: "btn", href: "#/bank" }, "Open question bank"), h("button", { class: "btn ghost", type: "button", onclick: () => { pasteBox.value = ""; sheetIn.value = ""; sheetRows = null; items = []; show(result); } }, "Upload more"))));
       } catch (x) { err.textContent = x.message; btn.disabled = false; btn.textContent = "Try saving again"; }
@@ -2257,8 +2470,9 @@ Chapter: Laws of Motion` });
       h("p", { class: "sub" }, "Add many questions at once with LaTeX maths and diagram pictures. Nothing is saved until you check and confirm."))),
       h("div", { class: "card" }, h("h2", {}, "1. Common details"), h("p", { class: "small muted" }, "Used for every question unless the question gives its own (a Chapter: line or an Excel column)."),
         h("datalist", { id: "exam-list2" }, ["JEE Main", "JEE Advanced", "NEET", "EAPCET", "Board"].map(x => h("option", { value: x }))),
-        h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Topic", topic)),
-        h("div", { class: "row" }, field("Level", level), field("Exam", exam, "Optional"), field("Bank", bank))),
+        sylList, topList,
+        h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Subtopic", topic)),
+        h("div", { class: "row" }, field("Level", level, LV_RULE), field("Exam", exam, "Optional"), field("Bank", bank)), neetRow),
       h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "2. Questions"), tabs), wordPane, textPane, sheetPane),
       picsCard = h("div", { class: "card", hidden: mode === "word" }, h("h2", {}, "3. Diagram pictures (if any)"), h("p", { class: "small muted" }, "Choose all the picture files at once. A question uses one by its file name (Diagram: incline.png). Pictures are made small automatically before saving."),
         field("Pictures", picsIn), picsNote),
@@ -2691,7 +2905,7 @@ Chapter: Laws of Motion` });
           h("span", { class: "dq-stat" }, `Right ${q.right} (${pc(q.right, q.n)}%)`),
           h("span", { class: "dq-stat" }, `All campuses: ${q.all_right_pct}% right`),
           h("span", { class: "dq-key" }, `Answer: ${ans(q, q.key)}`)),
-        q.question && (q.question.chapter || q.question.level) ? h("div", { class: "dq-tags" }, [q.question.chapter, q.question.topic].filter(Boolean).join(" · "), q.question.level ? h("span", { class: "dq-lv" }, q.question.level) : null) : null,
+        q.question && (q.question.chapter || q.question.level) ? h("div", { class: "dq-tags" }, [q.question.chapter, q.question.topic].filter(Boolean).join(" · "), q.question.level ? h("span", { class: "dq-lv" }, lvLabel(q.question.level)) : null) : null,
         q.common_wrong && q.wrong.length > 1 ? h("div", { class: "dq-common" }, `Most common wrong answer: ${ans(q, q.common_wrong.answer)} (${q.common_wrong.count} student${q.common_wrong.count === 1 ? "" : "s"})`) : null,
         opt.showQ && q.question ? h("div", { class: "dq-body" }, q.question.fmt === "html" ? richNode(q.question.text) : h("div", { style: "white-space:pre-wrap" }, q.question.text), q.question.image ? h("img", { src: q.question.image, alt: "" }) : null) : null,
         opt.names ? h("div", { class: "dq-people" }, focus === "wrong" ? [people("Wrong", q.wrong, true, q), people("Skipped", q.skipped, false, q)] : [people("Skipped", q.skipped, false, q), people("Wrong", q.wrong, true, q)], people("Partly right", q.partial, true, q)) : null,
@@ -2701,7 +2915,7 @@ Chapter: Laws of Motion` });
       const qs = data.questions.filter(q => q.subject === subj), top = opt.top === "all" ? 999 : Number(opt.top);
       const skipped = qs.filter(q => q.skipped.length).sort((a, b) => b.skipped.length - a.skipped.length || b.wrong.length - a.wrong.length || a.qno - b.qno).slice(0, top);
       const wrong = qs.filter(q => q.wrong.length).sort((a, b) => b.wrong.length - a.wrong.length || b.skipped.length - a.skipped.length || a.qno - b.qno).slice(0, top);
-      const easy = qs.filter(q => ((q.question && q.question.level === "Easy") || q.all_right_pct >= 60) && q.skipped.length + q.wrong.length)
+      const easy = qs.filter(q => ((q.question && q.question.level && QLEVELS.indexOf(lvOf(q.question.level)) <= 1) || q.all_right_pct >= 60) && q.skipped.length + q.wrong.length)
         .sort((a, b) => b.skipped.length + b.wrong.length - (a.skipped.length + a.wrong.length) || a.qno - b.qno).slice(0, top);
       const avgRight = qs.length ? Math.round(qs.reduce((x, q) => x + pc(q.right, q.n), 0) / qs.length) : 0;
       const part = (title, hint, list, focus) => h("section", { class: "dq-part" }, h("h3", {}, title, h("span", {}, ` · ${hint}`)),
@@ -2714,7 +2928,7 @@ Chapter: Laws of Motion` });
           h("span", {}, `Students: ${data.appeared}`), h("span", {}, `${qs.length} questions`), h("span", {}, `Average right per question: ${avgRight}%`)),
         part("1. Most skipped", "discuss first: many students did not even try these", skipped, "skip"),
         part("2. Most wrong", "students tried but got these wrong", wrong, "wrong"),
-        part("3. Easy questions missed", "marked Easy, or 60% or more of all students got them right", easy, "easy"));
+        part("3. Easy questions missed", "level 1 or 2, or 60% or more of all students got them right", easy, "easy"));
     }
     function draw() {
       if (!data) return;
@@ -3035,7 +3249,7 @@ Chapter: Laws of Motion` });
         h("div", { class: "row" }, h("span", { class: "pill " + (n === idx.length ? "ok" : "warn") }, `${n} of ${idx.length} picked`),
           h("a", { class: "btn gold small", href: `#/tests/${t.id}/generate` }, "Generate paper"),
           h("a", { class: "btn ghost small", href: `#/tests/${t.id}/import` }, "Import paper from PDF"), n ? h("a", { class: "btn ghost small", href: `#/print/${t.id}` }, "Print paper") : null)),
-        !n ? h("div", { class: "ap-hint" }, h("div", {}, h("b", {}, "Make this paper in one go"), h("p", { class: "small", style: "margin:2px 0 0" }, "Choose chapters or subtopics for each subject and how many Easy, Medium and Difficult questions. The portal picks from the bank and makes fresh generator versions, and you check every question before saving.")),
+        !n ? h("div", { class: "ap-hint" }, h("div", {}, h("b", {}, "Make this paper in one go"), h("p", { class: "small", style: "margin:2px 0 0" }, "Choose chapters or subtopics for each subject and how many questions of each level (1 to 5). The portal picks from the bank and makes fresh generator versions, and you check every question before saving.")),
           h("a", { class: "btn gold", href: `#/tests/${t.id}/generate` }, "Generate paper")) : null,
         t.mode && t.mode !== "omr" && n < idx.length ? h("p", { class: "err small", style: "margin:0" }, "This is an online test: students can start it only after every question number has a question.") : null);
       show(wrap, secs.map(s => sectionCard(s)));
@@ -3202,12 +3416,16 @@ Chapter: Laws of Motion` });
     body.append(summary, wrap);
   }
 
-  // ---- paper creator: choose chapters or subtopics per subject and an Easy / Medium / Difficult count per section; the portal fills the paper
+  // ---- paper creator: choose chapters or subtopics per subject and a count for each of the 5 levels per section; the portal fills the paper
   const AP_TYPES = { single: ["single"], multi: ["multi"], integer: ["integer"], decimal: ["decimal", "integer"] };
   const AP_GTYPES = { single: ["single"], multi: [], integer: ["integer"], decimal: ["decimal", "integer"] };
-  const AP_SPLITS = [["30/50/20", [30, 50, 20]], ["40/40/20", [40, 40, 20]], ["20/50/30", [20, 50, 30]], ["50/30/20", [50, 30, 20]], ["33/34/33", [33, 34, 33]]];
-  const apSplit = (n, p) => { const e = Math.round(n * p[0] / 100), d = Math.round(n * p[2] / 100); return { Easy: e, Medium: Math.max(0, n - e - d), Difficult: d }; };
-  const LV_SHORT = { Easy: "E", Medium: "M", Difficult: "D" };
+  // percentages for levels 1 to 5
+  const AP_SPLITS = [["JEE Main", [20, 50, 30, 0, 0]], ["JEE Main, harder", [10, 40, 50, 0, 0]], ["Mixed Main and Advanced", [10, 30, 30, 20, 10]], ["JEE Advanced", [0, 10, 30, 40, 20]], ["JEE Advanced, harder", [0, 0, 20, 50, 30]], ["Foundation practice", [50, 40, 10, 0, 0]]];
+  const apZero = () => Object.fromEntries(QLEVELS.map(l => [l, 0]));
+  // round each level, then give what is left over to the largest share so the total is exact
+  const apSplit = (n, p) => { const o = apZero(); QLEVELS.forEach((l, i) => (o[l] = Math.floor(n * p[i] / 100))); let left = n - QLEVELS.reduce((a, l) => a + o[l], 0);
+    const order = QLEVELS.map((l, i) => [l, n * p[i] / 100 - o[l], p[i]]).sort((a, b) => b[1] - a[1] || b[2] - a[2]); for (let i = 0; left > 0; i = (i + 1) % order.length) if (order[i][2] > 0) { o[order[i][0]]++; left--; } return o; };
+  const LV_SHORT = Object.fromEntries(QLEVELS.map((l, i) => [l, "L" + (i + 1)]));
   async function autoPaperPage(view, t) {
     const layout = O.getLayout(t.sheet);
     const head = h("div", { class: "head" }, h("div", {}, h("a", { href: `#/tests/${t.id}/questions` }, "‹ Questions"), h("h1", {}, "Generate paper"),
@@ -3251,9 +3469,9 @@ Chapter: Laws of Motion` });
         const bt = new Set(secs.flatMap(x => AP_TYPES[x.qtype] || [])), gt = new Set(secs.flatMap(x => (x.style ? [] : AP_GTYPES[x.qtype] || [])));
         const ch = new Map();
         const add = (r, kind) => {
-          const c = ch.get(r.chapter) || { chapter: r.chapter, b: { Easy: 0, Medium: 0, Difficult: 0 }, g: { Easy: 0, Medium: 0, Difficult: 0 }, topics: new Map() };
-          const tp = c.topics.get(r.topic) || { topic: r.topic, b: { Easy: 0, Medium: 0, Difficult: 0 }, g: { Easy: 0, Medium: 0, Difficult: 0 } };
-          const lv = QLEVELS.includes(r.difficulty) ? r.difficulty : "Medium";
+          const c = ch.get(r.chapter) || { chapter: r.chapter, b: apZero(), g: apZero(), topics: new Map() };
+          const tp = c.topics.get(r.topic) || { topic: r.topic, b: apZero(), g: apZero() };
+          const lv = lvOf(r.difficulty);
           c[kind][lv] += r.n; tp[kind][lv] += r.n; if (r.topic) c.topics.set(r.topic, tp); ch.set(r.chapter, c);
         };
         info.bank.forEach(r => sk(r.subject) === s && bt.has(r.qtype) && r.qstyle !== "paragraph" && add(r, "b"));
@@ -3262,9 +3480,9 @@ Chapter: Laws of Motion` });
       });
     }
     let groups = subjectGroups();
-    const sum = o => o.Easy + o.Medium + o.Difficult;
+    const sum = o => QLEVELS.reduce((a, l) => a + (Number(o[l]) || 0), 0);
     const countLine = (b, g) => h("span", { class: "ap-counts small" },
-      QLEVELS.map(l => h("span", { class: "ap-c lv" + (QLEVELS.indexOf(l) + 1), title: `${l}: ${b[l]} in the bank${g[l] ? ` + ${g[l]} generators` : ""}` }, `${LV_SHORT[l]} ${b[l]}${g[l] ? `+${g[l]}g` : ""}`)));
+      QLEVELS.map(l => h("span", { class: "ap-c lv" + (QLEVELS.indexOf(l) + 1), title: `${lvLabel(l)}: ${b[l]} in the bank${g[l] ? ` + ${g[l]} generators` : ""}` }, `${LV_SHORT[l]} ${b[l]}${g[l] ? `+${g[l]}g` : ""}`)));
     // ---- the page parts
     const srcCard = h("div", { class: "card" }), chapCard = h("div", { class: "card" }), secCard = h("div", { class: "card" }), foot = h("div", { class: "card ap-foot" });
     function drawSource() {
@@ -3288,7 +3506,7 @@ Chapter: Laws of Motion` });
         picked ? h("div", { class: "row", style: "align-items:center" }, h("span", { class: "small" }, `${picked} of ${t.questions} already picked:`),
           seg([["fill", "Fill the empty numbers only"], ["replace", "Replace the whole paper"]], st.mode, k => { st.mode = k; resetLevels(); drawSource(); drawSections(); })) : null,
         h("div", { class: "row", style: "align-items:center" }, h("span", { class: "small" }, "Order within a section:"),
-          seg([["mixed", "Levels mixed"], ["easyfirst", "Easy to difficult"]], st.order, k => { st.order = k; drawSource(); })));
+          seg([["mixed", "Levels mixed"], ["easyfirst", "Level 1 to level 5"]], st.order, k => { st.order = k; drawSource(); })));
     }
     async function refetch() {
       try { info = await GET(`/api/tests/${t.id}/autopaper?` + new URLSearchParams(Object.entries({ bank: st.bank, pyq: st.pyq }).filter(([, v]) => v))); groups = subjectGroups(); drawChapters(); drawSections(); }
@@ -3297,7 +3515,7 @@ Chapter: Laws of Motion` });
     function useBlueprint(b) {
       Object.assign(st, { source: b.source || st.source, gen_share: b.gen_share != null ? b.gen_share : st.gen_share, bank: b.bank || "", pyq: b.pyq || "", skip_used: b.skip_used !== false, order: b.order || "mixed" });
       loadScopes(b.scopes);
-      if (b.levels) info.sections.forEach(s => { const l = b.levels[s.si]; if (l && sum({ Easy: 0, Medium: 0, Difficult: 0, ...l }) === target(s)) st.levels[s.si] = { ...l }; });
+      if (b.levels) info.sections.forEach(s => { const l = b.levels[s.si]; if (l && QLEVELS.some(x => x in l) && sum(l) === target(s)) st.levels[s.si] = { ...apZero(), ...l }; });
       drawSource(); refetch(); toast("Choices copied. Check them, then Generate.");
     }
     const filters = {}, opened = new Set();
@@ -3305,7 +3523,7 @@ Chapter: Laws of Motion` });
       const nChosen = chosen.size;
       const scrolls = [...chapCard.querySelectorAll(".ap-chaps")].map(x => x.scrollTop), y = window.scrollY;
       show(chapCard, h("div", { class: "head" }, h("div", {}, h("h2", {}, "2. Chapters and subtopics"),
-          h("p", { class: "small muted", style: "margin:0" }, "Tick a chapter for all of it, or open it and tick only some subtopics. E / M / D are Easy, Medium and Difficult questions in the bank; “g” are generators.")),
+          h("p", { class: "small muted", style: "margin:0" }, "Tick a chapter for all of it, or open it and tick only some subtopics. L1 to L5 are the levels of the questions in the bank (L4 and L5 are JEE Advanced); “g” are generators.")),
         nChosen ? h("button", { class: "btn ghost small", type: "button", onclick: () => { chosen.clear(); drawChapters(); drawSections(); } }, "Clear all") : null),
         groups.length ? groups.map(g => subjectBox(g)) : h("p", { class: "empty" }, "The question bank has no chapters for this paper's subjects yet."));
       chapCard.querySelectorAll(".ap-chaps").forEach((x, i) => (x.scrollTop = scrolls[i] || 0));
@@ -3355,20 +3573,20 @@ Chapter: Laws of Motion` });
     // how many questions the chosen chapters hold for one section, by level
     function available(s) {
       const own = secSubj(s);
-      const out = { b: { Easy: 0, Medium: 0, Difficult: 0 }, g: { Easy: 0, Medium: 0, Difficult: 0 } };
+      const out = { b: apZero(), g: apZero() };
       const types = AP_TYPES[s.qtype] || [], gtypes = s.style ? [] : AP_GTYPES[s.qtype] || [];
       const sc = scopes().filter(c => !own || sk(c.subject) === own);
       const has = r => sc.some(c => c.subject.toLowerCase() === r.subject.toLowerCase() && c.chapter === r.chapter && (!c.topic || c.topic === r.topic));
-      info.bank.forEach(r => { if (types.includes(r.qtype) && (s.style === "paragraph" ? r.qstyle === "paragraph" : r.qstyle !== "paragraph") && has(r)) out.b[QLEVELS.includes(r.difficulty) ? r.difficulty : "Medium"] += r.n; });
-      info.gen.forEach(r => { if (gtypes.includes(r.qtype) && has(r)) out.g[QLEVELS.includes(r.difficulty) ? r.difficulty : "Medium"] += r.n; });
+      info.bank.forEach(r => { if (types.includes(r.qtype) && (s.style === "paragraph" ? r.qstyle === "paragraph" : r.qstyle !== "paragraph") && has(r)) out.b[lvOf(r.difficulty)] += r.n; });
+      info.gen.forEach(r => { if (gtypes.includes(r.qtype) && has(r)) out.g[lvOf(r.difficulty)] += r.n; });
       return { ...out, any: sc.length > 0 };
     }
     function drawSections() {
-      const splitSel = h("select", { "aria-label": "Easy / Medium / Difficult split", onchange: e => { st.split = Number(e.target.value); resetLevels(); drawSections(); } },
-        AP_SPLITS.map(([l], i) => h("option", { value: i, selected: i === st.split }, `Easy/Medium/Difficult ${l} %`)));
+      const splitSel = h("select", { "aria-label": "How to spread the levels", onchange: e => { st.split = Number(e.target.value); resetLevels(); drawSections(); } },
+        AP_SPLITS.map(([l, p], i) => h("option", { value: i, selected: i === st.split }, `${l}: ${p.join("/")} %`)));
       const rows = info.sections.map(s => {
         const n = target(s), L = st.levels[s.si], a = available(s), tot = sum(L), ok = tot === n;
-        const inp = lv => h("input", { type: "number", min: 0, max: n, value: L[lv], class: "ap-num", "aria-label": `${s.name} ${lv}`, oninput: e => { L[lv] = Math.max(0, Math.round(Number(e.target.value) || 0)); upd(); } });
+        const inp = lv => h("input", { type: "number", min: 0, max: n, value: L[lv], class: "ap-num", "aria-label": `${s.name} ${lvLabel(lv)}`, oninput: e => { L[lv] = Math.max(0, Math.round(Number(e.target.value) || 0)); upd(); } });
         const msg = h("span", { class: "small" });
         const upd = () => { const tt = sum(L); msg.className = "small " + (tt === n ? "muted" : "err"); msg.textContent = tt === n ? "" : `adds up to ${tt}, needs ${n}`; checkGo(); };
         const short = QLEVELS.filter(lv => L[lv] > a.b[lv] + (st.source === "bank" ? 0 : a.g[lv] * 50));
@@ -3376,11 +3594,11 @@ Chapter: Laws of Motion` });
         return h("tr", { class: n ? "" : "muted" }, h("td", {}, h("b", {}, s.name), h("div", { class: "small muted" }, `Q${s.qnos[0]}–Q${s.qnos[s.qnos.length - 1]}`)), h("td", { class: "num" }, String(n)),
           ...QLEVELS.map(lv => h("td", {}, n ? inp(lv) : "–")),
           h("td", { class: "small" }, !n ? "Already full" : !a.any ? h("span", { class: "err" }, "No chapter chosen for this subject, so it stays as it is") :
-            h("span", {}, countLine(a.b, a.g), short.length ? h("div", { class: "warn-t" }, `Few ${short.join(", ").toLowerCase()} here: the paper will borrow from nearby levels.`) : null), msg));
+            h("span", {}, countLine(a.b, a.g), short.length ? h("div", { class: "warn-t" }, `Few ${short.map(lvLabel).join(", ")} questions here: the paper will borrow from nearby levels.`) : null), msg));
       });
-      show(secCard, h("div", { class: "head" }, h("div", {}, h("h2", {}, "3. Easy, Medium and Difficult in each section"),
+      show(secCard, h("div", { class: "head" }, h("div", {}, h("h2", {}, "3. How many of each level in each section"),
           h("p", { class: "small muted", style: "margin:0" }, "The right-hand column shows what your chosen chapters hold for each section.")), splitSel),
-        h("div", { class: "tablebox" }, h("table", { class: "ap-table" }, h("thead", {}, h("tr", {}, h("th", {}, "Section"), h("th", {}, "Questions"), h("th", {}, "Easy"), h("th", {}, "Medium"), h("th", {}, "Difficult"), h("th", {}, "In your chapters"))),
+        h("div", { class: "tablebox" }, h("table", { class: "ap-table" }, h("thead", {}, h("tr", {}, h("th", {}, "Section"), h("th", {}, "Questions"), ...QLEVELS.map(l => h("th", { title: lvLabel(l) }, lvLabel(l))), h("th", {}, "In your chapters"))),
           h("tbody", {}, rows))));
       checkGo();
     }
@@ -3417,7 +3635,7 @@ Chapter: Laws of Motion` });
       const moved = it.wanted && it.wanted.level !== it.level;
       const card = h("article", { class: "qc ap-q" },
         h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `Q${it.qno}`), h("span", { class: "small muted qc-meta" }, [x.chapter, x.topic].filter(Boolean).join(" · ")),
-          h("span", { class: "pill lv" + (QLEVELS.indexOf(it.level) + 1), title: moved ? `${it.wanted.level} was wanted; the chosen chapters ran short` : "" }, it.level + (moved ? " *" : "")),
+          lvPill(it.level, moved ? " *" : "", moved ? `${lvLabel(it.wanted.level)} was wanted; the chosen chapters ran short` : ""),
           it.kind === "gen" ? h("span", { class: "pill gold-p", title: it.tpl_title }, "Generator") : h("span", { class: "pill navy" }, x.exam ? `${x.exam}${x.year ? " " + x.year : ""}` : "Bank"), swapBtn),
         x.fmt === "html" ? richNode(sp.stem) : h("div", { style: "white-space:pre-wrap" }, x.text || ""),
         x.image ? h("img", { src: x.image, alt: `Question ${it.qno} figure`, class: "qprev-img" }) : null,
@@ -3430,7 +3648,7 @@ Chapter: Laws of Motion` });
     function drawSummary() {
       const s = draft.slots, c = k => s.filter(k).length;
       show(sumBox, [["Questions", s.length], ["From the bank", c(x => x.kind === "bank")], ["New generator versions", c(x => x.kind === "gen")],
-        ...QLEVELS.map(l => [l, c(x => x.level === l)])].map(([l, n]) => h("div", { class: "stat" }, h("b", {}, String(n)), h("span", {}, l))));
+        ...QLEVELS.map(l => [lvLabel(l), c(x => lvOf(x.level) === l)])].map(([l, n]) => h("div", { class: "stat" }, h("b", {}, String(n)), h("span", {}, l))));
     }
     function drawPreview() {
       const bySec = info.sections.map(s => ({ s, items: draft.slots.filter(x => x.si === s.si).sort((a, b) => a.qno - b.qno) })).filter(x => x.items.length);
@@ -3792,7 +4010,7 @@ Chapter: Laws of Motion` });
     const fmtT = s => (s == null ? "—" : s < 60 ? `${s}s` : s >= 3600 ? `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`);
     const hasTime = !!rep.attempt && D.some(d => d.time);
     const ch = d => (d.question && d.question.chapter) || "";
-    const lv = d => (d.question && d.question.level) || "";
+    const lv = d => (d.question && d.question.level ? lvOf(d.question.level) : "");
     const when = ms => new Date(ms).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
     // ---- one question in a pop-up, with your answer, the key, how others did, and the solution
@@ -3806,7 +4024,7 @@ Chapter: Laws of Motion` });
         show(bodyEl,
           h("div", { class: "qv-head" }, h("b", {}, `Question ${d.q}`), h("span", { class: "pill " + tone }, label), h("span", { class: "small muted" }, `${cur + 1} of ${list.length}`),
             h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: () => closeFn() }, "✕")),
-          h("div", { class: "chips" }, [cap(d.subject), q && q.chapter, q && q.topic].filter(Boolean).map(t => h("span", { class: "chip" }, t)), q && q.level ? h("span", { class: "pill lv" + (QLEVELS.indexOf(q.level) + 1) }, q.level) : null),
+          h("div", { class: "chips" }, [cap(d.subject), q && q.chapter, q && q.topic].filter(Boolean).map(t => h("span", { class: "chip" }, t)), q && q.level ? lvPill(q.level) : null),
           q ? (q.fmt === "html" ? richNode(q.text) : q.text ? h("div", { style: "white-space:pre-wrap" }, q.text) : null) : h("p", { class: "muted small" }, "The question text is not linked to this test."),
           q && q.image ? h("img", { src: q.image, alt: `Question ${d.q}`, style: "max-width:100%;border-radius:4px" }) : null,
           q && q.options && q.options.some(Boolean) ? h("div", { class: "opts" }, q.options.map((o, k) => o ? h("div", {}, `(${"ABCD"[k]}) ${o}`) : null)) : null,
@@ -3865,7 +4083,7 @@ Chapter: Laws of Motion` });
     const groupBy = (keyFn, subFn) => { const m = new Map(); for (const d of D) { const k = keyFn(d); if (!k) continue; if (!m.has(k)) m.set(k, { name: k.split("|").pop(), sub: subFn ? subFn(d) : "", list: [] }); m.get(k).list.push(d); } return [...m.values()]; };
     const chapters = groupBy(d => ch(d) && `${d.subject}|${ch(d)}`, d => cap(d.subject))
       .sort((a, b) => marksOf(a.list) / (fullOf(a.list) || 1) - marksOf(b.list) / (fullOf(b.list) || 1));
-    const levels = groupBy(lv).sort((a, b) => QLEVELS.indexOf(a.name) - QLEVELS.indexOf(b.name));
+    const levels = groupBy(lv).sort((a, b) => QLEVELS.indexOf(a.name) - QLEVELS.indexOf(b.name)).map(g => Object.assign(g, { name: lvLabel(g.name) }));
 
     // ---- time analysis (online tests)
     let timeCard = null;
@@ -3969,7 +4187,7 @@ Chapter: Laws of Motion` });
     const chs = [...new Set(D.map(ch).filter(Boolean))].sort();
     const fCh = chs.length ? sel("ra-ch", "All chapters", chs.map(c => [c, c])) : null;
     const lvs = QLEVELS.filter(l => D.some(d => lv(d) === l));
-    const fLv = lvs.length ? sel("ra-lv", "All levels", lvs.map(l => [l, l])) : null;
+    const fLv = lvs.length ? sel("ra-lv", "All levels", lvs.map(l => [l, lvLabel(l)])) : null;
     const tb = h("tbody"), count = h("span", { class: "small muted" });
     const drawTable = () => {
       const list = D.filter(d => (!fRes.value || (fRes.value === "right" ? isRight(d) : d.result === fRes.value)) && (!fSub || !fSub.value || d.subject === fSub.value)
@@ -3979,7 +4197,7 @@ Chapter: Laws of Motion` });
         return h("tr", { tabindex: 0, class: "ra-row " + tone, onclick: () => openQ(list, i), onkeydown: e => e.key === "Enter" && openQ(list, i) },
           h("td", {}, h("span", { class: "qdot " + tone }, d.q)), h("td", {}, cap(d.subject)),
           h("td", { class: "ra-topic" }, q && q.chapter ? h("b", {}, q.chapter) : h("span", { class: "muted" }, "—"), q && q.topic ? h("div", { class: "small muted" }, q.topic) : null),
-          h("td", {}, q && q.level ? h("span", { class: "pill lv" + (QLEVELS.indexOf(q.level) + 1) }, q.level) : "—"),
+          h("td", {}, q && q.level ? lvPill(q.level) : "—"),
           h("td", { class: "mono" }, `${d.marked || "–"} / ${d.key || "–"}`), h("td", {}, h("span", { class: "pill " + tone }, label)),
           h("td", { class: "num" }, `${d.marks > 0 ? "+" : ""}${d.marks}`), hasTime ? h("td", { class: "num" }, fmtT(d.time)) : null, h("td", { class: "num" }, `${d.right_pct}%`)); }));
     };
@@ -4192,7 +4410,7 @@ Chapter: Laws of Motion` });
     } catch (e) { toast(e.message); }
   }
   // ---- adaptive practice: one question at a time; the next one is picked from the answers so far
-  const AD_LV = l => h("span", { class: "pill lv" + (QLEVELS.indexOf(l) + 1) }, l);
+  const AD_LV = l => lvPill(l);
   const adSecs = s => (s == null ? "—" : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`);
   const adBody = q => [q.fmt === "html" ? richNode(q.text) : h("div", { style: "white-space:pre-wrap" }, q.text), q.image ? h("img", { src: q.image, alt: "", style: "max-width:100%" }) : null,
     q.options && q.options.some(Boolean) ? h("div", { class: "opts" }, q.options.map((o, j) => (o ? h("div", {}, `(${"ABCD"[j]}) `, q.fmt === "html" ? richNode(o) : o) : null))) : null];
@@ -4251,9 +4469,9 @@ Chapter: Laws of Motion` });
     const n = P.items.length, right = P.items.filter(i => i.result === "correct").length, wrong = P.items.filter(i => i.result === "wrong").length;
     const secs = P.items.map(i => i.secs).filter(x => x != null), avg = secs.length ? Math.round(secs.reduce((a, b) => a + b, 0) / secs.length) : null;
     const topics = P.topics.slice().sort((a, b) => QLEVELS.indexOf(a.level) - QLEVELS.indexOf(b.level) || b.wrong - a.wrong);
-    const arrow = t => QLEVELS.indexOf(t.level) > QLEVELS.indexOf(t.start) ? h("span", { class: "ad-move up" }, "▲ up from " + t.start)
-      : QLEVELS.indexOf(t.level) < QLEVELS.indexOf(t.start) ? h("span", { class: "ad-move down" }, "▼ down from " + t.start) : h("span", { class: "small muted" }, "same level");
-    const work = topics.filter(t => t.wrong && (t.level === "Easy" || t.wrong >= t.right));
+    const arrow = t => QLEVELS.indexOf(t.level) > QLEVELS.indexOf(t.start) ? h("span", { class: "ad-move up" }, "▲ up from " + lvOf(t.start))
+      : QLEVELS.indexOf(t.level) < QLEVELS.indexOf(t.start) ? h("span", { class: "ad-move down" }, "▼ down from " + lvOf(t.start)) : h("span", { class: "small muted" }, "same level");
+    const work = topics.filter(t => t.wrong && (QLEVELS.indexOf(lvOf(t.level)) <= 1 || t.wrong >= t.right));
     show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, P.title),
         h("p", { class: "sub" }, `Adaptive practice · ${n} question${n === 1 ? "" : "s"}${P.submitted_at ? ` · ${new Date(P.submitted_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}` : ""}`)),
         h("button", { class: "btn gold", type: "button", onclick: () => startPractice(P.scopes, { count: P.target, mode: "adaptive" }) }, "Practise again")),
@@ -4706,7 +4924,7 @@ Chapter: Laws of Motion` });
     const picked = new Map(rep.weak.map(w => [`${w.subject}|${w.chapter}`, { subject: w.subject, chapter: w.chapter }]));
     const chipsBox = h("div", { class: "qchips" }), startBtn = h("button", { class: "btn gold", type: "button" }, "Start practice");
     const count = h("select", { id: "pr-count", "aria-label": "Number of questions" }, [10, 15, 20, 25].map(n => h("option", { value: n }, `${n} questions`)));
-    const level = h("select", { id: "pr-level", "aria-label": "Level" }, h("option", { value: "" }, "Any level"), QLEVELS.map(l => h("option", { value: l }, l)));
+    const level = h("select", { id: "pr-level", "aria-label": "Level" }, h("option", { value: "" }, "Any level"), QLEVELS.map(l => h("option", { value: l }, lvLabel(l))));
     const retry = h("input", { type: "checkbox", id: "pr-retry", checked: true });
     const mode = h("select", { id: "pr-mode", "aria-label": "Kind of practice" }, h("option", { value: "adaptive" }, "Adaptive: one at a time, adjusts to my answers"), h("option", { value: "fixed" }, "Fixed test: answer all, then submit"));
     const retryBox = h("label", { class: "imp-check" }, retry, h("span", {}, "Include questions I got wrong in tests"));
@@ -4761,7 +4979,7 @@ Chapter: Laws of Motion` });
           h("div", { class: "stat" }, h("b", {}, Q.length - P.n_right - P.n_wrong), h("span", {}, "Skipped")), h("div", { class: "stat" }, h("b", {}, `${acc}%`), h("span", {}, "Accuracy"))),
         ...Q.map((q, i) => { const [label, tone] = RES[q.result] || ["", ""];
           return h("div", { class: "card pr-review " + tone }, h("div", { class: "qv-head" }, h("b", {}, `Q${i + 1}`), h("span", { class: "pill " + tone }, label),
-              h("span", { class: "small muted" }, [q.chapter, q.topic].filter(Boolean).join(" · ")), q.level ? h("span", { class: "pill lv" + (QLEVELS.indexOf(q.level) + 1) }, q.level) : null),
+              h("span", { class: "small muted" }, [q.chapter, q.topic].filter(Boolean).join(" · ")), q.level ? lvPill(q.level) : null),
             body(q), h("div", { class: "ra-facts" }, h("div", {}, h("span", {}, "Your answer"), h("b", { class: "mono" }, A[q.id] || "—")), h("div", {}, h("span", {}, "Correct answer"), h("b", { class: "mono" }, q.answer || "—"))),
             q.solution ? h("details", { open: q.result !== "correct" }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : h("div", { style: "white-space:pre-wrap" }, q.solution)) : null); }));
       return;
@@ -4780,7 +4998,7 @@ Chapter: Laws of Motion` });
         : h("label", { class: "f", style: "max-width:220px" }, "Your answer (number)", h("input", { id: "pr-num", inputmode: "decimal", value: A[q.id] || "", autocomplete: "off",
             oninput: e => { A[q.id] = e.target.value.replace(/[^0-9.\-]/g, "").slice(0, 12); save(); count.textContent = `${Object.keys(A).filter(k => A[k]).length} of ${Q.length} answered`; } }));
       show(card, h("div", { class: "qv-head" }, h("b", {}, `Question ${cur + 1} of ${Q.length}`), h("span", { class: "small muted" }, [capS(q.subject), q.chapter].filter(Boolean).join(" · ")),
-          q.level ? h("span", { class: "pill lv" + (QLEVELS.indexOf(q.level) + 1) }, q.level) : null),
+          q.level ? lvPill(q.level) : null),
         body(q), q.image ? h("img", { src: q.image, alt: "", style: "max-width:100%" }) : null, answer,
         h("div", { class: "qv-foot" }, h("button", { class: "btn ghost small", type: "button", disabled: cur === 0, onclick: () => { cur--; draw(); } }, "‹ Previous"),
           h("button", { class: "btn ghost small", type: "button", disabled: cur === Q.length - 1, onclick: () => { cur++; draw(); } }, "Next ›")));
@@ -4847,7 +5065,7 @@ Chapter: Laws of Motion` });
         show(bodyEl,
           h("div", { class: "qv-head" }, h("b", {}, `${m.code} · Q${m.qno}`), h("span", { class: "pill " + tone }, label), h("span", { class: "small muted" }, `${cur + 1} of ${list.length}`),
             h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: () => closeFn() }, "✕")),
-          h("div", { class: "chips" }, [cap(m.subject), m.chapter, m.topic].filter(Boolean).map(t => h("span", { class: "chip" }, t)), m.level ? h("span", { class: "pill lv" + (QLEVELS.indexOf(m.level) + 1) }, m.level) : null),
+          h("div", { class: "chips" }, [cap(m.subject), m.chapter, m.topic].filter(Boolean).map(t => h("span", { class: "chip" }, t)), m.level ? lvPill(m.level) : null),
           body, hidden ? h("div", { class: "row" }, h("span", { class: "small muted" }, `Your answer: ${m.marked || "skipped"}`), showBtn) : null, reveal, solBox,
           h("div", { class: "qv-foot" },
             h("button", { class: "btn ghost small", type: "button", disabled: cur <= 0, onclick: () => step(-1) }, "‹ Previous"),
@@ -4893,7 +5111,7 @@ Chapter: Laws of Motion` });
       const row = m => { const [label, tone] = RES[m.result] || [m.result, ""];
         return h("button", { class: "mk-row", type: "button", onclick: () => popup(ord, ord.indexOf(m)) },
           h("span", { class: "qdot " + tone }, m.qno), h("span", { class: "mk-main" }, h("b", {}, `${m.code}`), h("span", { class: "small muted" }, ` · ${fmtDate(m.date)}`)),
-          h("span", { class: "pill " + tone }, label), m.level ? h("span", { class: "mk-hide pill lv" + (QLEVELS.indexOf(m.level) + 1) }, m.level) : h("span", { class: "mk-hide" }),
+          h("span", { class: "pill " + tone }, label), m.level ? h("span", { class: "mk-hide pill " + lvCls(m.level) }, lvLabel(m.level)) : h("span", { class: "mk-hide" }),
           h("span", { class: "small muted mk-hide" }, `${m.right_pct}% got it`)); };
       show(box, ...[...bySub].map(([s, chs]) => {
         const n = [...chs.values()].reduce((a, tps) => a + [...tps.values()].reduce((x, l) => x + l.length, 0), 0);
@@ -5008,8 +5226,8 @@ Chapter: Laws of Motion` });
       const none = rows.filter(s => !s.answered);
       const detail = s => h("div", { class: "pa-detail" }, s.chapters.length ? s.chapters.map(c => h("div", { class: "pa-ch" },
           h("div", { class: "pa-ch-h" }, lvPill(c.level), h("b", {}, c.chapter), h("span", { class: "small muted" }, ` · ${capS(c.subject)} · ${c.right} of ${c.n} right`)),
-          h("div", { class: "pa-tp" }, c.topics.sort((x, y) => QLEVELS.indexOf(x.level) - QLEVELS.indexOf(y.level)).map(t => h("span", { class: "pa-t", title: `Started at ${t.start}` },
-            h("i", { class: "lv" + (QLEVELS.indexOf(t.level) + 1) }), `${t.topic || "General"} · ${t.level}${t.level !== t.start ? (QLEVELS.indexOf(t.level) > QLEVELS.indexOf(t.start) ? " ▲" : " ▼") : ""} (${t.right}/${t.n})`)))))
+          h("div", { class: "pa-tp" }, c.topics.sort((x, y) => QLEVELS.indexOf(x.level) - QLEVELS.indexOf(y.level)).map(t => h("span", { class: "pa-t", title: `Started at ${lvLabel(t.start)}` },
+            h("i", { class: lvCls(t.level) }), `${t.topic || "General"} · ${lvLabel(t.level)}${t.level !== t.start ? (QLEVELS.indexOf(t.level) > QLEVELS.indexOf(t.start) ? " ▲" : " ▼") : ""} (${t.right}/${t.n})`)))))
         : h("p", { class: "small muted", style: "margin:0" }, "No adaptive practice yet, so no levels."));
       show(out,
         h("div", { class: "stats" }, h("div", { class: "stat" }, h("b", {}, `${r.practised} / ${r.students}`), h("span", {}, "Students who practised")),
@@ -5025,7 +5243,7 @@ Chapter: Laws of Motion` });
                 h("td", {}, h("b", {}, s.name), h("span", { class: "small muted" }, ` · ${s.roll}`)), h("td", { class: "num" }, s.sessions), h("td", { class: "num" }, s.answered),
                 h("td", { class: "num" }, h("div", { class: "pr-acc-cell" }, h("div", { class: "meter pr-meter" }, h("i", { style: `width:${Math.max(2, s.accuracy)}%;background:${s.accuracy < 40 ? "var(--bad)" : s.accuracy < 60 ? "var(--warn)" : "var(--ok)"}` })), h("span", {}, `${s.accuracy}%`))),
                 h("td", { class: "num" }, adSecs(s.avg_secs)),
-                h("td", {}, s.chapters.length ? h("div", { class: "pa-lvs" }, s.chapters.slice(0, 4).map(c => h("span", { class: "pa-lv", title: c.chapter }, h("i", { class: "lv" + (QLEVELS.indexOf(c.level) + 1) }), c.chapter)),
+                h("td", {}, s.chapters.length ? h("div", { class: "pa-lvs" }, s.chapters.slice(0, 4).map(c => h("span", { class: "pa-lv", title: c.chapter }, h("i", { class: lvCls(c.level) }), c.chapter)),
                   s.chapters.length > 4 ? h("span", { class: "small muted" }, `+${s.chapters.length - 4}`) : null) : h("span", { class: "small muted" }, "—")),
                 h("td", {}, s.last ? new Date(s.last).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "—")), more];
             })))),

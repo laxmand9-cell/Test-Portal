@@ -519,10 +519,13 @@ app.post("/api/admins", auth, central, wrap(async req => {
 
 // ------------------------------------------------------------------ question bank
 const QTYPES = ["single", "multi", "integer", "decimal"];
-const QLEVELS = ["Easy", "Medium", "Difficult"];
-// older names map onto the three levels
-const LEVEL_MAP = { Basic: "Easy", Hard: "Difficult", "Very hard": "Difficult" };
-const levelOf = v => (QLEVELS.includes(v) ? v : LEVEL_MAP[v] || "Medium");
+// five levels L1 to L5 (1-3 JEE Main, 4-5 JEE Advanced); older names (Easy, Medium, Difficult...) are read as levels too
+const SYL = require("./syllabus");
+const QLEVELS = SYL.LEVELS;
+const levelOf = SYL.levelOf;
+const yes = v => v === true || v === 1 || /^(1|y|yes|true|neet)$/i.test(String(v == null ? "" : v).trim());
+// Botany, Zoology and Biology questions live in the NEET bank; Physics and Chemistry questions can carry a NEET tag instead
+const isBio = s => /^(botany|zoology|biology)$/i.test(String(s || "").trim());
 function cleanQuestion(b) {
   const qtype = QTYPES.includes(b.qtype) ? b.qtype : bad("Choose a question type.");
   let options = Array.isArray(b.options) ? b.options.map(o => str(o, 4000)) : [];
@@ -534,20 +537,39 @@ function cleanQuestion(b) {
   const image = str(b.image, 3_000_000);
   if (image && !/^data:image\/(png|jpeg|webp|gif);base64,/.test(image) && !/^\/qimg\/[0-9a-f]+\.(webp|jpg|png)$/.test(image)) bad("Image must be PNG, JPG or WEBP.");
   if (!str(b.text, 60000) && !image) bad("Add the question text or an image.");
+  const subject = str(b.subject, 40) || bad("Subject is needed.");
+  const qstyle = ["paragraph", "matrix"].includes(b.qstyle) ? b.qstyle : "";
+  const bank = bankFor(b.bank, subject);
+  // a NEET tag: ticked, chosen as the NEET bank, or the exam says NEET; Biology is NEET anyway
+  const neet = isBio(subject) || yes(b.neet) || b.bank === "neet" || /neet/i.test(String(b.exam || "")) ? 1 : 0;
   return {
-    subject: str(b.subject, 40) || bad("Subject is needed."), chapter: str(b.chapter, 120), topic: str(b.topic, 120), qtype,
-    difficulty: levelOf(b.difficulty), exam: str(b.exam, 40),
+    subject, chapter: str(b.chapter, 120), topic: str(b.topic, 120), qtype,
+    difficulty: SYL.fixLevel(b.difficulty, qtype, qstyle), exam: str(b.exam, 40),
     text: str(b.text, 60000), image, options: JSON.stringify(options), answer, solution: str(b.solution, 60000),
-    fmt: b.fmt === "html" ? "html" : "", source: str(b.source, 120), bank: BANKS.includes(b.bank) ? b.bank : "portal",
-    qstyle: ["paragraph", "matrix"].includes(b.qstyle) ? b.qstyle : "",
+    fmt: b.fmt === "html" ? "html" : "", source: str(b.source, 120), bank, qstyle, neet,
   };
 }
+// where a question is stored: Botany/Zoology/Biology in the NEET bank; the JEE Advanced and NEET tabs are filters over the JEE Main bank
+function bankFor(bank, subject) {
+  if (isBio(subject)) return "neet";
+  if (bank === "adv" || bank === "neet") return "main";
+  return STORE_BANKS.includes(bank) ? bank : "portal";
+}
 // three banks: JEE Main and JEE Advanced (ready-made sets, past-year and practice) and the Portal bank (papers imported from PDF, questions added here)
+// The tabs: JEE Main (the bank itself, every level), JEE Advanced (JEE Main bank questions at level 4 or 5), NEET (NEET-tagged
+// questions of the JEE Main bank plus the Botany/Zoology bank), EAPCET, Portal (imported papers, questions added here).
 const BANKS = ["main", "adv", "eapcet", "neet", "portal"];
+const STORE_BANKS = ["main", "eapcet", "neet", "portal"];
+// the SQL condition for one tab
+function bankWhere(bank) {
+  if (bank === "adv") return { w: "bank='main' AND difficulty IN ('L4','L5')", a: [] };
+  if (bank === "neet") return { w: "(bank='neet' OR (bank='main' AND COALESCE(neet,0)=1))", a: [] };
+  if (STORE_BANKS.includes(bank)) return { w: "bank=?", a: [bank] };
+  return null;
+}
 async function sortBanks() {
   // questions tagged with an exam go to that exam's bank; imported papers and own questions go to the Portal bank; the rest to JEE Main
-  await run("UPDATE questions SET bank='adv' WHERE COALESCE(bank,'')='' AND lower(COALESCE(exam,'')) LIKE '%adv%'");
-  await run("UPDATE questions SET bank='neet' WHERE COALESCE(bank,'')='' AND lower(COALESCE(exam,'')) LIKE '%neet%'");
+  await run("UPDATE questions SET neet=1 WHERE COALESCE(bank,'')='' AND lower(COALESCE(exam,'')) LIKE '%neet%'");
   await run("UPDATE questions SET bank='eapcet' WHERE COALESCE(bank,'')='' AND (lower(COALESCE(exam,'')) LIKE '%eapcet%' OR lower(COALESCE(exam,'')) LIKE '%eamcet%')");
   await run("UPDATE questions SET bank='portal' WHERE COALESCE(bank,'')='' AND (ref LIKE 'imp:%' OR COALESCE(ref,'')='')");
   await run("UPDATE questions SET bank='main' WHERE COALESCE(bank,'')=''");
@@ -555,7 +577,7 @@ async function sortBanks() {
 // filters: each of these may hold several values separated by "|" (e.g. chapter=Optics|Waves)
 function questionFilter(qy) {
   const where = ["1=1"], args = [];
-  if (BANKS.includes(qy.bank)) { where.push("bank=?"); args.push(qy.bank); }
+  const bk = bankWhere(qy.bank); if (bk) { where.push(bk.w); args.push(...bk.a); }
   if (["paragraph", "matrix"].includes(qy.qstyle)) { where.push("qstyle=?"); args.push(qy.qstyle); }
   const many = (k, col = k, num = false) => {
     const vals = String(qy[k] || "").split("|").map(v => v.trim()).filter(Boolean).slice(0, 200);
@@ -580,17 +602,27 @@ function questionFilter(qy) {
   if (qy.q) { where.push("(text LIKE ? OR topic LIKE ? OR chapter LIKE ? OR source LIKE ?)"); const l = `%${str(qy.q, 60)}%`; args.push(l, l, l, l); }
   return { w: where.join(" AND "), args };
 }
+// one-or-more-correct and paragraph questions never sit below level 4
+async function keepAdvancedLevels() {
+  return (await run("UPDATE questions SET difficulty='L4' WHERE difficulty NOT IN ('L4','L5') AND (qtype='multi' OR COALESCE(qstyle,'')='paragraph')")).changes;
+}
+// how many questions each tab shows
+async function bankCounts() {
+  const out = {};
+  for (const b of BANKS) { const k = bankWhere(b); out[b] = Number((await q1(`SELECT COUNT(*) AS n FROM questions WHERE ${k.w} AND COALESCE(hidden,0)=0 AND tpl_id IS NULL`, ...k.a)).n); }
+  return out;
+}
 app.get("/api/questions", auth, admin, wrap(async req => {
   const { w, args } = questionFilter(req.query);
   const full = req.query.full === "1";
   const limit = Math.min(Math.max(1, Number(req.query.limit) || 100), full ? 50 : 300), offset = Math.max(0, Number(req.query.offset) || 0);
   const cols = full ? "text, solution, image, options" : "substr(text,1,400) AS text, CASE WHEN image != '' THEN 1 ELSE 0 END AS has_image";
-  const rows = await qa(`SELECT id, subject, chapter, topic, qtype, qstyle, difficulty, ${cols}, answer, fmt, source, year, exam
+  const rows = await qa(`SELECT id, subject, chapter, topic, qtype, qstyle, difficulty, ${cols}, answer, fmt, source, year, exam, COALESCE(neet,0) AS neet
                    FROM questions WHERE ${w} ORDER BY ${req.query.order === "random" ? "RANDOM()" : "subject, chapter, year DESC, id"} LIMIT ${limit} OFFSET ${offset}`, ...args);
   if (full) rows.forEach(r => (r.options = JSON.parse(r.options || "[]")));
   // lists for the filters, limited to the chosen bank (and past-year / practice) so every choice has questions behind it
   const bw = ["COALESCE(hidden,0)=0"], ba = [];
-  if (BANKS.includes(req.query.bank)) { bw.push("bank=?"); ba.push(req.query.bank); }
+  const bkw = bankWhere(req.query.bank); if (bkw) { bw.push(bkw.w); ba.push(...bkw.a); }
   if (req.query.pyq === "1") bw.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
   if (req.query.pyq === "0") bw.push("(year IS NULL AND COALESCE(exam,'') = '')");
   const B = bw.join(" AND ");
@@ -601,10 +633,10 @@ app.get("/api/questions", auth, admin, wrap(async req => {
                    untagged: (await qa(`SELECT DISTINCT subject FROM questions WHERE ${B} AND COALESCE(chapter,'')=''`, ...ba)).map(r => r.subject),
                    papers: (await qa(`SELECT source, MIN(id) AS f FROM questions WHERE ${B} AND ref LIKE 'imp:%' GROUP BY source ORDER BY f DESC`, ...ba)).map(r => r.source),
                    years: (await qa(`SELECT DISTINCT year FROM questions WHERE ${B} AND year IS NOT NULL ORDER BY year DESC`, ...ba)).map(r => r.year),
-                   exams: (await qa(`SELECT DISTINCT exam FROM questions WHERE ${B} AND exam != '' ORDER BY exam`, ...ba)).map(r => r.exam), levels: QLEVELS,
-                   banks: Object.fromEntries((await qa("SELECT bank, COUNT(*) AS n FROM questions WHERE COALESCE(hidden,0)=0 GROUP BY bank")).map(r => [r.bank, Number(r.n)])),
-                   pyq_counts: BANKS.includes(req.query.bank) ? await q1(`SELECT SUM(CASE WHEN year IS NOT NULL OR COALESCE(exam,'') != '' THEN 1 ELSE 0 END) AS pyq,
-                     SUM(CASE WHEN year IS NULL AND COALESCE(exam,'') = '' THEN 1 ELSE 0 END) AS practice FROM questions WHERE bank=? AND COALESCE(hidden,0)=0`, req.query.bank) : null };
+                   exams: (await qa(`SELECT DISTINCT exam FROM questions WHERE ${B} AND exam != '' ORDER BY exam`, ...ba)).map(r => r.exam), levels: QLEVELS, level_names: SYL.LEVEL_NAMES,
+                   banks: await bankCounts(),
+                   pyq_counts: bkw ? await q1(`SELECT SUM(CASE WHEN year IS NOT NULL OR COALESCE(exam,'') != '' THEN 1 ELSE 0 END) AS pyq,
+                     SUM(CASE WHEN year IS NULL AND COALESCE(exam,'') = '' THEN 1 ELSE 0 END) AS practice FROM questions WHERE ${bkw.w} AND COALESCE(hidden,0)=0 AND tpl_id IS NULL`, ...bkw.a) : null };
   return { rows, facets, offset, limit, matching: (await q1(`SELECT COUNT(*) AS n FROM questions WHERE ${w}`, ...args)).n, total: (await q1("SELECT COUNT(*) AS n FROM questions WHERE COALESCE(hidden,0)<>2")).n };   // not counting questions a bank clear kept only for old tests
 }));
 // change level (or exam) for many questions at once: either the ticked ids, or everything matching the filters
@@ -612,6 +644,8 @@ app.post("/api/questions/bulk", auth, central, wrap(async req => {
   const set = req.body.set || {}, cols = [], vals = [];
   if (set.difficulty != null) { QLEVELS.includes(set.difficulty) || bad("Unknown level."); cols.push("difficulty=?"); vals.push(set.difficulty); }
   if (set.exam != null) { cols.push("exam=?"); vals.push(str(set.exam, 40)); }
+  // the NEET tag goes only on Physics and Chemistry (Botany and Zoology are always NEET)
+  if (set.neet != null) { cols.push("neet=CASE WHEN lower(subject) IN ('botany','zoology','biology') THEN 1 WHEN lower(subject) IN ('physics','chemistry') THEN ? ELSE COALESCE(neet,0) END"); vals.push(yes(set.neet) ? 1 : 0); }
   if (!cols.length) bad("Nothing to change.");
   if (Array.isArray(req.body.ids)) {
     const ids = req.body.ids.map(Number).filter(Boolean).slice(0, 5000);
@@ -619,13 +653,16 @@ app.post("/api/questions/bulk", auth, central, wrap(async req => {
     let changes = 0;
     await tx(async () => { for (let i = 0; i < ids.length; i += 500) { const part = ids.slice(i, i + 500);
       changes += (await run(`UPDATE questions SET ${cols.join(", ")} WHERE id IN (${part.map(() => "?").join(",")})`, ...vals, ...part)).changes; } });
+    await keepAdvancedLevels();
     return { changed: changes };
   }
   const f = req.body.filter || {};
   const NARROW = ["bank", "qstyle", "tpl", "chapter", "paper", "subject", "topic", "qtype", "difficulty", "exam", "year", "ids", "pyq", "unused_for", "q"];
   if (!NARROW.some(k => f[k] != null && String(f[k]).trim() !== "")) bad("Choose a filter first, so the whole bank isn't changed by mistake.");
   const { w, args } = questionFilter(f);
-  return { changed: (await run(`UPDATE questions SET ${cols.join(", ")} WHERE ${w}`, ...vals, ...args)).changes };
+  const changed = (await run(`UPDATE questions SET ${cols.join(", ")} WHERE ${w}`, ...vals, ...args)).changes;
+  await keepAdvancedLevels();
+  return { changed };
 }));
 // duplicate finder: same or nearly the same question text (maths, spacing and HTML ignored)
 function qWords(html) {
@@ -675,8 +712,9 @@ app.get("/api/questions/:id", auth, admin, wrap(async req => {
 async function storeQuestionImage(q) { if (/^data:image\/(png|jpeg|webp);base64,/.test(q.image)) q.image = await saveImage(q.image); return q; }
 app.post("/api/questions", auth, central, wrap(async req => {
   const q = await storeQuestionImage(cleanQuestion(req.body || {}));
-  return { id: await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, q.subject, q.chapter, q.topic, q.qtype, q.difficulty, q.text, q.image, q.options, q.answer, q.solution, req.user.id, q.fmt, q.source, q.exam, q.bank, q.qstyle) };
+  await placeInList([q]);
+  return { id: await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, neet)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, q.subject, q.chapter, q.topic, q.qtype, q.difficulty, q.text, q.image, q.options, q.answer, q.solution, req.user.id, q.fmt, q.source, q.exam, q.bank, q.qstyle, q.neet) };
 }));
 // a picture for a question (Word upload): kept once, answered with its short link
 app.post("/api/images", auth, central, wrap(async req => ({ url: await saveImage((req.body || {}).data) })));
@@ -687,24 +725,145 @@ app.post("/api/questions/upload", auth, central, wrap(async req => {
   const errors = [], clean = [];
   list.forEach((b, i) => { try { clean.push(cleanQuestion(b)); } catch (e) { errors.push({ row: (b && b.row) || i + 1, error: e.message }); } });
   if (errors.length) return { ok: false, errors };
+  await placeInList(clean);
   for (const q of clean) await storeQuestionImage(q);
   const ids = await tx(async () => {
     const out = [];
-    for (const q of clean) out.push(await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, q.subject, q.chapter, q.topic, q.qtype, q.difficulty, q.text, q.image, q.options, q.answer, q.solution, req.user.id, q.fmt, q.source, q.exam, q.bank, q.qstyle));
+    for (const q of clean) out.push(await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, neet)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, q.subject, q.chapter, q.topic, q.qtype, q.difficulty, q.text, q.image, q.options, q.answer, q.solution, req.user.id, q.fmt, q.source, q.exam, q.bank, q.qstyle, q.neet));
     return out;
   });
   return { ok: true, ids };
 }));
 app.put("/api/questions/:id", auth, central, wrap(async req => {
   const q = await storeQuestionImage(cleanQuestion(req.body || {}));
-  await run(`UPDATE questions SET subject=?, chapter=?, topic=?, qtype=?, difficulty=?, text=?, image=?, options=?, answer=?, solution=?, fmt=?, source=?, exam=?, bank=?, qstyle=? WHERE id=?`,
-    q.subject, q.chapter, q.topic, q.qtype, q.difficulty, q.text, q.image, q.options, q.answer, q.solution, q.fmt, q.source, q.exam, q.bank, q.qstyle, req.params.id);
+  await placeInList([q]);
+  await run(`UPDATE questions SET subject=?, chapter=?, topic=?, qtype=?, difficulty=?, text=?, image=?, options=?, answer=?, solution=?, fmt=?, source=?, exam=?, bank=?, qstyle=?, neet=? WHERE id=?`,
+    q.subject, q.chapter, q.topic, q.qtype, q.difficulty, q.text, q.image, q.options, q.answer, q.solution, q.fmt, q.source, q.exam, q.bank, q.qstyle, q.neet, req.params.id);
   return { ok: true };
 }));
 app.delete("/api/questions/:id", auth, central, wrap(async req => {
   if (await q1("SELECT 1 AS x FROM test_questions WHERE question_id=?", req.params.id)) bad("This question is used in a test, so it can't be deleted.");
   await run("DELETE FROM questions WHERE id=?", req.params.id); return { ok: true };
+}));
+
+// ------------------------------------------------------------------ chapters and subtopics (the central team's own list)
+// The list starts as syllabus.js; once the central team changes anything it is kept in settings ("syllabus").
+async function getSyllabus() {
+  const r = await q1("SELECT value FROM settings WHERE key='syllabus'");
+  if (r) { try { return SYL.cleanSyllabus(JSON.parse(r.value)); } catch (e) { /* broken: start list */ } }
+  return SYL.defaultSyllabus();
+}
+async function saveSyllabus(s) {
+  const v = JSON.stringify(SYL.cleanSyllabus(s));
+  if (await q1("SELECT key FROM settings WHERE key='syllabus'")) await run("UPDATE settings SET value=? WHERE key='syllabus'", v);
+  else await run("INSERT INTO settings (key, value) VALUES ('syllabus', ?)", v);
+}
+// a saved question uses the list's own spelling of its chapter and subtopic (case and spaces may differ in an upload)
+async function placeInList(qs, syl) {
+  syl = syl || await getSyllabus();
+  for (const q of qs) {
+    const m = SYL.matchPlace(syl, q.subject, q.chapter, q.topic);
+    if (m.subject) q.subject = m.subject;
+    if (m.chapter) q.chapter = m.chapter;
+    if (m.topic) q.topic = m.topic;
+  }
+  return qs;
+}
+app.get("/api/syllabus", auth, admin, wrap(async () => {
+  const syl = await getSyllabus();
+  const counts = await qa(`SELECT subject, COALESCE(chapter,'') AS chapter, COALESCE(topic,'') AS topic, COUNT(*) AS n FROM questions
+     WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL GROUP BY subject, COALESCE(chapter,''), COALESCE(topic,'')`);
+  const gens = await qa(`SELECT subject, COALESCE(chapter,'') AS chapter, COALESCE(topic,'') AS topic, COUNT(*) AS n FROM templates
+     WHERE COALESCE(hidden,0)=0 GROUP BY subject, COALESCE(chapter,''), COALESCE(topic,'')`);
+  return { syllabus: syl, levels: QLEVELS.map(id => ({ id, name: SYL.LEVEL_NAMES[id], note: SYL.LEVEL_NOTES[id] })), counts, gens,
+    changed: !!(await q1("SELECT 1 AS x FROM settings WHERE key='syllabus'")) };
+}));
+// one change to the list: add, rename, delete or move a subject, chapter or subtopic.
+// Renaming changes the questions and generators tagged with the old name. Deleting moves them to the chapter / subtopic chosen,
+// or leaves them without one ("untagged"); no question is ever deleted here.
+app.post("/api/syllabus", auth, central, wrap(async req => {
+  const b = req.body || {}, syl = await getSyllabus();
+  const name = str(b.name, 120).trim().replace(/\s+/g, " ");
+  const subjKey = Object.keys(syl).find(k => k.toLowerCase() === str(b.subject, 40).trim().toLowerCase());
+  const chList = subjKey ? syl[subjKey] : null;
+  const chapter = chList && b.chapter != null ? chList.find(c => c.chapter === b.chapter) : null;
+  const topicIdx = chapter && b.topic != null ? chapter.topics.indexOf(b.topic) : -1;
+  const needSubj = () => chList || bad("That subject is not in the list.");
+  const needCh = () => (needSubj(), chapter || bad("That chapter is not in the list. Reload the page."));
+  const needTp = () => (needCh(), topicIdx >= 0 || bad("That subtopic is not in the list. Reload the page."));
+  const needName = () => name || bad("Type a name.");
+  const clash = (list, n, except) => list.some(x => x.toLowerCase() === n.toLowerCase() && x !== except) && bad(`"${n}" is already in the list.`);
+  // questions and generators of one subject (any spelling of it)
+  const subjSql = "lower(subject)=?", sk = subjKey ? subjKey.toLowerCase() : "";
+  let detail = "", moved = 0;
+  const both = async (sql, ...a) => { let n = 0; for (const t of ["questions", "templates"]) n += (await run(sql.replace("{T}", t), ...a)).changes; return n; };
+  await tx(async () => {
+    switch (b.op) {
+      case "add-subject": {
+        needName(); clash(Object.keys(syl), name); syl[name.slice(0, 40)] = []; detail = `subject ${name}`; break;
+      }
+      case "delete-subject": {
+        needSubj(); if (chList.length) bad("Delete its chapters first."); delete syl[subjKey]; detail = `subject ${subjKey}`; break;
+      }
+      case "add-chapter": {
+        needSubj(); needName(); clash(chList.map(c => c.chapter), name);
+        const at = b.after != null ? chList.findIndex(c => c.chapter === b.after) + 1 : chList.length;
+        chList.splice(at > 0 ? at : chList.length, 0, { chapter: name, topics: [] }); detail = `${subjKey} chapter ${name}`; break;
+      }
+      case "add-topic": {
+        needCh(); needName(); clash(chapter.topics, name);
+        const at = b.after != null ? chapter.topics.indexOf(b.after) + 1 : chapter.topics.length;
+        chapter.topics.splice(at > 0 ? at : chapter.topics.length, 0, name); detail = `${subjKey} / ${chapter.chapter}: subtopic ${name}`; break;
+      }
+      case "rename-chapter": {
+        needCh(); needName(); clash(chList.map(c => c.chapter), name, chapter.chapter);
+        moved = await both(`UPDATE {T} SET chapter=? WHERE ${subjSql} AND chapter=?`, name, sk, chapter.chapter);
+        detail = `${subjKey} chapter ${chapter.chapter} -> ${name}`; chapter.chapter = name; break;
+      }
+      case "rename-topic": {
+        needTp(); needName(); clash(chapter.topics, name, b.topic);
+        moved = await both(`UPDATE {T} SET topic=? WHERE ${subjSql} AND chapter=? AND topic=?`, name, sk, chapter.chapter, b.topic);
+        detail = `${subjKey} / ${chapter.chapter}: subtopic ${b.topic} -> ${name}`; chapter.topics[topicIdx] = name; break;
+      }
+      case "move-chapter": case "move-topic": {
+        const list = b.op === "move-chapter" ? (needCh(), chList) : (needTp(), chapter.topics);
+        const i = b.op === "move-chapter" ? chList.indexOf(chapter) : topicIdx, j = i + (b.dir === "up" ? -1 : 1);
+        if (j >= 0 && j < list.length) [list[i], list[j]] = [list[j], list[i]];
+        break;
+      }
+      case "delete-chapter": case "delete-topic": {
+        const isCh = b.op === "delete-chapter";
+        isCh ? needCh() : needTp();
+        // where its questions go: another chapter (and subtopic) of the same subject, or nowhere
+        let to = null;
+        if (b.move_to && b.move_to.chapter) {
+          const dc = chList.find(c => c.chapter === b.move_to.chapter && c !== (isCh ? chapter : null));
+          if (!dc) bad("Choose a chapter that stays in the list.");
+          const dt = b.move_to.topic ? dc.topics.find(t => t === b.move_to.topic && !(dc === chapter && t === b.topic)) : "";
+          if (b.move_to.topic && !dt) bad("Choose a subtopic that stays in the list.");
+          to = { chapter: dc.chapter, topic: dt || "" };
+        }
+        if (isCh) {
+          moved = to ? await both(`UPDATE {T} SET chapter=?, topic=? WHERE ${subjSql} AND chapter=?`, to.chapter, to.topic, sk, chapter.chapter)
+            : await both(`UPDATE {T} SET chapter='', topic='' WHERE ${subjSql} AND chapter=?`, sk, chapter.chapter);
+          chList.splice(chList.indexOf(chapter), 1);
+          detail = `${subjKey} chapter ${chapter.chapter}`;
+        } else {
+          moved = to ? await both(`UPDATE {T} SET chapter=?, topic=? WHERE ${subjSql} AND chapter=? AND topic=?`, to.chapter, to.topic, sk, chapter.chapter, b.topic)
+            : await both(`UPDATE {T} SET topic='' WHERE ${subjSql} AND chapter=? AND topic=?`, sk, chapter.chapter, b.topic);
+          chapter.topics.splice(topicIdx, 1);
+          detail = `${subjKey} / ${chapter.chapter}: subtopic ${b.topic}`;
+        }
+        detail += to ? `; ${moved} moved to ${to.chapter}${to.topic ? " / " + to.topic : ""}` : moved ? `; ${moved} left untagged` : "";
+        break;
+      }
+      default: bad("Unknown change.");
+    }
+    await saveSyllabus(syl);
+  });
+  if (!/^move-/.test(b.op)) await audit(req, "chapter list: " + b.op.replace("-", " "), detail);
+  return { ok: true, moved, syllabus: await getSyllabus() };
 }));
 
 // ------------------------------------------------------------------ ready-made question sets shipped with the app (bank/*.json.gz)
@@ -734,7 +893,7 @@ app.post("/api/packs/:id/load", auth, central, wrap(async req => {
   await tx(async () => {
     for (let i = 0; i < todo.length; i += 150) {
       const chunk = todo.slice(i, i + 150), args = [];
-      for (const q of chunk) args.push(q.subject, q.chapter, q.topic || "", q.qtype, levelOf(q.difficulty), q.text, "", "[]", q.answer, q.solution || "", req.user.id, "html", q.source || "", p.prefix + q.ref, q.year || null, q.exam || p.exam);
+      for (const q of chunk) args.push(q.subject, q.chapter, q.topic || "", q.qtype, SYL.fixLevel(q.difficulty, q.qtype, q.qstyle), q.text, "", "[]", q.answer, q.solution || "", req.user.id, "html", q.source || "", p.prefix + q.ref, q.year || null, q.exam || p.exam);
       await run(`INSERT INTO questions (${COLS.join(", ")}) VALUES ${chunk.map(() => "(" + COLS.map(() => "?").join(",") + ")").join(",")}`, ...args);
     }
     // questions added before the Exam field existed get it now
@@ -928,7 +1087,7 @@ app.post("/api/tests/:id/import", auth, central, wrap(async req => {
         }
         const bankAns = sec.options === "1234" && /^[1-4]+$/.test(p.answer) ? [...p.answer].map(d => "ABCD"[d - 1]).join("") : p.answer;
         const id = await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, ref, exam, hidden, bank)
-                                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'portal')`, cap1(sec.subject), "", "", sec.qtype, "Medium", tag(p.img, p.w), "", "[]", bankAns,
+                                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'portal')`, cap1(sec.subject), "", "", sec.qtype, sec.qtype === "multi" ? "L4" : "L2", tag(p.img, p.w), "", "[]", bankAns,
                                  p.sol ? tag(p.sol, p.sw) : "", req.user.id, "html", label, ref, "", hidden);
         await run("DELETE FROM test_questions WHERE test_id=? AND qno=?", t.id, qno);
         await run("INSERT INTO test_questions (test_id, qno, question_id) VALUES (?,?,?)", t.id, qno, id);
@@ -1749,7 +1908,7 @@ function cleanTemplate(b, isNew) {
   if (image && !/^data:image\/(png|jpeg|webp);base64,/.test(image) && !/^\/qimg\/[0-9a-f]+\.(webp|jpg|png)$/.test(image)) bad("Picture must be PNG, JPG or WEBP.");
   return { spec, image, title: str(b.title, 120).trim() || bad("Give the template a short name, e.g. Projectile – maximum height."),
     subject: str(b.subject, 40) || bad("Choose a subject."), chapter: str(b.chapter, 120), topic: str(b.topic, 120), qtype,
-    difficulty: QLEVELS.includes(b.difficulty) ? b.difficulty : "Medium" };
+    difficulty: SYL.fixLevel(b.difficulty, qtype, "") };
 }
 const tplOut = r => Object.assign(r, { spec: JSON.parse(r.spec || "{}") });
 // how many different versions a generator can make takes real work, so it is worked out once per edit and kept with the generator
@@ -1791,8 +1950,19 @@ app.get("/api/templates", auth, admin, wrap(async req => {
   return { rows, chapters };
 }));
 // every chapter and subtopic in the question banks (generators use the same names)
-app.get("/api/bank-topics", auth, admin, wrap(async () => ({ rows: await qa(`SELECT subject, chapter, COALESCE(topic,'') AS topic, COUNT(*) AS n FROM questions
-  WHERE tpl_id IS NULL AND COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter, COALESCE(topic,'') ORDER BY subject, chapter, topic`) })));
+// the chapter list comes first, in its order (with 0 where the bank has none yet); names only in the bank follow
+app.get("/api/bank-topics", auth, admin, wrap(async () => {
+  const have = await qa(`SELECT subject, chapter, COALESCE(topic,'') AS topic, COUNT(*) AS n FROM questions
+  WHERE tpl_id IS NULL AND COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter, COALESCE(topic,'') ORDER BY subject, chapter, topic`);
+  const key = (s, c, t) => [s, c, t].map(x => String(x || "").toLowerCase().trim()).join("|"), got = new Map(have.map(r => [key(r.subject, r.chapter, r.topic), r]));
+  const rows = [], seen = new Set(), syl = await getSyllabus();
+  for (const [subject, chs] of Object.entries(syl)) for (const c of chs) for (const t of ["", ...c.topics]) {
+    const k = key(subject, c.chapter, t), r = got.get(k); seen.add(k);
+    if (t || r) rows.push({ subject, chapter: c.chapter, topic: t, n: r ? Number(r.n) : 0 });
+  }
+  for (const r of have) if (!seen.has(key(r.subject, r.chapter, r.topic))) rows.push(r);
+  return { rows };
+}));
 app.get("/api/templates/:id", auth, admin, wrap(async req => tplOut((await q1("SELECT * FROM templates WHERE id=?", req.params.id)) || bad("Not found."))));
 async function storeTplImage(t) { if (/^data:image\/(png|jpeg|webp);base64,/.test(t.image)) t.image = await saveImage(t.image); return t; }
 // the same generator must not be saved twice (e.g. one Word file uploaded twice)
@@ -1917,12 +2087,13 @@ app.get("/api/tests/:id/repeat", auth, admin, wrap(async req => {
   });
   return { rows: out, papers: (await batchPapers(t)).map(p => p.code) };
 }));
-// ------------------------------------------------------------------ paper creator: a whole paper from chosen chapters / subtopics and an Easy-Medium-Difficult count per section
+// ------------------------------------------------------------------ paper creator: a whole paper from chosen chapters / subtopics and a count per level (L1-L5) per section
 // Bank questions and generator versions are mixed; generator versions get numbers these batches have not had and go into the bank only when the paper is saved.
-const AP_LEVEL_ALIASES = { Easy: ["Easy", "Basic"], Medium: ["Medium"], Difficult: ["Difficult", "Hard", "Very hard"] };
+const AP_LEVEL_ALIASES = Object.fromEntries(QLEVELS.map(l => [l, [l]]));
 const AP_BANK_TYPES = { single: ["single"], multi: ["multi"], integer: ["integer"], decimal: ["decimal", "integer"] };
 const AP_GEN_TYPES = { single: ["single"], multi: [], integer: ["integer"], decimal: ["decimal", "integer"] };
-const AP_NEXT_LEVEL = { Easy: ["Medium", "Difficult"], Medium: ["Easy", "Difficult"], Difficult: ["Medium", "Easy"] };
+// when a level runs short, the nearest levels are tried (staying on the same side of Main / Advanced first)
+const AP_NEXT_LEVEL = { L1: ["L2", "L3", "L4", "L5"], L2: ["L3", "L1", "L4", "L5"], L3: ["L2", "L4", "L1", "L5"], L4: ["L5", "L3", "L2", "L1"], L5: ["L4", "L3", "L2", "L1"] };
 // a section's name tells its style: "paragraph" sections take paragraph questions, "matching" sections match-the-column ones first
 const apStyle = sec => (/paragraph/i.test(sec.name) ? "paragraph" : /match/i.test(sec.name) ? "matrix" : "");
 const apShuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -1959,13 +2130,13 @@ function apSections(t) {
 }
 async function apLinks(t) { return Object.fromEntries((await qa("SELECT qno, question_id FROM test_questions WHERE test_id=?", t.id)).map(r => [r.qno, r.question_id])); }
 
-// what can be chosen: every chapter and subtopic with its Easy / Medium / Difficult counts in the bank and among the generators
+// what can be chosen: every chapter and subtopic with its counts per level in the bank and among the generators
 app.get("/api/tests/:id/autopaper", auth, central, wrap(async req => {
   const t = await visibleTest(req.user, req.params.id);
   const sections = apSections(t), links = await apLinks(t);
   sections.forEach(s => (s.picked = s.qnos.filter(q => links[q]).length));
   const bw = ["COALESCE(hidden,0)=0", "tpl_id IS NULL", "chapter != ''"], ba = [];
-  if (BANKS.includes(req.query.bank)) { bw.push("bank=?"); ba.push(req.query.bank); }
+  const bkw = bankWhere(req.query.bank); if (bkw) { bw.push(bkw.w); ba.push(...bkw.a); }
   if (req.query.pyq === "1") bw.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
   if (req.query.pyq === "0") bw.push("(year IS NULL AND COALESCE(exam,'') = '')");
   const bank = await qa(`SELECT subject, chapter, COALESCE(topic,'') AS topic, qtype, difficulty, COALESCE(qstyle,'') AS qstyle, COUNT(*) AS n FROM questions
@@ -2014,7 +2185,7 @@ async function apPlanner(t, opts) {
     const types = AP_BANK_TYPES[sec.qtype] || [sec.qtype], lv = AP_LEVEL_ALIASES[level];
     w.push(`qtype IN (${types.map(() => "?").join(",")})`, `difficulty IN (${lv.map(() => "?").join(",")})`); a.push(...types, ...lv);
     if (style) { w.push("COALESCE(qstyle,'')=?"); a.push(style); } else w.push("COALESCE(qstyle,'')<>'paragraph'");
-    if (BANKS.includes(opts.bank)) { w.push("bank=?"); a.push(opts.bank); }
+    const bkw = bankWhere(opts.bank); if (bkw) { w.push(bkw.w); a.push(...bkw.a); }
     if (opts.pyq === "1") w.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
     if (opts.pyq === "0") w.push("(year IS NULL AND COALESCE(exam,'') = '')");
     const rows = (await qa(`SELECT id FROM questions WHERE ${w.join(" AND ")} ORDER BY RANDOM() LIMIT 400`, ...a)).map(r => r.id).filter(id => !batchUsed.has(id));
@@ -2107,7 +2278,7 @@ app.post("/api/tests/:id/autopaper/preview", auth, central, wrap(async req => {
     if (!scopes.length) { notes.push(`${sec.name}: no chapters chosen for ${titleWord(sec.subject)}, so it was left as it was.`); continue; }
     const want = opts.levels[sec.si] || {};
     const total = QLEVELS.reduce((a, l) => a + (want[l] || 0), 0);
-    if (total !== target.length) bad(`${sec.name}: Easy + Medium + Difficult must add up to ${target.length} (now ${total}).`);
+    if (total !== target.length) bad(`${sec.name}: the five level counts must add up to ${target.length} (now ${total}).`);
     const levels = QLEVELS.flatMap(l => Array(want[l] || 0).fill(l));
     if (opts.order !== "easyfirst") apShuffle(levels);
     // which slots take generator versions
@@ -2347,7 +2518,7 @@ app.post("/api/my/practice/:id/submit", auth, wrap(async req => {
   return { ok: true };
 }));
 
-// ---- adaptive practice: one question at a time; every subtopic keeps its own level (Easy, Medium, Difficult), which moves with the student's answers.
+// ---- adaptive practice: one question at a time; every subtopic keeps its own level (L1 to L5), which moves with the student's answers.
 // Two right in a row on a subtopic (each within 3 minutes) moves it up a level; a wrong answer or a skip moves it down.
 // A missed generator question comes back two questions later with new numbers; a missed bank question brings a generator question on the same subtopic.
 // A few subtopics are worked at a time, weakest first, so each one gets enough turns for its level to move.
@@ -2356,11 +2527,15 @@ const AD_TIME_CAP = 10 * 60e3;    // time on one question is counted up to this 
 const AD_RETRY_GAP = 2;           // other questions before a missed one comes back
 const AD_ACTIVE = 3;              // subtopics worked at the same time
 const AD_TURNS = 4;               // questions on one subtopic before the next subtopic takes its place
-const AD_TRY = { Easy: ["Easy", "Medium", "Difficult"], Medium: ["Medium", "Easy", "Difficult"], Difficult: ["Difficult", "Medium", "Easy"] };
-const adIdx = l => Math.max(0, QLEVELS.indexOf(l));
+const AD_TRY = Object.fromEntries(QLEVELS.map(l => [l, [l, ...AP_NEXT_LEVEL[l]]]));
+AD_TRY.Medium = AD_TRY.L2;   // a level saved under an older name
+const adIdx = l => Math.max(0, QLEVELS.indexOf(levelOf(l)));
 const adKey = (subject, chapter, topic) => `${subject}\u0001${chapter}\u0001${topic || ""}`;
 const adSplit = k => { const [subject, chapter, topic] = String(k).split("\u0001"); return { subject, chapter, topic: topic || "" }; };
-const adState = p => { try { const s = JSON.parse(p.adapt || "{}"); return s && typeof s === "object" ? s : {}; } catch (e) { return {}; } };
+// a practice saved before the five levels keeps working: its Easy / Medium / Difficult read as L1 / L2 / L3
+const adState = p => { try { const s = JSON.parse(p.adapt || "{}"); if (!s || typeof s !== "object") return {};
+  for (const v of Object.values(s.lv || {})) if (v && typeof v === "object") { if (v.level) v.level = levelOf(v.level); if (v.start) v.start = levelOf(v.start); }
+  return s; } catch (e) { return {}; } };
 const adRand = a => a[Math.floor(Math.random() * a.length)];
 // questions a student may practise: answer known, a type practice can mark, not a passage question, not in a paper that is still to be written
 const AD_Q_OK = `COALESCE(questions.hidden,0)=0 AND questions.answer != '' AND questions.qtype IN ('single','integer','decimal') AND COALESCE(questions.qstyle,'')<>'paragraph'
@@ -2384,9 +2559,10 @@ function adStartLevel(h, k) {
   if (h.levels.has(k)) return h.levels.get(k);   // carry on where the last adaptive practice left this subtopic
   const { subject, chapter } = adSplit(k), t = h.acc.get("t\u0001" + k);
   const c = t && t.n >= 3 ? t : h.acc.get(`c\u0001${subject}\u0001${chapter}`);
-  if (!c || c.n < 3) return "Medium";
+  // a new subtopic starts at Main Standard; test results can start it a level lower or higher (Advanced levels are reached by answering well)
+  if (!c || c.n < 3) return "L2";
   const pc = c.r / c.n;
-  return pc < 0.5 ? "Easy" : pc > 0.8 ? "Difficult" : "Medium";
+  return pc < 0.5 ? "L1" : pc > 0.8 ? "L3" : "L2";
 }
 // everything the chosen chapters offer: bank questions and generators, each with its subtopic and level
 async function adPools(st) {
@@ -2467,7 +2643,7 @@ async function adNext(p, st, studentId) {
   // weighted: a subtopic with misses or a low level comes up more; the same one is not asked three times running
   const last2 = st.log.slice(-2).map(l => l.k), repeat = last2.length === 2 && last2[0] === last2[1] ? last2[0] : null;
   const order = st.active.filter(k => k !== repeat || st.active.length === 1)
-    .map(k => ({ k, w: 1 + 2 * st.lv[k].wrong + (2 - adIdx(st.lv[k].level)) + (k === last2[1] ? -0.5 : 0) }))
+    .map(k => ({ k, w: 1 + 2 * st.lv[k].wrong + (QLEVELS.length - 1 - adIdx(st.lv[k].level)) / 2 + (k === last2[1] ? -0.5 : 0) }))
     .map(x => ({ k: x.k, r: Math.pow(Math.random(), 1 / Math.max(0.25, x.w)) })).sort((x, y) => y.r - x.r).map(x => x.k);
   if (repeat && st.active.length > 1) order.push(repeat);
   for (const k of [...order, ...[...topics].filter(k => !dead.has(k) && !order.includes(k))]) {
@@ -2878,13 +3054,35 @@ app.use("/api", (req, res) => res.status(404).json({ error: "Not found." }));
 app.get("*", (req, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
 
 // ------------------------------------------------------------------ start
+// Dec 2026: Easy / Medium / Difficult become levels L1-L5, the JEE Advanced bank becomes a filter (level 4-5) over the JEE Main bank,
+// and NEET Physics/Chemistry questions move into the JEE Main bank with a NEET tag (Botany/Zoology stay in the NEET bank).
+async function moveToFiveLevels() {
+  for (const t of ["questions", "templates"])
+    for (const r of await qa(`SELECT DISTINCT COALESCE(difficulty,'') AS d FROM ${t}`))
+      if (levelOf(r.d) !== r.d) await run(`UPDATE ${t} SET difficulty=? WHERE COALESCE(difficulty,'')=?`, levelOf(r.d), r.d);
+  await keepAdvancedLevels();
+  await run("UPDATE questions SET bank='neet', neet=1 WHERE lower(subject) IN ('botany','zoology','biology') AND bank<>'neet'");
+  await run("UPDATE questions SET neet=1 WHERE bank='neet' AND COALESCE(neet,0)=0");
+  await run("UPDATE questions SET bank='main' WHERE bank='adv' OR (bank='neet' AND lower(subject) NOT IN ('botany','zoology','biology'))");
+}
+// chapter and subtopic names spelt another way ("ORM-I", "Work, Power and Energy", "Newton_s") take the list's own name
+async function namesFromList() {
+  const syl = await getSyllabus();
+  for (const t of ["questions", "templates"])
+    for (const r of await qa(`SELECT DISTINCT subject, COALESCE(chapter,'') AS chapter, COALESCE(topic,'') AS topic FROM ${t} WHERE COALESCE(chapter,'')<>''`)) {
+      const m = SYL.matchPlace(syl, r.subject, r.chapter, r.topic);
+      const to = { subject: m.subject || r.subject, chapter: m.chapter || r.chapter, topic: m.topic || r.topic };
+      if (to.subject !== r.subject || to.chapter !== r.chapter || to.topic !== r.topic)
+        await run(`UPDATE ${t} SET subject=?, chapter=?, topic=? WHERE subject=? AND COALESCE(chapter,'')=? AND COALESCE(topic,'')=?`, to.subject, to.chapter, to.topic, r.subject, r.chapter, r.topic);
+    }
+}
 (async () => {
   const opened = await openDatabase(process.env, __dirname);
   db = opened.db; DATA_DIR = opened.dataDir; TEMP_STORAGE = opened.temporary;
   ({ q1, qa, run, insert, tx } = db);
-  // questions saved with the old level names move to Easy / Medium / Difficult
-  for (const [from, to] of Object.entries(LEVEL_MAP)) await run("UPDATE questions SET difficulty=? WHERE difficulty=?", to, from);
-  await sortBanks(); // questions from before the three banks get one
+  await sortBanks(); // questions from before the banks get one
+  await moveToFiveLevels();
+  await namesFromList();
   // exits only warn by default: tests made while auto-submit was the default no longer submit
   // four Physics chapter names came in with stray underscores (Newton_s, " _ " for "&")
   if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.chapter-names-1'"))) {

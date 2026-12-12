@@ -160,7 +160,9 @@ svg.trend .dot.end { fill: var(--gold); stroke: var(--gold) }
 .qc-sol { flex-basis: 100%; order: 10; min-width: 0; }
 .qc-sol summary { cursor: pointer; color: var(--navy); font-weight: 600; }
 .pager { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; }
-.pill.lv1 { background: var(--ok-soft); color: var(--ok); } .pill.lv2 { background: var(--sunk); color: var(--fg); } .pill.lv3 { background: var(--bad-soft); color: var(--bad); }
+.pill.lv1 { background: var(--ok-soft); color: var(--ok); } .pill.lv2 { background: var(--sunk); color: var(--fg); } .pill.lv3 { background: var(--warn-soft); color: var(--warn); }
+.pill.lv4 { background: var(--navy); color: var(--on-navy); } .pill.lv5 { background: var(--bad-soft); color: var(--bad); }
+.pill.neet { background: var(--gold-soft); color: var(--fg); border: 1px solid var(--gold) }
 .rich .passage { background: var(--sunk); border-left: 3px solid var(--gold); border-radius: 4px; padding: 8px 10px; margin-bottom: 8px; }
 @media (max-width: 600px) { .mp-pop { position: fixed; left: 16px; right: 16px; top: auto; width: auto; margin-top: 4px; } }
 
@@ -1122,7 +1124,8 @@ tr.muted td{opacity:.6}
 .ap-top .ap-name { font-weight: 400 }
 .ap-counts { display: inline-flex; gap: 4px; flex-wrap: wrap }
 .ap-c { padding: 0 6px; border-radius: 999px; font-variant-numeric: tabular-nums; white-space: nowrap }
-.ap-c.lv1 { background: var(--ok-soft); color: var(--ok) } .ap-c.lv2 { background: var(--sunk); color: var(--fg); border: 1px solid var(--line) } .ap-c.lv3 { background: var(--bad-soft); color: var(--bad) }
+.ap-c.lv1 { background: var(--ok-soft); color: var(--ok) } .ap-c.lv2 { background: var(--sunk); color: var(--fg); border: 1px solid var(--line) } .ap-c.lv3 { background: var(--warn-soft); color: var(--warn) }
+.ap-c.lv4 { background: var(--navy); color: var(--on-navy) } .ap-c.lv5 { background: var(--bad-soft); color: var(--bad) }
 .ap-table td, .ap-table th { vertical-align: top }
 .ap-num { width: 70px }
 .ap-notes { background: var(--warn-soft); color: var(--fg); border-left: 4px solid var(--warn); border-radius: 6px; padding: 10px 14px }
@@ -1150,4 +1153,15 @@ tr.muted td{opacity:.6}
 .pa-t, .pa-lv { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); white-space: nowrap }
 .pa-lvs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center }
 .pa-t i, .pa-lv i { width: 8px; height: 8px; border-radius: 50% }
-.pa-t i.lv1, .pa-lv i.lv1 { background: var(--ok) } .pa-t i.lv2, .pa-lv i.lv2 { background: var(--gold) } .pa-t i.lv3, .pa-lv i.lv3 { background: var(--bad) }
+.pa-t i.lv1, .pa-lv i.lv1 { background: var(--ok) } .pa-t i.lv2, .pa-lv i.lv2 { background: var(--gold) } .pa-t i.lv3, .pa-lv i.lv3 { background: var(--warn) }
+.pa-t i.lv4, .pa-lv i.lv4 { background: var(--navy) } .pa-t i.lv5, .pa-lv i.lv5 { background: var(--bad) }
+/* chapters and subtopics page */
+.sy-list { display: grid; gap: 6px }
+.sy-ch { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; background: var(--card, transparent) }
+.sy-ch summary { cursor: pointer; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap }
+.sy-no { display: inline-block; min-width: 1.8em; color: var(--muted); font-variant-numeric: tabular-nums }
+.sy-tools { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 }
+.sy-tp { margin: 4px 0 0; padding-left: 1.6em; display: grid; gap: 2px }
+.sy-tp li { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center; padding: 2px 0; border-bottom: 1px dashed var(--line) }
+.sy-tp li .sy-tools { margin: 0 }
+.sy-tp li.hit > span:first-child { background: var(--warn-soft) }

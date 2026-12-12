@@ -55,6 +55,14 @@ If neither can keep data (for example Render's free plan with no database), the 
 
 **Starting a fresh question bank:** Question bank → **Clear bank**. Tick the banks, type CLEAR and your password. Questions students already had in a test or a practice are kept out of sight so old results and reviews still open; the rest are deleted, with pictures nothing uses any more. Generators are not touched. Download a backup first.
 
+## Question bank: chapters, subtopics and levels
+
+- **Chapters and subtopics** come from the institute's own list (Physics, Chemistry and Maths, Class 11 and 12). The starting list is in `syllabus.js`. The central team changes it under Question bank → **Chapters & subtopics**: add, rename, reorder or delete. Renaming moves the questions with it. Deleting never deletes a question: they move to the chapter or subtopic you choose, or stay with no chapter.
+- Uploads may spell a chapter loosely ("Work, Power and Energy", "Solution _ Colligative Properties") or use its short name ("ORM-I", "LCD"); the portal saves the list's own name.
+- **Five levels:** L1 Foundation, L2 Main Standard, L3 Main Tough (JEE Main), L4 Advanced Standard, L5 Advanced Tough (JEE Advanced). Every one-or-more-correct and paragraph question is at least L4. Older Easy / Medium / Difficult read as L1 / L2 / L3.
+- **Banks:** Physics, Chemistry and Maths are kept in the JEE Main bank. **JEE Advanced** shows its level 4 and 5 questions. **NEET** shows Physics and Chemistry questions with the NEET tag, plus the Botany and Zoology bank.
+- Upload columns (Excel, Word template or text): Subject, Chapter, Subtopic, Level (1 to 5), NEET (yes).
+
 ## Putting it online (Render)
 
 `render.yaml` sets everything up: the Starter plan ($7/month) and a 1 GB disk at `/var/data` holding the database file ($0.25/month).
@@ -81,6 +89,7 @@ The username defaults to the roll number. Empty passwords are generated, and the
 ## Files
 
 - `server.js`: the server, database and permissions
+- `syllabus.js`: the starting chapter and subtopic list and the five levels
 - `public/app.js`, `public/style.css`, `public/index.html`: the website
 - `public/vendor/omr_core.js`: OMR sheet layouts, reader and marking (shared by the server and browser)
 - `public/vendor/sheet_render.js`: prints the sheets

@@ -612,6 +612,21 @@ async function bankCounts() {
   for (const b of BANKS) { const k = bankWhere(b); out[b] = Number((await q1(`SELECT COUNT(*) AS n FROM questions WHERE ${k.w} AND COALESCE(hidden,0)=0 AND tpl_id IS NULL`, ...k.a)).n); }
   return out;
 }
+// generators shown in the question bank: each one is ONE entry (it makes new numbers every time it is used).
+// They sit in the JEE Main bank (and under JEE Advanced when level 4 or 5); never with past-year papers.
+async function bankGenerators(qy) {
+  const bank = qy.bank || "";
+  if (!["", "main", "adv"].includes(bank) || qy.pyq === "1" || qy.paper || qy.exam || qy.year || qy.ids || qy.tpl || qy.qstyle || qy.chapter === "__none" || qy.hidden === "1") return null;
+  const where = ["COALESCE(hidden,0)=0"], args = [];
+  const many = (k, col = k) => { const vals = String(qy[k] || "").split("|").map(v => v.trim()).filter(Boolean).slice(0, 200);
+    if (vals.length) { where.push(`${col} IN (${vals.map(() => "?").join(",")})`); args.push(...vals.map(v => (col.startsWith("lower(") ? str(v, 120).toLowerCase() : str(v, 120)))); } };
+  many("subject", "lower(subject)"); many("chapter"); many("topic"); many("qtype"); many("difficulty");
+  if (bank === "adv") where.push("difficulty IN ('L4','L5')");
+  if (qy.q) { where.push("(title LIKE ? OR topic LIKE ? OR chapter LIKE ? OR spec LIKE ?)"); const l = `%${str(qy.q, 60)}%`; args.push(l, l, l, l); }
+  const total = Number((await q1(`SELECT COUNT(*) AS n FROM templates WHERE ${where.join(" AND ")}`, ...args)).n);
+  const rows = total ? await qa(`SELECT id, title, subject, chapter, topic, qtype, difficulty, spec, image FROM templates WHERE ${where.join(" AND ")} ORDER BY subject, chapter, topic, title LIMIT 40`, ...args) : [];
+  return { total, rows: rows.map(r => Object.assign(tplOut(r), { difficulty: levelOf(r.difficulty) })) };
+}
 app.get("/api/questions", auth, admin, wrap(async req => {
   const { w, args } = questionFilter(req.query);
   const full = req.query.full === "1";
@@ -621,7 +636,7 @@ app.get("/api/questions", auth, admin, wrap(async req => {
                    FROM questions WHERE ${w} ORDER BY ${req.query.order === "random" ? "RANDOM()" : "subject, chapter, year DESC, id"} LIMIT ${limit} OFFSET ${offset}`, ...args);
   if (full) rows.forEach(r => (r.options = JSON.parse(r.options || "[]")));
   // lists for the filters, limited to the chosen bank (and past-year / practice) so every choice has questions behind it
-  const bw = ["COALESCE(hidden,0)=0"], ba = [];
+  const bw = ["COALESCE(hidden,0)=0", "tpl_id IS NULL"], ba = [];
   const bkw = bankWhere(req.query.bank); if (bkw) { bw.push(bkw.w); ba.push(...bkw.a); }
   if (req.query.pyq === "1") bw.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
   if (req.query.pyq === "0") bw.push("(year IS NULL AND COALESCE(exam,'') = '')");
@@ -637,7 +652,8 @@ app.get("/api/questions", auth, admin, wrap(async req => {
                    banks: await bankCounts(),
                    pyq_counts: bkw ? await q1(`SELECT SUM(CASE WHEN year IS NOT NULL OR COALESCE(exam,'') != '' THEN 1 ELSE 0 END) AS pyq,
                      SUM(CASE WHEN year IS NULL AND COALESCE(exam,'') = '' THEN 1 ELSE 0 END) AS practice FROM questions WHERE ${bkw.w} AND COALESCE(hidden,0)=0 AND tpl_id IS NULL`, ...bkw.a) : null };
-  return { rows, facets, offset, limit, matching: (await q1(`SELECT COUNT(*) AS n FROM questions WHERE ${w}`, ...args)).n, total: (await q1("SELECT COUNT(*) AS n FROM questions WHERE COALESCE(hidden,0)<>2")).n };   // not counting questions a bank clear kept only for old tests
+  const gens = req.query.gens === "1" && offset === 0 ? await bankGenerators(req.query) : null;
+  return { rows, facets, gens, offset, limit, matching: (await q1(`SELECT COUNT(*) AS n FROM questions WHERE ${w}`, ...args)).n, total: (await q1("SELECT COUNT(*) AS n FROM questions WHERE COALESCE(hidden,0)<>2")).n };   // not counting questions a bank clear kept only for old tests
 }));
 // change level (or exam) for many questions at once: either the ticked ids, or everything matching the filters
 app.post("/api/questions/bulk", auth, central, wrap(async req => {
@@ -1003,7 +1019,7 @@ async function saveCbt(id, b, sheet) {
 }
 app.post("/api/tests", auth, central, wrap(async req => { const r = await saveTest(req, null); await saveCbt(r.id, req.body || {}, req.body.sheet); return r; }));
 app.put("/api/tests/:id", auth, central, wrap(async req => { const r = await saveTest(req, Number(req.params.id)); await saveCbt(Number(req.params.id), req.body || {}, req.body.sheet); return r; }));
-app.delete("/api/tests/:id", auth, central, wrap(async req => { await run("DELETE FROM tests WHERE id=?", req.params.id); return { ok: true }; }));
+app.delete("/api/tests/:id", auth, central, wrap(async req => { await run("DELETE FROM tests WHERE id=?", req.params.id); pruneSoon(); return { ok: true }; }));
 app.get("/api/tests/:id", auth, admin, wrap(async req => {
   const t = await testRow(await visibleTest(req.user, req.params.id));
   t.layout = OMR.getLayout(t.sheet);
@@ -1032,7 +1048,7 @@ app.put("/api/tests/:id/key", auth, central, wrap(async req => {
 }));
 app.put("/api/tests/:id/questions", auth, central, wrap(async req => {
   const t = await visibleTest(req.user, req.params.id);
-  return tx(() => saveLinks(t, req.body.links || {}));
+  const out = await tx(() => saveLinks(t, req.body.links || {})); pruneSoon(); return out;
 }));
 // link bank questions to question numbers ({qno: question_id}) and fill the answer key from them
 async function saveLinks(t, links) {
@@ -1911,6 +1927,14 @@ function cleanTemplate(b, isNew) {
     difficulty: SYL.fixLevel(b.difficulty, qtype, "") };
 }
 const tplOut = r => Object.assign(r, { spec: JSON.parse(r.spec || "{}") });
+// a generator sits under a chapter and subtopic of the chapter list (the same list as the bank); it can't add its own
+async function placeFromList(t) {
+  const m = SYL.matchPlace(await getSyllabus(), t.subject, t.chapter, t.topic);
+  if (!m.subject) bad(`${t.subject || "This subject"} has no chapters in the chapter list yet. Add them under Question bank → Chapters & subtopics.`);
+  if (!m.chapter) bad(t.chapter ? `“${t.chapter}” is not in the chapter list. Choose a chapter from the list, or add it under Question bank → Chapters & subtopics.` : "Choose a chapter.");
+  if (t.topic && !m.topic) bad(`“${t.topic}” is not a subtopic of ${m.chapter} in the chapter list. Choose one from the list, or add it under Question bank → Chapters & subtopics.`);
+  return Object.assign(t, { subject: m.subject, chapter: m.chapter, topic: m.topic || "" });
+}
 // how many different versions a generator can make takes real work, so it is worked out once per edit and kept with the generator
 const VARIETY_V = 2; // bump when the engine's counting changes, so every count is worked out again
 async function varietyOf(rows) {
@@ -1958,7 +1982,7 @@ app.get("/api/bank-topics", auth, admin, wrap(async () => {
   const rows = [], seen = new Set(), syl = await getSyllabus();
   for (const [subject, chs] of Object.entries(syl)) for (const c of chs) for (const t of ["", ...c.topics]) {
     const k = key(subject, c.chapter, t), r = got.get(k); seen.add(k);
-    if (t || r) rows.push({ subject, chapter: c.chapter, topic: t, n: r ? Number(r.n) : 0 });
+    rows.push({ subject, chapter: c.chapter, topic: t, n: r ? Number(r.n) : 0, listed: 1 });
   }
   for (const r of have) if (!seen.has(key(r.subject, r.chapter, r.topic))) rows.push(r);
   return { rows };
@@ -1974,7 +1998,7 @@ async function noDuplicate(spec, selfId) {
   }
 }
 app.post("/api/templates", auth, central, wrap(async req => {
-  const t0 = cleanTemplate(req.body || {}, true); await noDuplicate(t0.spec);
+  const t0 = await placeFromList(cleanTemplate(req.body || {}, true)); await noDuplicate(t0.spec);
   const t = await storeTplImage(t0);
   const id = await insert(`INSERT INTO templates (title, subject, chapter, topic, qtype, difficulty, spec, image, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     t.title, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, JSON.stringify(t.spec), t.image, req.user.id, Date.now(), Date.now());
@@ -1982,7 +2006,7 @@ app.post("/api/templates", auth, central, wrap(async req => {
 }));
 app.put("/api/templates/:id", auth, central, wrap(async req => {
   (await q1("SELECT id FROM templates WHERE id=?", req.params.id)) || bad("Not found.");
-  const t0 = cleanTemplate(req.body || {}); await noDuplicate(t0.spec, req.params.id);
+  const t0 = await placeFromList(cleanTemplate(req.body || {})); await noDuplicate(t0.spec, req.params.id);
   const t = await storeTplImage(t0);
   await run(`UPDATE templates SET title=?, subject=?, chapter=?, topic=?, qtype=?, difficulty=?, spec=?, image=?, updated_at=? WHERE id=?`,
     t.title, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, JSON.stringify(t.spec), t.image, Date.now(), req.params.id);
@@ -2015,11 +2039,43 @@ app.post("/api/templates/delete", auth, central, wrap(async req => {
   if (!ids.length) bad("Nothing chosen.");
   const r = await deleteTemplates(ids); await audit(req, "Deleted generators", `${r.deleted} generators`); return r;
 }));
+// ---- a generator is one entry in the bank. Its numbers are only kept where a paper or a student's practice uses them
+// (a paper must keep the exact question for marking and reviews). The same numbers are never stored twice.
+// forStudent: a copy that sits in a paper not yet published is never handed to a student (that would show the paper early)
+async function genCopy(T, v, by, forStudent) {
+  const opts = JSON.stringify(v.options || []);
+  const hit = await q1(`SELECT id FROM questions WHERE tpl_id=? AND tpl_vals=? AND COALESCE(tpl_form,0)=? AND text=? AND options=?
+      ${forStudent ? "AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND x.published=0)" : ""} ORDER BY id LIMIT 1`,
+    T.id, v.key, v.form || 0, v.text, opts);
+  if (hit) { GEN_FRESH.set(Number(hit.id), Date.now()); return hit.id; }
+  const id = await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals, tpl_form)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, T.subject, T.chapter, T.topic || "", T.qtype, T.difficulty, v.text, T.image || "", opts, v.answer, v.solution,
+    by || null, "", "Template: " + T.title, "", "portal", "", T.id, v.key, v.form || 0);
+  GEN_FRESH.set(Number(id), Date.now());
+  return id;
+}
+// generator copies nothing uses any more (no paper, no practice) are deleted.
+// A copy made in the last hour is kept: a paper being put together may be about to link it.
+const GEN_FRESH = new Map();
+let pruneTimer = null;
+const pruneSoon = () => { clearTimeout(pruneTimer); pruneTimer = setTimeout(() => pruneGenCopies().catch(e => console.error("prune:", e.message)), 5000); };
+async function pruneGenCopies() {
+  const hour = Date.now() - 3600 * 1000;
+  for (const [id, at] of GEN_FRESH) if (at < hour) GEN_FRESH.delete(id);
+  const used = new Set((await qa("SELECT DISTINCT question_id AS id FROM test_questions")).map(r => Number(r.id)));
+  for (const p of await qa("SELECT qids, answers, adapt FROM practice"))
+    for (const txt of [p.qids, p.answers, p.adapt]) for (const m of String(txt || "").matchAll(/(?:"id"\s*:\s*|[\[,{]\s*"?)(\d+)/g)) used.add(Number(m[1]));
+  const copies = await qa("SELECT id FROM questions WHERE tpl_id IS NOT NULL");
+  let gone = 0;
+  await tx(async () => { for (const r of copies) if (!used.has(Number(r.id)) && !GEN_FRESH.has(Number(r.id))) { await run("DELETE FROM questions WHERE id=?", r.id); gone++; } });
+  return gone;
+}
 // make versions and save them into the Portal bank. With test_id: numbers already given to that test's batches are not repeated.
 app.post("/api/templates/:id/make", auth, central, wrap(async req => {
   const t = tplOut((await q1("SELECT * FROM templates WHERE id=? AND COALESCE(hidden,0)=0", req.params.id)) || bad("Template not found."));
   // save: false makes versions only for a Word download: nothing is stored in the bank
-  const save = (req.body || {}).save !== false;
+  // saving is only for a test paper (one version linked to one question number); the bank keeps the generator itself, never copies
+  const save = (req.body || {}).save !== false && !!Number((req.body || {}).test_id);
   const count = Math.max(1, Math.min(save ? 50 : 100, Number((req.body || {}).count) || 1)), testId = Number((req.body || {}).test_id) || 0;
   // numbers these batches already had are not given again (in any form); otherwise a set may come back in a form not made yet
   const avoid = new Set(testId
@@ -2037,9 +2093,7 @@ app.post("/api/templates/:id/make", auth, central, wrap(async req => {
     text: v.text, image: t.image, options: v.options || [], answer: v.answer, solution: v.solution, fmt: "" })) };
   const ids = await tx(async () => {
     const out = [];
-    for (const v of made) out.push(await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals, tpl_form)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, v.text, t.image, JSON.stringify(v.options || []), v.answer, v.solution,
-        req.user.id, "", "Template: " + t.title, "", "portal", "", t.id, v.key, v.form || 0));
+    for (const v of made.slice(0, 1)) out.push(await genCopy(t, v, req.user.id));
     return out;
   });
   return { ids, made: ids.length, asked: count };
@@ -2349,9 +2403,7 @@ app.post("/api/tests/:id/autopaper/save", auth, central, wrap(async req => {
     for (const [qno, it] of Object.entries(d.slots)) {
       if (it.kind === "bank") { links[qno] = it.id; continue; }
       const q = it.q, v = it.v;
-      links[qno] = await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals, tpl_form)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, q.subject, q.chapter, q.topic, q.qtype, q.difficulty, v.text, q.image || "", JSON.stringify(v.options || []), v.answer, v.solution,
-        req.user.id, "", "Template: " + it.tpl_title, "", "portal", "", it.tpl_id, v.key, v.form || 0);
+      links[qno] = await genCopy({ id: it.tpl_id, title: it.tpl_title, subject: q.subject, chapter: q.chapter, topic: q.topic, qtype: q.qtype, difficulty: q.difficulty, image: q.image }, v, req.user.id);
       newGen++;
     }
     // sections the run left alone keep their questions
@@ -2364,7 +2416,7 @@ app.post("/api/tests/:id/autopaper/save", auth, central, wrap(async req => {
     await run("UPDATE tests SET blueprint=? WHERE id=?", JSON.stringify(d.opts), t.id);
     return { linked: Object.keys(links).length, generated: newGen };
   });
-  AP_DRAFTS.delete(d.token);
+  AP_DRAFTS.delete(d.token); pruneSoon();
   await audit(req, "Generated a paper", `${t.code}: ${r.linked} questions, ${r.generated} new generator versions`);
   return r;
 }));
@@ -2439,8 +2491,12 @@ app.get("/api/my/chapters", auth, wrap(async req => {
 // chapters a student can practise: everything in the bank that has answers to mark against
 app.get("/api/my/practice/chapters", auth, wrap(async req => {
   if (req.user.role !== "student") forbid();
-  return qa(`SELECT subject, chapter FROM questions WHERE COALESCE(hidden,0)=0 AND chapter != '' AND answer != '' AND qtype IN ('single','integer','decimal')
-             GROUP BY subject, chapter ORDER BY subject, chapter`);
+  // bank questions and generators (a generator makes new numbers each time)
+  const rows = await qa(`SELECT subject, chapter FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL AND chapter != '' AND answer != '' AND qtype IN ('single','integer','decimal')
+             GROUP BY subject, chapter UNION SELECT subject, chapter FROM templates WHERE COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter`);
+  const seen = new Set(), out = [];
+  for (const r of rows) { const k = `${String(r.subject).toLowerCase()}\u0001${r.chapter}`; if (!seen.has(k)) { seen.add(k); out.push(r); } }
+  return out.sort((x, y) => x.subject.localeCompare(y.subject) || x.chapter.localeCompare(y.chapter));
 }));
 const practiceMark = (q, a) => {
   const v = String(a == null ? "" : a).trim().toUpperCase();
@@ -2464,14 +2520,25 @@ app.post("/api/my/practice", auth, wrap(async req => {
   const per = Math.ceil(count / chosen.length), pick = [];
   for (const c of chosen) {
     // questions of tests not yet published stay out, so an upcoming paper (and its answers) can't be seen through practice
-    const pool = await qa(`SELECT id FROM questions WHERE COALESCE(hidden,0)=0 AND answer != '' AND qtype IN ('single','integer','decimal') AND subject=? AND chapter=? ${level ? "AND difficulty=?" : ""}
+    const pool = await qa(`SELECT id FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL AND answer != '' AND qtype IN ('single','integer','decimal') AND subject=? AND chapter=? ${level ? "AND difficulty=?" : ""}
       AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND x.published=0)`,
       ...[c.subject, c.chapter, ...(level ? [level] : [])]);
     const ids = pool.map(r => r.id).filter(id => !rightIds.has(id));
     const again = b.retry ? ids.filter(id => wrongIds.has(id)).sort(() => Math.random() - 0.5).slice(0, Math.ceil(per * 0.3)) : [];
     const fresh = ids.filter(id => !wrongIds.has(id) && !recent.has(id)).sort(() => Math.random() - 0.5);
     const stale = ids.filter(id => !wrongIds.has(id) && recent.has(id)).sort(() => Math.random() - 0.5);
-    pick.push(...[...again, ...fresh, ...stale].slice(0, per));
+    // generators of this chapter give new numbers: about a third of the questions, more when the bank has few
+    const gens = (await qa(`SELECT * FROM templates WHERE COALESCE(hidden,0)=0 AND lower(subject)=? AND chapter=? ${level ? "AND difficulty=?" : ""}`, c.subject.toLowerCase(), c.chapter, ...(level ? [level] : [])))
+      .sort(() => Math.random() - 0.5);
+    const fromBank = [...again, ...fresh, ...stale];
+    const nGen = Math.min(gens.length, Math.max(per - fromBank.length, gens.length ? Math.round(per / 3) : 0));
+    const genIds = [];
+    for (const g of gens) {
+      if (genIds.length >= nGen) break;
+      const T = tplOut(g); let v; try { v = TPL.make(T.spec); } catch (e) { continue; }
+      genIds.push(await genCopy(Object.assign(T, { difficulty: levelOf(T.difficulty) }), v, null, true));
+    }
+    pick.push(...genIds, ...fromBank.slice(0, Math.max(0, per - genIds.length)));
   }
   const qids = [...new Set(pick)].sort(() => Math.random() - 0.5).slice(0, count);
   if (!qids.length) bad("No questions are available for these chapters yet.");
@@ -2587,9 +2654,7 @@ async function adGenQuestion(tp, studentId, ctx) {
   const pool = all.filter(q => Number(q.ok) && !seenVals.has(q.tpl_vals) && Number(q.f) < nForms);
   if (pool.length) return adRand(pool).id;
   let v; try { v = TPL.make(T.spec, { avoid: seenVals }); } catch (e) { return null; }
-  return insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals, tpl_form)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, T.subject, T.chapter, T.topic, T.qtype, T.difficulty, v.text, T.image || "", JSON.stringify(v.options || []), v.answer, v.solution,
-    null, "", "Template: " + T.title, "", "portal", "", T.id, v.key, v.form || 0);
+  return genCopy(T, v, null, true);
 }
 // one question from one subtopic: its own level first, then the nearest other level
 async function adPickIn(k, level, ctx) {
@@ -2621,6 +2686,17 @@ async function adNext(p, st, studentId) {
   const av = {}; for (const x of [...pools.bank, ...pools.gens]) (av[x.k] = av[x.k] || new Set()).add(x.level);
   st.av = Object.fromEntries(Object.entries(av).map(([k, v]) => [k, QLEVELS.filter(l => v.has(l))]));
   for (const k of topics) if (!st.lv[k]) { const l = adNearest(adStartLevel(h, k), st.av[k]); st.lv[k] = { level: l, start: l, streak: 0, n: 0, right: 0, wrong: 0 }; }
+  // 0. generator questions the student got wrong before (in a test or a practice) and that are due again come back here
+  // with new numbers: one in every three questions until they are done
+  if (!Array.isArray(st.eb)) {
+    const now = Date.now(), here = new Set(pools.gens.map(t => t.id));
+    st.eb = (await syncRetries(studentId).catch(() => [])).filter(r => r.state === "due" && r.due_at <= now && here.has(r.tpl_id)).map(r => r.tpl_id).slice(0, 10);
+  }
+  if (st.eb.length && idx % 3 === 0) {
+    const tid = st.eb.shift(), tp = pools.gens.find(t => t.id === tid);
+    const id = tp && await adGenQuestion(tp, studentId, ctx);
+    if (id) return { id, k: tp.k, src: "gen", tpl: tp.id, level: tp.level, retry: true };
+  }
   // 1. a missed question that is due back (sooner when the practice is nearly over)
   st.retry = st.retry || [];
   const due = st.retry.find(r => r.at <= idx) || (st.retry.length && left <= st.retry.length ? st.retry[0] : null);
@@ -3010,9 +3086,7 @@ app.post("/api/my/retries/practice", auth, wrap(async req => {
       if (!v || best <= rank(v.form)) { const top = pool.filter(q => rank(Number(q.f)) === best); qids.push(top[Math.floor(Math.random() * top.length)].id); continue; }
     }
     if (!v) continue;
-    qids.push(await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals, tpl_form)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, T.subject, T.chapter, T.topic, T.qtype, T.difficulty, v.text, T.image, JSON.stringify(v.options || []), v.answer, v.solution,
-      null, "", "Template: " + T.title, "", "portal", "", T.id, v.key, v.form || 0));
+    qids.push(await genCopy(T, v, null, true));
   }
   if (!qids.length) bad("These questions can't be made right now.");
   return { id: await insert("INSERT INTO practice (student_id, created_at, title, qids, kind) VALUES (?,?,?,?,?)", req.user.id, now, "Error bank – retry with new numbers", JSON.stringify(qids.sort(() => Math.random() - 0.5)), "retry") };
@@ -3044,7 +3118,7 @@ app.get("/api/overview", auth, admin, wrap(async req => {
     campuses: await n(`SELECT COUNT(*) AS n FROM campuses WHERE ${inList("id", scope)}`),
     batches: await n(`SELECT COUNT(*) AS n FROM batches WHERE ${inList("campus_id", scope)}`),
     students: await n(`SELECT COUNT(*) AS n FROM users WHERE role='student' AND active=1 AND ${inList("campus_id", scope)}`),
-    questions: await n("SELECT COUNT(*) AS n FROM questions"),
+    questions: await n("SELECT COUNT(*) AS n FROM questions WHERE tpl_id IS NULL AND COALESCE(hidden,0)=0"),
     tests: req.user.role === "central" ? await n("SELECT COUNT(*) AS n FROM tests")
       : await n(`SELECT COUNT(DISTINCT tb.test_id) AS n FROM test_batches tb JOIN batches b ON b.id=tb.batch_id WHERE ${inList("b.campus_id", scope)}`),
   };
@@ -3083,6 +3157,7 @@ async function namesFromList() {
   await sortBanks(); // questions from before the banks get one
   await moveToFiveLevels();
   await namesFromList();
+  { const n = await pruneGenCopies(); if (n) console.log(`Removed ${n} generator copies nothing used.`); }
   // exits only warn by default: tests made while auto-submit was the default no longer submit
   // four Physics chapter names came in with stray underscores (Newton_s, " _ " for "&")
   if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.chapter-names-1'"))) {

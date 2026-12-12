@@ -1165,3 +1165,6 @@ tr.muted td{opacity:.6}
 .sy-tp li { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center; padding: 2px 0; border-bottom: 1px dashed var(--line) }
 .sy-tp li .sy-tools { margin: 0 }
 .sy-tp li.hit > span:first-child { background: var(--warn-soft) }
+/* question generators in the bank list */
+.gen-list { display: grid; gap: 10px; margin-bottom: 14px }
+.gen-qc { border-left: 4px solid var(--gold, #c9a227) }

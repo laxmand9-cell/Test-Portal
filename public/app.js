@@ -1190,8 +1190,9 @@
       fillTypes();
       const n = +size.value, jee = V.bank !== "portal";
       const p = params();
-      p.set("limit", n); p.set("offset", page * n); p.set("full", "1");
+      p.set("limit", n); p.set("offset", page * n); p.set("full", "1"); p.set("gens", "1");
       const [r] = await Promise.all([GET("/api/questions?" + p), loadSyl().catch(() => null)]), F = r.facets;
+      if (r.gens && r.gens.rows.length) await need("tpl").catch(() => { r.gens = null; });
       void jee; return drawLoaded(r, F, n, keepPage);
     }
     function params() {
@@ -1230,7 +1231,14 @@
       ids.length = 0; ids.push(...r.rows.map(x => x.id));
       count.textContent = matching ? `${matching} question${matching === 1 ? "" : "s"} · showing ${page * n + 1}–${page * n + r.rows.length}` : "";
       const emptyMsg = !((F.banks || {})[V.bank]) ? (V.bank === "adv" ? "No level 4 or 5 questions in the JEE Main bank yet." : V.bank === "neet" ? "No NEET questions yet: Physics and Chemistry questions with the NEET tag, and Botany and Zoology questions, show here." : V.bank === "eapcet" ? "The EAPCET bank is empty for now." : V.bank === "portal" ? "No questions here yet. Questions from papers you import (a test's Questions tab → Import from PDF) and questions you add yourself appear here." : "This bank is empty. Add a ready-made set above.") : "No questions match these filters.";
-      show(list, r.rows.length ? r.rows.map((x, i) => questionCard(x, page * n + i + 1, ids)) : h("p", { class: "empty" }, emptyMsg));
+      // generators first: each is one entry that makes new numbers every time it is used
+      const G = r.gens && r.gens.rows.length ? r.gens : null;
+      const genPart = G ? h("section", { class: "gen-list" }, h("h3", { class: "small", style: "margin:0" }, `${G.total} question generator${G.total === 1 ? "" : "s"} here`,
+          h("span", { class: "muted", style: "font-weight:400" }, " · one entry each, with new numbers every time a paper or a practice uses it"), G.total > G.rows.length ? h("span", { class: "muted", style: "font-weight:400" }, ` · first ${G.rows.length} shown, all on the `) : null,
+          G.total > G.rows.length ? h("a", { href: "#/templates" }, "Question generator page") : null),
+        G.rows.map(t => genCard(t))) : null;
+      if (G) count.textContent += `${count.textContent ? " · " : ""}${G.total} generator${G.total === 1 ? "" : "s"}`;
+      show(list, genPart, ...(r.rows.length ? r.rows.map((x, i) => questionCard(x, page * n + i + 1, ids)) : G ? [] : [h("p", { class: "empty" }, emptyMsg)]));
       drawPager(pager); drawPager(pagerTop);
       if (keepPage === true) list.scrollIntoView({ block: "start", behavior: "smooth" });
     }
@@ -1380,6 +1388,18 @@
     return box;
   }
 
+  // a question generator shown in the bank list: one entry, a fresh sample each time
+  function genCard(t) {
+    const sample = h("div", {}, tplSample(t.spec, t.image));
+    const card = h("article", { class: "qc gen-qc" },
+      h("div", { class: "qc-head" }, h("span", { class: "pill navy" }, "Generator"), h("b", {}, t.title),
+        h("span", { class: "small muted qc-meta" }, [t.chapter, t.topic, QT[t.qtype] || (t.qtype === "decimal" ? "Decimal" : "")].filter(Boolean).join(" · ")), lvPill(t.difficulty)),
+      sample,
+      h("div", { class: "qc-foot" }, h("span", { class: "small muted" }, "Sample numbers. Each paper or practice gets its own."), h("span", { style: "flex:1" }),
+        h("button", { class: "btn ghost small", type: "button", onclick: () => { sample.replaceChildren(tplSample(t.spec, t.image)); renderMath(sample); } }, "New numbers"),
+        h("a", { class: "btn small", href: `#/templates/${t.id}` }, "Edit")));
+    return card;
+  }
   // one question shown in full in the bank list
   function questionCard(x, no, ids, actions) {
     const sol = x.solution ? h("details", { class: "qc-sol" }, h("summary", {}, "Solution")) : null;
@@ -1765,7 +1785,7 @@
   // words rare in the bank (atwood, rough, pseudo) count more than common ones (block, force)
   const MSYN = { floor: "horizontal", table: "horizontal", ground: "horizontal", hanging: "connected pulley string", rope: "string", lift: "elevator", maximum: "range time flight height", height: "maximum" };
   function bankMatch(g, rows) {
-    const subj = String(g.subject || "").toLowerCase(), mine = rows.filter(r => r.subject.toLowerCase() === subj && r.topic);
+    const subj = String(g.subject || "").toLowerCase(), mine = rows.filter(r => r.listed && r.topic && (r.subject.toLowerCase() === subj || (/^math/.test(subj) && /^math/i.test(r.subject))));
     const df = new Map(); for (const r of mine) for (const w of new Set([...mwords(r.topic), ...mwords(r.chapter)])) df.set(w, (df.get(w) || 0) + 1);
     const idf = w => Math.log((mine.length + 1) / ((df.get(w) || 0) + 0.5));
     const gt = mwords(`${g.topic} ${g.title}`), gc = mwords(g.chapter);
@@ -1780,34 +1800,25 @@
     }
     return bs >= 1.5 ? best : null;
   }
-  const inBank = (g, rows) => rows.some(r => r.subject.toLowerCase() === String(g.subject || "").toLowerCase() && r.chapter === g.chapter && r.topic === g.topic);
-  // chapter + subtopic dropdowns filled from the bank; a name not in the bank stays choosable as "keep"
-  // chapter + subtopic dropdowns filled from the bank; a name not in the bank stays choosable, and
-  // "+ New subtopic…" lets you type a subtopic the bank doesn't have yet (chapters come only from the bank)
+  const inBank = (g, rows) => rows.some(r => r.listed && (r.subject.toLowerCase() === String(g.subject || "").toLowerCase() || (/^math/i.test(r.subject) && /^math/i.test(g.subject || ""))) && r.chapter === g.chapter && (r.topic || "") === (g.topic || ""));
+  // chapter + subtopic dropdowns filled from the chapter list (the same list as the bank). A generator can't add its own:
+  // a name not in the list shows as "(not in the list)" until one from the list is chosen.
   function placePick(g, rows, onchange) {
-    const subj = String(g.subject || "").toLowerCase(), mine = rows.filter(r => r.subject.toLowerCase() === subj);
+    const subj = String(g.subject || "").toLowerCase(), mine = rows.filter(r => r.listed && (r.subject.toLowerCase() === subj || (/^math/.test(subj) && /^math/i.test(r.subject))));
     const chap = h("select", { "aria-label": "Chapter" }), top = h("select", { "aria-label": "Subtopic" });
-    const topNew = h("input", { "aria-label": "New subtopic", placeholder: "New subtopic name", maxlength: 120, hidden: true, value: "" });
-    const NEW = "__new__";
+    const chs = [...new Set(mine.map(r => r.chapter))];
     const fillTop = () => {
       const ts = mine.filter(r => r.chapter === g.chapter && r.topic).map(r => r.topic);
       const keep = g.topic && !ts.includes(g.topic) ? [h("option", { value: g.topic, selected: true }, `${g.topic} (not in the list)`)] : [];
-      top.replaceChildren(h("option", { value: "" }, "— no subtopic —"), ...keep, ...ts.map(t => h("option", { value: t, selected: t === g.topic }, t)), h("option", { value: NEW }, "+ New subtopic…"));
-      topNew.hidden = true;
+      top.replaceChildren(h("option", { value: "" }, ts.length ? "— no subtopic —" : "— no subtopics in this chapter —"), ...keep, ...ts.map(t => h("option", { value: t, selected: t === g.topic }, t)));
     };
-    const chs = [...new Set(mine.map(r => r.chapter))];
-    const fillChap = () => chap.replaceChildren(...(!g.chapter ? [h("option", { value: "", selected: true }, "— choose chapter —")] : []), ...(g.chapter && !chs.includes(g.chapter) ? [h("option", { value: g.chapter }, `${g.chapter} (not in the list)`)] : []),
+    const fillChap = () => chap.replaceChildren(...(!g.chapter ? [h("option", { value: "", selected: true }, chs.length ? "— choose chapter —" : "— no chapters for this subject —")] : []),
+      ...(g.chapter && !chs.includes(g.chapter) ? [h("option", { value: g.chapter, selected: true }, `${g.chapter} (not in the list)`)] : []),
       ...chs.map(c => h("option", { value: c, selected: c === g.chapter }, c)));
     fillChap(); fillTop();
-    chap.onchange = () => {
-      g.chapter = chap.value; g.topic = ""; fillTop(); onchange && onchange();
-    };
-    top.onchange = () => {
-      if (top.value === NEW) { topNew.hidden = false; topNew.focus(); return; }
-      topNew.hidden = true; g.topic = top.value; onchange && onchange();
-    };
-    topNew.oninput = () => { g.topic = topNew.value.trim(); onchange && onchange(); };
-    return h("div", { class: "place-pick" }, chap, top, topNew);
+    chap.onchange = () => { g.chapter = chap.value; g.topic = ""; fillTop(); onchange && onchange(); };
+    top.onchange = () => { g.topic = top.value; onchange && onchange(); };
+    return h("div", { class: "place-pick" }, chap, top);
   }
   function wordGenBox() {
     wideModal((b, close) => {
@@ -2043,18 +2054,18 @@
       const fewN = r.rows.filter(t => t.variety < TPL_MIN_VERSIONS).length;
       // total questions the shown generators can make (each generator's different versions added up)
       const versTotal = all.reduce((n, t) => n + (Number(t.variety) || 0), 0);
-      countEl.textContent = `${vers.value ? `${all.length} of ` : ""}${r.rows.length} generator${r.rows.length === 1 ? "" : "s"} = ${versTotal.toLocaleString("en-IN")} question${versTotal === 1 ? "" : "s"} possible${dupOf.size ? ` · ${dupOf.size} duplicate${dupOf.size === 1 ? "" : "s"}` : ""}${fewN && vers.value !== "few" ? ` · ${fewN} with fewer than ${TPL_MIN_VERSIONS} versions` : ""}`; const off = r.rows.filter(t => !t.spec.placeChosen && !inBank(t, bt));
-      show(fixBox, off.length ? h("div", { class: "card fix-card" }, h("div", {}, h("b", {}, `${off.length} generator${off.length === 1 ? " uses" : "s use"} a chapter or subtopic that is not in the question bank. `),
-          h("span", { class: "small" }, "Match them so their questions sit with the bank's in filters, My mistakes and reports.")),
-        h("button", { class: "btn gold small", type: "button", onclick: () => matchBox(off, bt) }, "Match to question bank")) : null);
+      countEl.textContent = `${vers.value ? `${all.length} of ` : ""}${r.rows.length} generator${r.rows.length === 1 ? "" : "s"} = ${versTotal.toLocaleString("en-IN")} question${versTotal === 1 ? "" : "s"} possible${dupOf.size ? ` · ${dupOf.size} duplicate${dupOf.size === 1 ? "" : "s"}` : ""}${fewN && vers.value !== "few" ? ` · ${fewN} with fewer than ${TPL_MIN_VERSIONS} versions` : ""}`; const off = r.rows.filter(t => !inBank(t, bt));
+      show(fixBox, off.length ? h("div", { class: "card fix-card" }, h("div", {}, h("b", {}, `${off.length} generator${off.length === 1 ? " uses" : "s use"} a chapter or subtopic that is not in the chapter list. `),
+          h("span", { class: "small" }, "Match them to the list so they show in the question bank, the paper creator, practice and reports.")),
+        h("button", { class: "btn gold small", type: "button", onclick: () => matchBox(off, bt) }, "Match to the chapter list")) : null);
       show(list, all.length ? all.map(t => h("article", { class: "card tpl-card" },
-          h("div", { class: "tpl-card-h" }, h("div", { style: "min-width:0" }, h("h3", {}, t.title), h("p", { class: "small muted", style: "margin:0" }, [t.subject, t.chapter, t.topic, TPL_TYPES.find(x => x[0] === t.qtype)[1].replace(/ \(.*/, ""), t.difficulty].filter(Boolean).join(" · "),
-              _bankTopics && !t.spec.placeChosen && !inBank(t, _bankTopics) ? h("span", { class: "pill warn", style: "margin-left:6px" }, "not in bank") : null,
+          h("div", { class: "tpl-card-h" }, h("div", { style: "min-width:0" }, h("h3", {}, t.title), h("p", { class: "small muted", style: "margin:0" }, [t.subject, t.chapter, t.topic, TPL_TYPES.find(x => x[0] === t.qtype)[1].replace(/ \(.*/, ""), lvLabel(t.difficulty)].filter(Boolean).join(" · "),
+              _bankTopics && !inBank(t, _bankTopics) ? h("span", { class: "pill warn", style: "margin-left:6px" }, "not in the chapter list") : null,
               dupOf.has(t.id) ? h("span", { class: "pill warn", style: "margin-left:6px", title: "Same question, numbers and answer as another generator" }, `duplicate of “${dupOf.get(t.id)}”`) : null,
               t.variety < TPL_MIN_VERSIONS ? h("span", { class: "pill bad", style: "margin-left:6px", title: "Too few different versions to be a generator: widen its number ranges, or delete it" }, `only ${t.variety} version${t.variety === 1 ? "" : "s"}`) : null)),
-            h("div", { class: "row shrink" }, h("a", { class: "btn small ghost", href: `#/templates/${t.id}` }, "Edit"), h("button", { class: "btn small", type: "button", onclick: () => makeBox(t) }, "Make versions"),
+            h("div", { class: "row shrink" }, h("a", { class: "btn small ghost", href: `#/templates/${t.id}` }, "Edit"), h("button", { class: "btn small", type: "button", onclick: () => makeBox(t) }, "Download versions"),
               h("button", { class: "btn small ghost danger-t", type: "button", "aria-label": `Delete ${t.title}`, onclick: () => delBox([t]) }, "Delete"))),
-          h("p", { class: "small tpl-stats" }, `${tplCount(t.variety, t.variety_sets, t.variety_forms)} different versions possible · ${t.made} made so far · used in ${t.papers} paper${t.papers === 1 ? "" : "s"}`),
+          h("p", { class: "small tpl-stats" }, `${tplCount(t.variety, t.variety_sets, t.variety_forms)} different versions possible · used in ${t.papers} paper${t.papers === 1 ? "" : "s"}`),
           h("div", { class: "tpl-sample-h small muted" }, "A sample version:"), tplSample(t.spec, t.image)))
         : h("div", { class: "card" }, h("p", { class: "empty" }, r.rows.length ? "No generators match this filter." : "No generators in this chapter.")));
     }
@@ -2066,7 +2077,7 @@
           go.disabled = true; let n = 0;
           try {
             for (const { t, g } of items) {
-              if (g.chapter === t.chapter && g.topic === t.topic && t.spec.placeChosen) continue;
+              if (g.chapter === t.chapter && (g.topic || "") === (t.topic || "")) continue;
               go.textContent = `Saving ${++n}…`;
               await PUT(`/api/templates/${t.id}`, Object.assign({}, t.spec, { title: t.title, subject: t.subject, chapter: g.chapter, topic: g.topic, difficulty: t.difficulty, image: t.image, placeChosen: true }));
             }
@@ -2102,35 +2113,22 @@
           h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
       });
     }
+    // a Word file of fresh versions (for a worksheet); nothing is kept: the generator itself is the one entry in the bank
     function makeBox(t) {
       modal((b, close) => {
-        const n = h("input", { type: "number", min: 1, max: 100, value: 10, id: "mk-n" }), err = h("p", { class: "err small" }), go = h("button", { class: "btn gold", type: "submit" }, "Make and save to bank");
-        // only a Word file: the versions are made for the file and not kept anywhere
-        const word = h("button", { class: "btn", type: "button", onclick: async () => {
-          word.disabled = go.disabled = true; err.textContent = "";
-          try {
-            const r = await POST(`/api/templates/${t.id}/make`, { count: Math.min(100, Number(n.value) || 1), save: false });
-            close(); wordBox(r.versions.length, null, t.title, r.versions);
-            if (r.made < r.asked) toast(`Only ${r.made} different versions were possible with these number ranges`);
-          } catch (x) { err.textContent = x.message; word.disabled = go.disabled = false; }
-        } }, "Download Word only");
+        const n = h("input", { type: "number", min: 1, max: 100, value: 10, id: "mk-n" }), err = h("p", { class: "err small" }), go = h("button", { class: "btn gold", type: "submit" }, "Download Word");
         b.append(h("form", { style: "display:grid;gap:12px", onsubmit: async e => {
-            e.preventDefault(); err.textContent = "";
-            if (Number(n.value) > 50) { err.textContent = "Up to 50 at a time can be saved to the bank (up to 100 for a Word file only)."; return; }
-            go.disabled = word.disabled = true;
+            e.preventDefault(); err.textContent = ""; go.disabled = true;
             try {
-              const r = await POST(`/api/templates/${t.id}/make`, { count: Number(n.value) });
-              close(); load();
-              modal((b2, close2) => b2.append(h("h2", {}, `${r.made} new version${r.made === 1 ? "" : "s"} made`),
-                h("p", {}, (r.made < r.asked ? `Only ${r.made} different versions were possible with these number ranges. ` : "") + "They are saved in the Portal bank, marked with the generator's name."),
-                h("div", { class: "row" }, h("button", { class: "btn gold", type: "button", onclick: () => { close2(); wordBox(r.ids.length, new URLSearchParams({ ids: r.ids.join("|"), tplv: "1" }), t.title); } }, "Download them as Word"),
-                  h("button", { class: "btn ghost", type: "button", onclick: close2 }, "Close"))));
-            } catch (x) { err.textContent = x.message; go.disabled = word.disabled = false; }
+              const r = await POST(`/api/templates/${t.id}/make`, { count: Math.min(100, Number(n.value) || 1), save: false });
+              close(); wordBox(r.versions.length, null, t.title, r.versions);
+              if (r.made < r.asked) toast(`Only ${r.made} different versions were possible with these number ranges`);
+            } catch (x) { err.textContent = x.message; go.disabled = false; }
           } },
-          h("h2", {}, `Make versions: ${t.title}`),
-          h("p", { class: "small", style: "margin:0" }, h("b", {}, "Make and save to bank: "), "each version is kept in the Portal bank, for worksheets and reports. ", h("b", {}, "Download Word only: "), "a Word file of the versions; nothing is saved."),
-          h("p", { class: "small muted", style: "margin:0" }, "For a test paper, use “Question generator” in the test's question picker instead: it never repeats numbers for the same batch."),
-          field("How many (1–50 to save, up to 100 for Word only)", n), err, h("div", { class: "row" }, go, word, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+          h("h2", {}, `Download versions: ${t.title}`),
+          h("p", { class: "small", style: "margin:0" }, "A Word file of different versions, for a worksheet. Nothing is saved: the generator stays one entry in the question bank and makes new numbers each time it is used."),
+          h("p", { class: "small muted", style: "margin:0" }, "For a test paper, choose the generator in the test's question picker or the paper creator: it never repeats numbers for the same batch."),
+          field("How many (up to 100)", n), err, h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
       });
     }
     function chapterWordBox() {
@@ -2176,10 +2174,11 @@
     const BT = await bankTopics().catch(() => []);
     const gPlace = { subject: subject.value, chapter: t.chapter || "", topic: t.topic || "" };
     const drawNote = () => {
-      const sj = gPlace.subject.toLowerCase(), mine = BT.filter(r => r.subject.toLowerCase() === sj);
+      const sj = gPlace.subject.toLowerCase(), mine = BT.filter(r => r.listed && (r.subject.toLowerCase() === sj || (/^math/.test(sj) && /^math/i.test(r.subject))));
       const okC = mine.some(r => r.chapter === gPlace.chapter), okT = !gPlace.topic || mine.some(r => r.chapter === gPlace.chapter && r.topic === gPlace.topic);
       placeNote.className = "small " + (okC && okT ? "muted" : "warn-t");
-      placeNote.textContent = !gPlace.chapter ? "Pick the chapter and subtopic from the chapter list." : okC && okT ? "✓ In the chapter list." : `${okC ? "This subtopic" : "This chapter"} is not in the chapter list. Fine if that's what you want; otherwise pick one from the list.`;
+      placeNote.replaceChildren(!gPlace.chapter ? "Pick the chapter and subtopic from the chapter list (the same list as the question bank). " : okC && okT ? "✓ In the chapter list. " : `${okC ? "This subtopic" : "This chapter"} is not in the chapter list: choose one from the list to save. `,
+        h("a", { href: "#/syllabus" }, "Change the chapter list"));
     };
     const drawPlace = () => {
       placeBox.replaceChildren(h("span", {}, "Chapter and subtopic"), placePick(gPlace, BT, drawNote)); drawNote();

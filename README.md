@@ -63,6 +63,13 @@ If neither can keep data (for example Render's free plan with no database), the 
 - **Banks:** Physics, Chemistry and Maths are kept in the JEE Main bank. **JEE Advanced** shows its level 4 and 5 questions. **NEET** shows Physics and Chemistry questions with the NEET tag, plus the Botany and Zoology bank.
 - Upload columns (Excel, Word template or text): Subject, Chapter, Subtopic, Level (1 to 5), NEET (yes).
 
+## Question generators
+
+- A generator is filed under a chapter and subtopic of the same list as the bank; it can't add its own. Change the list under **Chapters & subtopics** and generators follow.
+- A generator is **one entry** in the bank, shown with a Generator label. It is never stored as a pile of copies.
+- Each time a paper or a practice picks it, it makes new numbers. Only the version a paper or a student's practice actually used is kept (hidden from the bank), so marks and reviews still open. Versions nothing uses are deleted at start and after paper changes. **Download versions** makes a Word file and stores nothing.
+- Practice (fixed and adaptive) uses the chapter's generators. A generator a student gets wrong in a test or practice comes back in their practice with new numbers until they get it right twice.
+
 ## Putting it online (Render)
 
 `render.yaml` sets everything up: the Starter plan ($7/month) and a 1 GB disk at `/var/data` holding the database file ($0.25/month).

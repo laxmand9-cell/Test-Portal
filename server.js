@@ -407,8 +407,13 @@ app.get("/api/students", auth, admin, wrap(async req => {
   if (req.query.campus) { where.push("u.campus_id=?"); args.push(Number(req.query.campus)); }
   if (req.query.zone) { where.push("u.zone_id=?"); args.push(Number(req.query.zone)); }
   if (req.query.q) { where.push("(u.name LIKE ? OR u.roll LIKE ? OR u.username LIKE ?)"); const like = `%${str(req.query.q, 40)}%`; args.push(like, like, like); }
-  return qa(`SELECT u.id, u.username, u.name, u.roll, u.active, u.batch_id, u.campus_id, u.zone_id FROM users u
-             WHERE ${where.join(" AND ")} ORDER BY u.roll, u.name LIMIT 5000`, ...args);
+  const cols = "SELECT u.id, u.username, u.name, u.roll, u.active, u.batch_id, u.campus_id, u.zone_id FROM users u";
+  // with ?limit= the list comes one page at a time (the Students page); without it, the old full list for other callers
+  if (req.query.limit === undefined) return qa(`${cols} WHERE ${where.join(" AND ")} ORDER BY u.roll, u.name LIMIT 5000`, ...args);
+  const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 500), offset = Math.max(Number(req.query.offset) || 0, 0);
+  const total = Number((await q1(`SELECT COUNT(*) AS n FROM users u WHERE ${where.join(" AND ")}`, ...args)).n);
+  const rows = await qa(`${cols} WHERE ${where.join(" AND ")} ORDER BY u.roll, u.name, u.id LIMIT ${limit} OFFSET ${offset}`, ...args);
+  return { rows, total, offset, limit };
 }));
 app.post("/api/students", auth, central, wrap(async req => {
   const b = req.body || {};

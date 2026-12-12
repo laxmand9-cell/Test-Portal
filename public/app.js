@@ -882,15 +882,25 @@
     const q = h("input", { id: "f-q", placeholder: "Search name, roll or username", "aria-label": "Search" });
     const body = h("tbody");
     const count = h("span", { class: "muted small" });
-    let rows = [];
-    const filters = placeFilters(load, { batch });
+    let rows = [], total = 0, ask = 0;
+    const PAGE = 200;
+    const more = h("button", { class: "btn small ghost", type: "button", hidden: true, onclick: () => load(true) }, "Show more");
+    const filters = placeFilters(() => load(), { batch });
     let t;
-    q.oninput = () => { clearTimeout(t); t = setTimeout(load, 250); };
-    async function load() {
+    q.oninput = () => { clearTimeout(t); t = setTimeout(() => load(), 250); };
+    // the list comes 200 students at a time; "Show more" adds the next 200. A reply to an older search is ignored.
+    async function load(next) {
+      const mine = ++ask;
       const f = filters.get();
       const p = new URLSearchParams(Object.entries({ ...f, q: q.value }).filter(([, v]) => v));
-      rows = await GET("/api/students?" + p);
-      count.textContent = `${rows.length} student${rows.length === 1 ? "" : "s"}`;
+      p.set("limit", PAGE); p.set("offset", next ? rows.length : 0);
+      more.disabled = true;
+      let page;
+      try { page = await GET("/api/students?" + p); } finally { if (mine === ask) more.disabled = false; }
+      if (mine !== ask) return;
+      rows = next ? rows.concat(page.rows) : page.rows; total = page.total;
+      count.textContent = rows.length < total ? `Showing ${rows.length} of ${total} students` : `${total} student${total === 1 ? "" : "s"}`;
+      more.hidden = rows.length >= total;
       body.replaceChildren(...(rows.length ? rows.map(s => h("tr", {},
         h("td", { class: "mono" }, s.roll), h("td", {}, s.name), h("td", { class: "mono" }, s.username), h("td", {}, batchLabel(s.batch_id)),
         h("td", {}, campusName(s.campus_id)), h("td", {}, h("span", { class: "pill " + (s.active ? "ok" : "bad") }, s.active ? "Active" : "Off")),
@@ -927,7 +937,7 @@
         central ? h("div", { class: "row" }, h("button", { class: "btn ghost", type: "button", onclick: () => importBox(load) }, "Import from Excel"),
           h("button", { class: "btn gold", type: "button", onclick: () => studentBox(null) }, "Add student")) : null),
       h("div", { class: "card" }, h("div", { class: "row" }, filters.els, q), count,
-        h("div", { class: "tablebox" }, h("table", {}, h("thead", {}, h("tr", {}, ["Roll no.", "Name", "Username", "Batch", "Campus", "Login", ""].map(t => h("th", {}, t)))), body))));
+        h("div", { class: "tablebox" }, h("table", {}, h("thead", {}, h("tr", {}, ["Roll no.", "Name", "Username", "Batch", "Campus", "Login", ""].map(t => h("th", {}, t)))), body)), more));
     load();
   }, ["central", "zone", "campus"]);
 

@@ -1780,25 +1780,36 @@
   let _bankTopics = null;
   async function bankTopics() { if (!_bankTopics) _bankTopics = (await GET("/api/bank-topics")).rows.map(r => Object.assign(r, { n: Number(r.n) })); return _bankTopics; }
   const MSTOP = new Set("and the with of on in for by to from between at into its their an as is are using single body concepts concept miscellaneous mixed general other".split(" "));
-  const mwords = t => new Set(String(t || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter(w => w.length > 2 && !MSTOP.has(w)).map(w => w.replace(/ies$/, "y").replace(/([^s])s$/, "$1")));
+  const mwords = t => new Set(String(t || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter(w => (w.length > 2 || ["ap", "gp", "hp", "ph", "ka", "kb"].includes(w)) && !MSTOP.has(w)).map(w => w.replace(/ies$/, "y").replace(/([^s])s$/, "$1")));
   // the bank subtopic that best fits a generator (by its chapter, subtopic and name); null if nothing fits
   // words rare in the bank (atwood, rough, pseudo) count more than common ones (block, force)
-  const MSYN = { floor: "horizontal", table: "horizontal", ground: "horizontal", hanging: "connected pulley string", rope: "string", lift: "elevator", maximum: "range time flight height", height: "maximum" };
-  function bankMatch(g, rows) {
+  const MSYN = { floor: "horizontal", table: "horizontal", ground: "horizontal", hanging: "connected pulley string", rope: "string", lift: "elevator", maximum: "range time flight", height: "maximum",
+    // short names teachers use for chapters
+    nlm: "newton law", wpe: "work power energy", com: "center mass", shm: "simple harmonic", ktg: "ktg thermodynamic", emf: "emf", rbd: "rigid body", rotation: "rigid body", rotational: "rigid body",
+    atwood: "pulley string tension", pulley: "pulley string tension", projected: "projectile", projectile: "projectile", oblique: "ground", centre: "center",
+    progression: "progression", ap: "arithmetic progression", gp: "geometric progression", hp: "harmonic progression", lcd: "limit continuity differentiability", pnc: "permutation combination",
+    goc: "general organic", orm: "organic reaction mechanism", iupac: "iupac nomenclature", ph: "acid base weak", ka: "weak acid", kb: "weak base" };
+  const msyn = ws => { for (const w of [...ws]) if (MSYN[w]) MSYN[w].split(" ").forEach(x => ws.add(x)); return ws; };
+  function bankMatch(g, rows) { const m = bankGuess(g, rows); return m && m.score >= 1.5 ? m.row : null; }
+  // the best subtopic with a score, and whether it is clearly ahead of the best one in another chapter
+  // g.text (the question itself) counts too, a little less than the name and subtopic
+  function bankGuess(g, rows) {
     const subj = String(g.subject || "").toLowerCase(), mine = rows.filter(r => r.listed && r.topic && (r.subject.toLowerCase() === subj || (/^math/.test(subj) && /^math/i.test(r.subject))));
+    if (!mine.length) return null;
     const df = new Map(); for (const r of mine) for (const w of new Set([...mwords(r.topic), ...mwords(r.chapter)])) df.set(w, (df.get(w) || 0) + 1);
     const idf = w => Math.log((mine.length + 1) / ((df.get(w) || 0) + 0.5));
-    const gt = mwords(`${g.topic} ${g.title}`), gc = mwords(g.chapter);
-    for (const w of [...gt]) if (MSYN[w]) MSYN[w].split(" ").forEach(x => gt.add(x));
-    let best = null, bs = 0;
-    for (const r of mine) {
+    const gt = msyn(mwords(`${g.topic} ${g.title}`)), gc = msyn(mwords(g.chapter)), gx = msyn(mwords(String(g.text || "").replace(/\{[^}]*\}/g, " ").replace(/\\[a-z]+/gi, " ")));
+    // the old chapter name sharing most of a chapter's words (Kinematics-2D vs Projectile Motion won't, NLM vs Newton's Laws will)
+    const chapFit = new Map(); for (const r of mine) if (!chapFit.has(r.chapter)) { const cw = mwords(r.chapter); chapFit.set(r.chapter, cw.size && [...cw].filter(w => gc.has(w)).length / cw.size >= 0.5 ? 2 : 0); }
+    const scored = mine.map(r => {
       const bt = mwords(r.topic), bc = mwords(r.chapter);
       let sc = 0;
-      for (const w of new Set([...bt, ...bc])) { if (gt.has(w)) sc += idf(w) * (bt.has(w) ? 1 : 0.8); else if (gc.has(w)) sc += idf(w) * 0.5; }
-      sc = sc / Math.pow(bt.size + 1, 0.3) + (r.chapter === g.chapter ? 2 : 0) + (r.topic === g.topic ? 6 : 0) + Math.log10(r.n + 1) * 0.05;
-      if (sc > bs) { bs = sc; best = r; }
-    }
-    return bs >= 1.5 ? best : null;
+      for (const w of new Set([...bt, ...bc])) { if (gt.has(w)) sc += idf(w) * (bt.has(w) ? 1 : 0.8); else if (gc.has(w)) sc += idf(w) * 0.5; else if (gx.has(w)) sc += idf(w) * 0.4; }
+      sc = sc / Math.pow(bt.size + 1, 0.3) + (r.chapter === g.chapter ? 2 : chapFit.get(r.chapter)) + (r.topic === g.topic ? 6 : 0) + Math.log10(r.n + 1) * 0.05;
+      return { row: r, score: sc };
+    }).sort((a, b) => b.score - a.score);
+    const top = scored[0], other = scored.find(x => x.row.chapter !== top.row.chapter);
+    return { row: top.row, score: top.score, sure: top.score >= 2.5 && (!other || top.score >= other.score * 1.4) };
   }
   const inBank = (g, rows) => rows.some(r => r.listed && (r.subject.toLowerCase() === String(g.subject || "").toLowerCase() || (/^math/i.test(r.subject) && /^math/i.test(g.subject || ""))) && r.chapter === g.chapter && (r.topic || "") === (g.topic || ""));
   // chapter + subtopic dropdowns filled from the chapter list (the same list as the bank). A generator can't add its own:
@@ -2071,18 +2082,13 @@
     }
     function matchBox(off, bt) {
       wideModal((b, close) => {
-        const items = off.map(t => { const g = { subject: t.subject, chapter: t.chapter, topic: t.topic, title: t.title }; const m = bankMatch(g, bt); if (m) { g.chapter = m.chapter; g.topic = m.topic; } return { t, g }; });
+        const items = off.map(t => { const g = { subject: t.subject, chapter: t.chapter, topic: t.topic, title: t.title, text: t.spec && t.spec.text }; const m = bankMatch(g, bt); if (m) { g.chapter = m.chapter; g.topic = m.topic; } return { t, g }; });
         const err = h("p", { class: "err small" }), go = h("button", { class: "btn gold", type: "button" }, `Save ${items.length}`);
         go.onclick = async () => {
-          go.disabled = true; let n = 0;
-          try {
-            for (const { t, g } of items) {
-              if (g.chapter === t.chapter && (g.topic || "") === (t.topic || "")) continue;
-              go.textContent = `Saving ${++n}…`;
-              await PUT(`/api/templates/${t.id}`, Object.assign({}, t.spec, { title: t.title, subject: t.subject, chapter: g.chapter, topic: g.topic, difficulty: t.difficulty, image: t.image, placeChosen: true }));
-            }
-            close(); toast(`${n} generator${n === 1 ? "" : "s"} updated`); load();
-          } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = "Try again"; }
+          go.disabled = true; err.textContent = "";
+          const r = await saveMoves(items, (i, n) => (go.textContent = `Saving ${i} of ${n}…`));
+          if (r.failed.length) { err.textContent = `${r.done} saved. Not saved: ${r.failed.map(f => `${f.title} (${f.why})`).join("; ")}`; go.disabled = false; go.textContent = "Try again"; load(); return; }
+          close(); toast(`${r.done} generator${r.done === 1 ? "" : "s"} moved`); load();
         };
         b.append(h("div", { style: "display:grid;gap:12px" }, h("h2", {}, "Match generators to the question bank"),
           h("p", { class: "small", style: "margin:0" }, "The closest chapter and subtopic in the bank are chosen for each. Change any that are not right, then save. Questions already made from a generator move along with it."),
@@ -2091,6 +2097,58 @@
       });
     }
     const fixBox = h("div");
+    // save new places one by one; a generator still without a chapter from the list is left as it is
+    async function saveMoves(items, step) {
+      const todo = items.filter(({ t, g }) => g.chapter && (g.chapter !== t.chapter || (g.topic || "") !== (t.topic || "")) && inBank(g, _bankTopics || []));
+      let done = 0; const failed = [];
+      for (const { t, g } of todo) {
+        step && step(done + failed.length + 1, todo.length);
+        try { await PUT(`/api/templates/${t.id}`, Object.assign({}, t.spec, { title: t.title, subject: t.subject, chapter: g.chapter, topic: g.topic, difficulty: t.difficulty, image: t.image, placeChosen: true })); done++; }
+        catch (x) { failed.push({ title: t.title, why: x.message }); }
+      }
+      return { done, failed, skipped: items.length - todo.length };
+    }
+    // every generator at once: the chapter and subtopic each one fits best, to check (or download as Excel) before saving
+    async function matchAllBox() {
+      let rows, bt;
+      try { toast("Reading all generators…"); [rows, bt] = await Promise.all([GET("/api/templates").then(r => r.rows), bankTopics()]); } catch (x) { toast(x.message); return; }
+      wideModal((b, close) => {
+        const items = rows.map(t => {
+          const listed = inBank(t, bt) && !!t.topic, g = { subject: t.subject, chapter: t.chapter, topic: t.topic, title: t.title, text: t.spec && t.spec.text };
+          const m = listed ? null : bankGuess(g, bt);
+          if (m && m.score >= 1.5) { g.chapter = m.row.chapter; g.topic = m.row.topic; }
+          return { t, g, listed, sure: !!(m && m.sure && m.score >= 1.5), found: !!(m && m.score >= 1.5) };
+        });
+        const off = items.filter(x => !x.listed), err = h("p", { class: "err small" });
+        const showAll = h("input", { type: "checkbox", id: "ma-all" });
+        const box = h("div", { class: "match-list" });
+        const draw = () => box.replaceChildren(...(showAll.checked ? items : off).map(x => h("div", { class: "match-row" },
+          h("div", {}, h("b", {}, x.t.title), h("div", { class: "small muted" }, `${x.t.subject} · now: ${x.t.chapter || "no chapter"}${x.t.topic ? " / " + x.t.topic : ""}`),
+            x.listed ? h("span", { class: "pill ok" }, "in the list") : !x.found ? h("span", { class: "pill bad" }, "choose by hand") : x.sure ? h("span", { class: "pill ok" }, "good match") : h("span", { class: "pill warn" }, "please check")),
+          placePick(x.g, bt))));
+        showAll.onchange = draw; draw();
+        const go = h("button", { class: "btn gold", type: "button" }, "Save the new places");
+        go.onclick = async () => {
+          go.disabled = true; err.textContent = "";
+          const r = await saveMoves(items, (i, n) => (go.textContent = `Saving ${i} of ${n}…`));
+          if (r.failed.length) { err.textContent = `${r.done} saved. Not saved: ${r.failed.map(f => `${f.title} (${f.why})`).join("; ")}`; go.disabled = false; go.textContent = "Try again"; return; }
+          close(); toast(`${r.done} generator${r.done === 1 ? "" : "s"} moved${r.skipped ? ` · ${r.skipped} left as they were` : ""}`); loadSummary().then(() => subj.value && chap.value ? load() : drawSummary());
+        };
+        const xl = h("button", { class: "btn ghost", type: "button", onclick: async () => {
+          try { await need("xlsx"); } catch (x) { toast(x.message); return; }
+          const ws = XLSX.utils.json_to_sheet(items.map(x => ({ Generator: x.t.title, Subject: x.t.subject, "Chapter now": x.t.chapter || "", "Subtopic now": x.t.topic || "",
+            "New chapter": x.g.chapter || "", "New subtopic": x.g.topic || "", Match: x.listed ? "already in the list" : !x.found ? "choose by hand" : x.sure ? "good match" : "please check" })));
+          const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Generators"); XLSX.writeFile(wb, "generator-chapters.xlsx");
+        } }, "Download as Excel");
+        const nSure = off.filter(x => x.sure).length, nCheck = off.filter(x => x.found && !x.sure).length, nHand = off.filter(x => !x.found).length;
+        b.append(h("div", { style: "display:grid;gap:12px" }, h("h2", {}, "Move generators to their chapters"),
+          h("p", { class: "small", style: "margin:0" }, off.length
+            ? `${off.length} of ${items.length} generators are not under a chapter and subtopic of the list. For each, the best fit is chosen from its name, old chapter and question: ${nSure} good matches, ${nCheck} to check, ${nHand} to choose by hand. Change any that are wrong, then save. Nothing changes until you press Save.`
+            : `All ${items.length} generators are already under a chapter and subtopic of the list.`),
+          h("label", { class: "chk-line small" }, showAll, "Show all generators (to move ones that are in the wrong chapter)"),
+          box, err, h("div", { class: "row" }, go, xl, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+      });
+    }
     // delete one or many generators (e.g. all Maths ones: choose Mathematics, then Delete all shown)
     function delBox(ts) {
       modal((b, close) => {
@@ -2154,7 +2212,7 @@
     subj.onchange = () => { chap.value = ""; rememberPlace(); loadSummary().then(load); }; chap.onchange = () => { rememberPlace(); load(); }; vers.onchange = load;
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Question generator"),
         h("p", { class: "sub" }, "Each generator is one question that gets new numbers every time. Use them in papers from the test's question picker (“Question generator”).")),
-        h("div", { class: "row shrink" }, h("button", { class: "btn ghost", type: "button", onclick: wordGenBox }, "Upload from Word"), h("a", { class: "btn gold", href: "#/templates/new" }, "New generator"))),
+        h("div", { class: "row shrink" }, h("button", { class: "btn ghost", type: "button", onclick: matchAllBox }, "Move to chapters"), h("button", { class: "btn ghost", type: "button", onclick: wordGenBox }, "Upload from Word"), h("a", { class: "btn gold", href: "#/templates/new" }, "New generator"))),
       fixBox, h("div", { class: "row", style: "align-items:center" }, subj, chap, vers, countEl, h("span", { style: "flex:1" }),
         h("button", { class: "btn small ghost", type: "button", onclick: chapterWordBox }, "Download as Word"),
         h("button", { class: "btn small ghost danger-t", type: "button", onclick: () => all.length ? delBox(all) : toast("Choose a chapter first") }, "Delete all shown")), list);

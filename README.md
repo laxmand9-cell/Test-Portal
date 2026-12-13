@@ -66,6 +66,7 @@ If neither can keep data (for example Render's free plan with no database), the 
 ## Question generators
 
 - A generator is filed under a chapter and subtopic of the same list as the bank; it can't add its own. Change the list under **Chapters & subtopics** and generators follow.
+- **Move to chapters** (Question generator page) lists every generator not under a chapter and subtopic of the list, with the best fit chosen from its name, old chapter and question (good match / please check / choose by hand). Change any, download the list as Excel if wanted, then Save. Nothing moves until Save.
 - A generator is **one entry** in the bank, shown with a Generator label. It is never stored as a pile of copies.
 - Each time a paper or a practice picks it, it makes new numbers. Only the version a paper or a student's practice actually used is kept (hidden from the bank), so marks and reviews still open. Versions nothing uses are deleted at start and after paper changes. **Download versions** makes a Word file and stores nothing.
 - Practice (fixed and adaptive) uses the chapter's generators. A generator a student gets wrong in a test or practice comes back in their practice with new numbers until they get it right twice.

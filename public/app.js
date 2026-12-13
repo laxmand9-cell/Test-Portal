@@ -1811,6 +1811,68 @@
     const top = scored[0], other = scored.find(x => x.row.chapter !== top.row.chapter);
     return { row: top.row, score: top.score, sure: top.score >= 2.5 && (!other || top.score >= other.score * 1.4) };
   }
+  // ---- clear rules first: a generator already in a chapter of the list keeps that chapter; its subtopic comes from its
+  // name (and its old subtopic), so a Definite Integration question never drifts to Indefinite Integration.
+  // [pattern, subtopic of the list, sure?, what to read: "t" name, "o" old subtopic, "b" both]
+  const PLACE_RULES = {
+    "Rigid Body Dynamics": [
+      [/\b(struck|impulse)\b/, "Angular impulse", true, "t"],
+      [/\b(hits?|strikes|hitting|bullet|impact|collision|collides|rebound\w*|bounces?|restitution|sticking)\b/, "Collisions involving rotation", true, "t"],
+      [/toppl|\btip\b|\btilt|over its vertex/, "Toppling", true, "t"],
+      [/precession|angular momentum/, "Angular momentum and its conservation", true, "t"],
+      [/speeds? of (its|the|a|two)? ?(ends?|top|points?|rim|lowest)|speeds? of points|velocit(y|ies) of (two points|a point|the contact)|instantaneous axis|from the velocities|path of a rim point|accelerations? of (a point|the contact|the top|the front)|relative velocities|velocity of a point/, "@kin", true, "t"],
+      [/spin|slipping|pure sliding|sliding with|insufficient friction|v ≠|placed on a (rough|plank)|rolling check/, "Rolling with slipping and role of friction", true, "t"],
+      [/(roll|ramp).*(incline|ramp)|incline.*roll/, "Rolling on an inclined plane", true, "t"],
+      [/roll|yo-yo|unwinding from|unwinds from|bicycle|carpet|between moving plates|on a rolling|pushed by a vertical stick|pushed at the top/, "Rolling without slipping", true, "t"],
+      [/moment of inertia|\bmi\b|radius of gyration|parallel axes|perpendicular.axis|about (a|an|its|the|one of its) (tangent|diameter|diagonal|corner|edge|side|rim point|line on its surface|end|in-plane)|about a tangent|about axes/, "@mi", true, "t"],
+      [/revolutions|uniform(ly)? (angular )?(accelerat|decelerat|retard)|angle turned|total angle|switched off|from rest covers|rope over a pulley/, "Rotational kinematics", true, "t"],
+      [/kinetic energy|\bke\b|work done|speed after|velocity (when|after)|angular (speed|velocity) (when|after)|when vertical|vertical circle|lowest point|maximum rise|stopping distance|before stopping|speed of the axis|turned through|kinetic energies/, "Rotational kinetic energy and work", true, "t"],
+      [/^(?!.*(cut|breaks?|released?|release)).*(ladder|knife edge|balance|resting|rests on|held by|held horizontal by a|hanging from two strings|on two walls|normal reactions|tensions$|hinge force$|torques?\b|moment arm|r × f)/, "Torque and equilibrium of rigid bodies", true, "t"],
+      [/hinge|hinged|pivot|pinned|pulley|atwood|wound|wrapped|released?|cut\b|breaks?|drum|belt|axle|rotating|spinning|angular acceleration|torque|string tension/, "Rotational dynamics (torque = I alpha)", true, "t"],
+      [/moment of inertia/, "Moment of inertia of standard bodies", false, "o"],
+      [/kinematics/, "Rotational kinematics", false, "o"],
+      [/rolling/, "Rolling without slipping", false, "o"],
+      [/collision|impulse/, "Collisions involving rotation", false, "o"],
+      [/fixed axis|plane motion|dynamics/, "Rotational dynamics (torque = I alpha)", false, "o"]],
+    "Definite Integration": [
+      [/newton.?leibni|fundamental/, "Fundamental theorem of calculus", true, "o"],
+      [/leibni[tz]+ rule/, "Leibniz rule", true, "o"],
+      [/wallis|reduction/, "Wallis formula and reduction", true, "o"],
+      [/inequalit|estimat/, "Estimation and inequalities", true, "o"],
+      [/limit of a sum|riemann/, "Limit of a sum (Riemann sums)", true, "o"],
+      [/area between/, "Area between two curves", true, "o"],
+      [/area/, "Area between a curve and the axes", true, "o"],
+      [/greatest integer|fractional part|modulus|signum/, "Integrals with modulus and greatest integer", true, "o"],
+      [/periodic/, "Periodic functions", true, "o"],
+      [/king|f\(2a|splitting|even|odd|propert/, "Properties of definite integrals", true, "o"],
+      // ways of working out a definite integral (substitution, by parts, partial fractions …): the list has no own subtopic
+      [/./, "Fundamental theorem of calculus", false, "o"]],
+    "Work, Power & Energy": [[/variable/, "Work done by a variable force", true, "o"]],
+    "Circular Motion": [[/rotating|centrifugal/, "Dynamics of circular motion", false, "o"]],
+    "Newton's Laws of Motion": [[/pulley|string|atwood/, "Strings, tension and pulleys", false, "o"]]
+  };
+  // a generator whose name shows it belongs to another chapter of the list (a toppling block filed under Friction)
+  const CHAPTER_RULES = [[/physics/, /toppl|\btilt|\btip\b|ladder/, "Rigid Body Dynamics"]];
+  function placeGuess(g, rows) {
+    const subj = String(g.subject || "").toLowerCase();
+    const mine = rows.filter(r => r.listed && (r.subject.toLowerCase() === subj || (/^math/.test(subj) && /^math/i.test(r.subject))));
+    const title = String(g.title || "").replace(/^\s*(th\s+)?(ex|hlp|sp|p)[-\s]?[\w()-]*(\s+[ivx]+)?(\s+[a-z]?-?\d+[a-z]?)?(\s*\([a-z]+\))?\s*–\s*/i, "").toLowerCase();
+    let chapter = g.chapter;
+    for (const [s, re, c] of CHAPTER_RULES) if (s.test(subj) && re.test(title) && chapter !== c && mine.some(r => r.chapter === c)) chapter = c;
+    if (!mine.some(r => r.chapter === chapter)) return bankGuess(g, rows);
+    const inCh = mine.filter(r => r.chapter === chapter), row = t => inCh.find(r => r.topic === t);
+    const old = String(g.topic || "").toLowerCase();
+    for (const [re, t, sure, what] of PLACE_RULES[chapter] || []) {
+      if (!re.test(what === "t" ? title : what === "o" ? old : `${old} ${title}`)) continue;
+      let topic = t;
+      if (t === "@kin") topic = /roll/.test(title) ? "Rolling without slipping" : "Rotational kinematics";
+      if (t === "@mi") topic = /tangent|diameter|diagonal|corner|edge|side|rim point|parallel|perpendicular.axis|about (a|an|the|its|one of its) (line|end)|in-plane|about axes/.test(title) ? "Parallel and perpendicular axis theorems" : "Moment of inertia of standard bodies";
+      if (row(topic)) return { row: row(topic), score: 9, sure: sure && chapter === g.chapter };
+    }
+    // no rule: the closest subtopic of the same chapter, never another chapter
+    const m = bankGuess(Object.assign({}, g, { chapter }), inCh);
+    return m ? { row: m.row, score: Math.max(m.score, 1.5), sure: false } : null;
+  }
   const inBank = (g, rows) => rows.some(r => r.listed && (r.subject.toLowerCase() === String(g.subject || "").toLowerCase() || (/^math/i.test(r.subject) && /^math/i.test(g.subject || ""))) && r.chapter === g.chapter && (r.topic || "") === (g.topic || ""));
   // chapter + subtopic dropdowns filled from the chapter list (the same list as the bank). A generator can't add its own:
   // a name not in the list shows as "(not in the list)" until one from the list is chosen.
@@ -2082,7 +2144,7 @@
     }
     function matchBox(off, bt) {
       wideModal((b, close) => {
-        const items = off.map(t => { const g = { subject: t.subject, chapter: t.chapter, topic: t.topic, title: t.title, text: t.spec && t.spec.text }; const m = bankMatch(g, bt); if (m) { g.chapter = m.chapter; g.topic = m.topic; } return { t, g }; });
+        const items = off.map(t => { const g = { subject: t.subject, chapter: t.chapter, topic: t.topic, title: t.title, text: t.spec && t.spec.text }; const p = placeGuess(g, bt), m = p && p.score >= 1.5 ? p.row : null; if (m) { g.chapter = m.chapter; g.topic = m.topic; } return { t, g }; });
         const err = h("p", { class: "err small" }), go = h("button", { class: "btn gold", type: "button" }, `Save ${items.length}`);
         go.onclick = async () => {
           go.disabled = true; err.textContent = "";
@@ -2114,8 +2176,9 @@
       try { toast("Reading all generators…"); [rows, bt] = await Promise.all([GET("/api/templates").then(r => r.rows), bankTopics()]); } catch (x) { toast(x.message); return; }
       wideModal((b, close) => {
         const items = rows.map(t => {
-          const listed = inBank(t, bt) && !!t.topic, g = { subject: t.subject, chapter: t.chapter, topic: t.topic, title: t.title, text: t.spec && t.spec.text };
-          const m = listed ? null : bankGuess(g, bt);
+          const g = { subject: t.subject, chapter: t.chapter, topic: t.topic, title: t.title, text: t.spec && t.spec.text }, p = placeGuess(g, bt);
+          // a generator already in the list stays, unless its name shows another chapter (a toppling block filed under Friction)
+          const listed = inBank(t, bt) && !!t.topic && !(p && p.score >= 1.5 && p.row.chapter !== t.chapter), m = listed ? null : p;
           if (m && m.score >= 1.5) { g.chapter = m.row.chapter; g.topic = m.row.topic; }
           return { t, g, listed, sure: !!(m && m.sure && m.score >= 1.5), found: !!(m && m.score >= 1.5) };
         });

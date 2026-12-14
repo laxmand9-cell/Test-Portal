@@ -2098,6 +2098,143 @@
         h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: () => check() }, "Check"), saveBtn, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel")), err, res));
     });
   }
+  // many Word files (or one .zip of them) at once: every chapter in one go. Generators keep the chapter, subtopic and level
+  // written in their file. Subtopics that are not in the chapter list yet are shown with a tick box and added first; then the
+  // generators are saved 25 at a time (the portal checks each one exactly like a single save). Problems can be downloaded as a list.
+  function bulkGenBox() {
+    wideModal((b, close) => {
+      const fileIn = h("input", { type: "file", accept: ".docx,.zip", multiple: true, id: "bulk-file" });
+      const note = h("p", { class: "small" }), res = h("div", { style: "display:grid;gap:10px" }), err = h("p", { class: "err small" });
+      const goBtn = h("button", { class: "btn gold", type: "button", hidden: true }, "Save");
+      const TOK = /\[\[img:(\d+)(?::\d+)?\]\]/g, CHUNK = 25;
+      let gens = [], probs = [], newTops = [], docs = [], busy = false;
+      const tick = () => new Promise(ok => setTimeout(ok, 0));
+      const probList = () => csv([["file", "table no.", "name", "chapter", "subtopic", "problem"], ...probs.map(p => [p.file, p.table, p.title, p.chapter, p.topic, p.problem])]);
+      const probBtn = label => h("button", { class: "btn ghost small", type: "button", onclick: () => download("generator_problems.csv", probList()) }, label);
+      async function readAll(files) {
+        await need("jszip", "katex", "docx");
+        const list = [];
+        for (const f of files) {
+          if (/\.zip$/i.test(f.name)) {
+            const z = await window.JSZip.loadAsync(f);
+            for (const e of Object.values(z.files)) if (!e.dir && /\.docx$/i.test(e.name) && !/(^|\/)(~\$|\._|__MACOSX)/.test(e.name)) list.push({ name: e.name.split("/").pop(), buf: () => e.async("arraybuffer") });
+          } else if (/\.docx$/i.test(f.name)) list.push({ name: f.name, buf: () => f.arrayBuffer() });
+        }
+        return list.sort((x, y) => x.name.localeCompare(y.name));
+      }
+      fileIn.onchange = async () => {
+        if (busy || !fileIn.files.length) return;
+        busy = true; goBtn.hidden = true; err.textContent = ""; show(res); gens = []; probs = []; newTops = []; docs = [];
+        try {
+          const list = await readAll([...fileIn.files]);
+          if (!list.length) { note.textContent = "No Word files found. Choose .docx files or a .zip of them."; return; }
+          const syl = (await loadSyl(true)).syllabus;
+          const want = new Map();   // subtopics not in the list yet, per subject and chapter
+          for (const [fi, d] of list.entries()) {
+            note.textContent = `Reading ${fi + 1} of ${list.length}: ${d.name}…`; await tick();
+            let r; try { r = await window.DocxQ.read(await d.buf()); } catch (e) { probs.push({ file: d.name, table: "", title: "", chapter: "", topic: "", problem: "This Word file could not be read." }); continue; }
+            docs[fi] = { name: d.name, images: r.images, links: {} };
+            const tables = r.pairTables.filter(tb => !tb.example);
+            for (const [ti, tb] of tables.entries()) {
+              let img = null;
+              const rows = tb.rows.map(([l, v]) => [l, String(v || "").replace(TOK, (_, i) => { if (img == null) img = +i; return ""; }).replace(/[ \t]+\n/g, "\n").trim()]);
+              const g = genFromPairs(rows); if (!g || !(g.text || "").trim()) continue;
+              g._doc = fi; g._img = img; g._table = ti + 1;
+              const fail = m => probs.push({ file: d.name, table: ti + 1, title: g.title || "", chapter: g.chapter || "", topic: g.topic || "", problem: m });
+              const errs = window.TPL.check(g); if (!g.title) errs.unshift("no Name");
+              if ((g.forms || []).length > 3) errs.push("more than 4 forms (the portal allows at most 4)");
+              const long = [g.condition, g.answer, ...(g.wrongs || []), ...(g.calcs || []).map(c => c.formula), ...(g.vars || []).map(v => v.list)].some(x => String(x || "").trim().length > 10000);
+              if (long) errs.push("a formula or condition is over 10,000 characters (the portal's limit)");
+              if (!errs.length) { try { window.TPL.make(g); } catch (e) { errs.push(e.message); } }
+              if (!errs.length) { try { const n = window.TPL.varietyInfo(g).total; if (n < TPL_MIN_VERSIONS) errs.push(`only ${n} different version${n === 1 ? "" : "s"} possible (a generator needs at least ${TPL_MIN_VERSIONS})`); } catch (e) { errs.push(e.message); } }
+              const sk = sylSubject(syl, g.subject), ch = sk ? sylFind(syl[sk], g.chapter) : null;
+              if (!sk) errs.push(`subject “${g.subject || ""}” is not in the chapter list`);
+              else if (!ch) errs.push(`chapter “${g.chapter || ""}” is not in the chapter list`);
+              if (errs.length) { fail(errs.join("; ")); continue; }
+              g.subject = sk; g.chapter = ch.chapter;
+              if (g.topic) {
+                const hit = ch.topics.find(t => sylNorm(t) === sylNorm(g.topic)) || ch.topics.find(t => sylLoose(t) === sylLoose(g.topic));
+                if (hit) g.topic = hit;
+                else { const k = `${sk}\u0001${ch.chapter}\u0001${sylNorm(g.topic)}`; if (!want.has(k)) want.set(k, { subject: sk, chapter: ch.chapter, name: g.topic, n: 0, on: true }); want.get(k).n++; g._new = k; }
+              }
+              gens.push(g);
+              if (gens.length % 40 === 0) await tick();
+            }
+          }
+          newTops = [...want.entries()].map(([k, v]) => Object.assign(v, { k }));
+          const files = list.length, ready = gens.length;
+          note.textContent = "";
+          show(res,
+            h("p", { style: "margin:0" }, h("b", {}, `${ready} generator${ready === 1 ? "" : "s"} ready from ${files} file${files === 1 ? "" : "s"}.`),
+              probs.length ? ` ${probs.length} can't be saved as they are (they are skipped).` : ""),
+            probs.length ? h("div", { class: "row" }, probBtn(`Download the ${probs.length} problems`)) : null,
+            newTops.length ? h("div", { class: "card", style: "display:grid;gap:6px" },
+              h("b", {}, `${newTops.length} new subtopic${newTops.length === 1 ? "" : "s"} will be added to the chapter list:`),
+              h("p", { class: "small muted", style: "margin:0" }, "Untick any you don't want; its generators are then skipped."),
+              ...newTops.map(t => { const c = h("input", { type: "checkbox", checked: true }); c.onchange = () => { t.on = c.checked; count(); };
+                return h("label", { class: "chk-line small" }, c, ` ${t.subject} · ${t.chapter} → `, h("b", {}, t.name), ` (${t.n})`); })) : null);
+          count();
+        } catch (e) { err.textContent = "The files could not be read: " + e.message; }
+        finally { busy = false; }
+      };
+      const chosen = () => gens.filter(g => !g._new || newTops.find(t => t.k === g._new).on);
+      function count() { const n = chosen().length, nt = newTops.filter(t => t.on).length; goBtn.hidden = !n;
+        goBtn.textContent = `${nt ? `Add ${nt} subtopic${nt === 1 ? "" : "s"} and save` : "Save"} ${n} generator${n === 1 ? "" : "s"}`; }
+      // during a portal restart, wait and try again (up to ~2 minutes)
+      async function retry(fn, label) {
+        for (let wait = 0; ; wait++) {
+          try { return await fn(); }
+          catch (e) { if (e.restart && wait < 24) { goBtn.textContent = `Portal restarting — waiting… ${label}`; await new Promise(ok => setTimeout(ok, 5000)); continue; } throw e; }
+        }
+      }
+      goBtn.onclick = async () => {
+        if (busy) return; busy = true; goBtn.disabled = true; fileIn.disabled = true; err.textContent = "";
+        const todo = chosen(), skipped = gens.length - todo.length;
+        let saved = 0, dup = 0; const fails = [];
+        const failG = (g, m) => fails.push({ file: docs[g._doc].name, table: g._table, title: g.title, chapter: g.chapter, topic: g.topic, problem: m });
+        try {
+          for (const t of newTops.filter(x => x.on)) {
+            goBtn.textContent = `Adding subtopic: ${t.name}…`;
+            try { await retry(() => POST("/api/syllabus", { subject: t.subject, op: "add-topic", chapter: t.chapter, name: t.name }), ""); }
+            catch (e) { if (!/already in the list/.test(e.message)) { t.failed = e.message; } }
+          }
+          SYL_CACHE = null;
+          const ok = todo.filter(g => { const t = g._new && newTops.find(x => x.k === g._new); if (t && t.failed) { failG(g, `subtopic “${t.name}” could not be added: ${t.failed}`); return false; } return true; });
+          for (let i = 0; i < ok.length; i += CHUNK) {
+            const part = ok.slice(i, i + CHUNK);
+            goBtn.textContent = `Saving ${Math.min(i + CHUNK, ok.length)} of ${ok.length}… (${saved} saved)`;
+            for (const g of part) {   // each diagram is uploaded once, made small
+              if (g._img == null) continue;
+              const d = docs[g._doc], im = d.images[g._img];
+              if (d.links[g._img] === undefined) { d.links[g._img] = ""; if (im && im.ok) { try { d.links[g._img] = (await retry(async () => POST("/api/images", { data: await shrinkImage(im.blob) }), "")).url; } catch (e) { /* saved without diagram */ } } }
+              g.image = d.links[g._img] || "";
+            }
+            const items = part.map(g => { const o = Object.assign({}, g, { placeChosen: true }); for (const k of Object.keys(o)) if (k[0] === "_") delete o[k]; return o; });
+            let out;
+            try { out = (await retry(() => POST("/api/templates/bulk", { items }), `(${saved} saved)`)).results || []; }
+            catch (e) { part.forEach(g => failG(g, e.message)); continue; }
+            part.forEach((g, j) => { const r = out[j] || { ok: false, error: "No answer from the portal." }; if (r.ok && r.dup) dup++; else if (r.ok) saved++; else failG(g, r.error); });
+          }
+        } finally { busy = false; }
+        probs = probs.concat(fails);
+        const nt = newTops.filter(t => t.on && !t.failed).length;
+        show(res, h("div", { class: "card", style: "display:grid;gap:6px" },
+          h("b", {}, `${saved} generator${saved === 1 ? "" : "s"} saved.`),
+          nt ? h("span", { class: "small" }, `${nt} new subtopic${nt === 1 ? "" : "s"} added to the chapter list.`) : null,
+          dup ? h("span", { class: "small" }, `${dup} were already in the portal and were not saved again.`) : null,
+          skipped ? h("span", { class: "small" }, `${skipped} skipped because their new subtopic was unticked.`) : null,
+          fails.length ? h("span", { class: "err small" }, `${fails.length} could not be saved.`) : null,
+          probs.length ? h("div", { class: "row" }, probBtn(`Download all ${probs.length} problems`)) : null));
+        goBtn.hidden = true; fileIn.disabled = false; goBtn.disabled = false;
+        toast(`${saved} generator${saved === 1 ? "" : "s"} saved`);
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      };
+      b.append(h("div", { style: "display:grid;gap:12px" }, h("h2", {}, "Upload many Word files"),
+        h("p", { class: "small", style: "margin:0" }, "Choose several filled Word files, or one .zip of them. Each generator keeps the chapter, subtopic and level written in its table. Nothing is saved until you press Save."),
+        fileIn, note, err, res,
+        h("div", { class: "row" }, goBtn, h("button", { class: "btn ghost", type: "button", onclick: () => { if (!busy) close(); } }, "Close"))));
+    });
+  }
   // ================================================================ chapters and subtopics (central team's own list)
   const sylView = { subject: "", open: new Set(), find: "" };
   route(/^\/syllabus$/, async view => {
@@ -2396,7 +2533,7 @@
     subj.onchange = () => { chap.value = ""; rememberPlace(); loadSummary().then(load); }; chap.onchange = () => { rememberPlace(); load(); }; vers.onchange = load;
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Question generator"),
         h("p", { class: "sub" }, "Each generator is one question that gets new numbers every time. Use them in papers from the test's question picker (“Question generator”).")),
-        h("div", { class: "row shrink" }, h("button", { class: "btn ghost", type: "button", onclick: matchAllBox }, "Move to chapters"), h("button", { class: "btn ghost", type: "button", onclick: wordGenBox }, "Upload from Word"), h("a", { class: "btn gold", href: "#/templates/new" }, "New generator"))),
+        h("div", { class: "row shrink" }, h("button", { class: "btn ghost", type: "button", onclick: matchAllBox }, "Move to chapters"), h("button", { class: "btn ghost", type: "button", onclick: wordGenBox }, "Upload from Word"), h("button", { class: "btn ghost", type: "button", onclick: bulkGenBox }, "Upload many Word files"), h("a", { class: "btn gold", href: "#/templates/new" }, "New generator"))),
       fixBox, h("div", { class: "row", style: "align-items:center" }, subj, chap, vers, countEl, h("span", { style: "flex:1" }),
         h("button", { class: "btn small ghost", type: "button", onclick: chapterWordBox }, "Download as Word"),
         h("button", { class: "btn small ghost danger-t", type: "button", onclick: () => all.length ? delBox(all) : toast("Choose a chapter first") }, "Delete all shown")), list);

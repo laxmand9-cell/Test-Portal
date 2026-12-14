@@ -1928,8 +1928,8 @@ function cleanTemplate(b, isNew) {
 }
 const tplOut = r => Object.assign(r, { spec: JSON.parse(r.spec || "{}") });
 // a generator sits under a chapter and subtopic of the chapter list (the same list as the bank); it can't add its own
-async function placeFromList(t) {
-  const m = SYL.matchPlace(await getSyllabus(), t.subject, t.chapter, t.topic);
+async function placeFromList(t, syl) {
+  const m = SYL.matchPlace(syl || await getSyllabus(), t.subject, t.chapter, t.topic);
   if (!m.subject) bad(`${t.subject || "This subject"} has no chapters in the chapter list yet. Add them under Question bank → Chapters & subtopics.`);
   if (!m.chapter) bad(t.chapter ? `“${t.chapter}” is not in the chapter list. Choose a chapter from the list, or add it under Question bank → Chapters & subtopics.` : "Choose a chapter.");
   if (t.topic && !m.topic) bad(`“${t.topic}” is not a subtopic of ${m.chapter} in the chapter list. Choose one from the list, or add it under Question bank → Chapters & subtopics.`);
@@ -2003,6 +2003,35 @@ app.post("/api/templates", auth, central, wrap(async req => {
   const id = await insert(`INSERT INTO templates (title, subject, chapter, topic, qtype, difficulty, spec, image, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     t.title, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, JSON.stringify(t.spec), t.image, req.user.id, Date.now(), Date.now());
   return { id };
+}));
+// many generators in one go (the "Upload many Word files" box): the chapter list and the saved generators are read once per
+// request instead of once per generator, so thousands of generators upload in minutes. Each one is checked exactly like a
+// single save; one that fails is reported and the rest are still saved.
+const TPL_BULK_MAX = 50;
+app.post("/api/templates/bulk", auth, central, wrap(async req => {
+  const items = Array.isArray(req.body && req.body.items) ? req.body.items : bad("Nothing to save.");
+  if (!items.length) bad("Nothing to save.");
+  if (items.length > TPL_BULK_MAX) bad(`Send at most ${TPL_BULK_MAX} generators at a time.`);
+  const syl = await getSyllabus(), have = new Map();
+  for (const r of await qa("SELECT title, spec FROM templates WHERE COALESCE(hidden,0)=0")) {
+    try { have.set(TPL.key(JSON.parse(r.spec || "{}")), r.title); } catch (e) { /* a broken generator matches nothing */ }
+  }
+  const results = [];
+  for (const b of items) {
+    try {
+      const t0 = await placeFromList(cleanTemplate(b || {}, true), syl);
+      const k = TPL.key(t0.spec);
+      if (have.has(k)) { results.push({ ok: true, dup: have.get(k) }); continue; }
+      const t = await storeTplImage(t0);
+      const id = await insert(`INSERT INTO templates (title, subject, chapter, topic, qtype, difficulty, spec, image, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        t.title, t.subject, t.chapter, t.topic, t.qtype, t.difficulty, JSON.stringify(t.spec), t.image, req.user.id, Date.now(), Date.now());
+      have.set(k, t.title); results.push({ ok: true, id });
+    } catch (e) {
+      if (!e.status) console.error("bulk generator save:", e);
+      results.push({ ok: false, error: e.status ? e.message : "Could not be saved." });
+    }
+  }
+  return { results };
 }));
 app.put("/api/templates/:id", auth, central, wrap(async req => {
   (await q1("SELECT id FROM templates WHERE id=?", req.params.id)) || bad("Not found.");

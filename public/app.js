@@ -313,7 +313,13 @@
   };
   // every view that holds maths written as LaTeX (\( \), \[ \], $ $, $$ $$) gets it typeset
   const show = (el, ...kids) => { el.replaceChildren(...kids.flat().filter(k => k != null && k !== false)); renderMath(el); };
-  const toast = msg => { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 3500); };
+  // short messages slide up from the bottom and ease away
+  const toast = msg => {
+    const t = $("#toast"); clearTimeout(toast.t); clearTimeout(toast.o);
+    t.textContent = msg; t.classList.remove("out"); t.hidden = false;
+    t.classList.remove("pop"); void t.offsetWidth; t.classList.add("pop");
+    toast.t = setTimeout(() => { t.classList.add("out"); toast.o = setTimeout(() => { t.hidden = true; t.classList.remove("out", "pop"); }, 220); }, 3500);
+  };
   window.TPX = { h, show: (...a) => show(...a), renderMath: el => renderMath(el), toast: m => toast(m), GET: u => GET(u), POST: (u, b) => POST(u, b), PUT: (u, b) => PUT(u, b), richNode: x => richNode(x) };
   const RESTARTING = "The portal is restarting or busy (this happens for 1–2 minutes when an update is installed). Please try again in a minute.";
   async function api(method, url, body, tries) {
@@ -341,15 +347,40 @@
     document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
   }
   const csv = rows => rows.map(r => r.map(v => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(",")).join("\r\n") + "\r\n";
+  // pop-ups: on phones they rise from the bottom and can be swiped down; closing eases out
+  // (the pop-up itself hides at once, as before; a picture of it fades away on top)
+  function modalGhost(m) {
+    try {
+      const g = m.cloneNode(true);
+      g.removeAttribute("id"); g.querySelectorAll("[id]").forEach(x => x.removeAttribute("id"));
+      g.classList.add("closing"); g.setAttribute("aria-hidden", "true"); g.inert = true; g.hidden = false;
+      document.body.append(g); setTimeout(() => g.remove(), 220);
+    } catch (e) { /* only a picture */ }
+  }
   function modal(build) {
-    const m = $("#modal"), body = $("#modal-body");
+    const m = $("#modal"), body = $("#modal-body"), card = m.querySelector(".modal-card");
+    card.style.removeProperty("--drag");
     body.replaceChildren(); m.hidden = false;
-    const close = () => { m.hidden = true; body.replaceChildren(); };
+    const close = () => {
+      if (!m.hidden && !calm() && !document.body.classList.contains("exam-mode")) modalGhost(m);
+      m.hidden = true; body.replaceChildren(); card.style.removeProperty("--drag");
+    };
+    m.closeTop = close;
     build(body, close);
     m.onclick = e => { if (e.target === m) close(); };
     const first = body.querySelector("input,select,textarea,button"); if (first) first.focus();
     return close;
   }
+  // drag the little bar at the top of a phone pop-up down to close it
+  (function sheetDrag() {
+    const m = $("#modal"), card = m && m.querySelector(".modal-card"), grab = card && card.querySelector(".grab"); if (!grab) return;
+    let y0 = null;
+    grab.addEventListener("pointerdown", e => { y0 = e.clientY; card.classList.add("dragging"); try { grab.setPointerCapture(e.pointerId); } catch (x) { /* fine */ } });
+    grab.addEventListener("pointermove", e => { if (y0 != null) card.style.setProperty("--drag", Math.max(0, e.clientY - y0) + "px"); });
+    const end = e => { if (y0 == null) return; const d = e.clientY - y0; y0 = null; card.classList.remove("dragging");
+      if (d > 90 && m.closeTop) m.closeTop(); else card.style.removeProperty("--drag"); };
+    grab.addEventListener("pointerup", end); grab.addEventListener("pointercancel", end);
+  })();
   function confirmBox(text, yes, onYes) {
     modal((b, close) => b.append(h("h2", {}, text), h("div", { class: "row" },
       h("button", { class: "btn danger", type: "button", onclick: async () => { close(); await onYes(); } }, yes),
@@ -387,21 +418,50 @@
     const view = $("#view");
     document.body.classList.toggle("login-mode", hash === "/login");
     if (hash === "/login") { $("#bar").hidden = true; return loginView(view); }
-    drawBar(hash);
     view.classList.toggle("no-math", /^\/enquiries/.test(hash));
     for (const r of routes) {
       const m = hash.match(r.re);
       if (!m) continue;
       if (r.who && !r.who.includes(state.me.role)) break;
-      show(view, skeleton());
-      try { await r.fn(view, ...m.slice(1)); countUp(view); }
+      const dir = pageDir(lastHash, hash); lastHash = hash;
+      let job = null, begun;
+      const ready = new Promise(res => (begun = res));
+      const start = () => { drawBar(hash); show(view, skeleton()); window.scrollTo(0, 0); job = Promise.resolve().then(() => r.fn(view, ...m.slice(1))); begun(); return job; };
+      let slid = false;
+      if (slide(dir)) {
+        // the old page stays a moment while the new one loads, then slides across; grey shapes show only if loading takes longer
+        try {
+          document.documentElement.dataset.dir = dir;
+          const vt = document.startViewTransition(() => { start(); return Promise.race([job.catch(() => {}), new Promise(res => setTimeout(res, 220))]); });
+          [vt.ready, vt.finished, vt.updateCallbackDone].forEach(p => p && p.catch(() => {}));
+          const mine = ++slides; // the page's name for sliding is only set while it slides
+          Promise.resolve(vt.finished).catch(() => {}).then(() => { if (mine === slides) delete document.documentElement.dataset.dir; });
+          slid = true;
+        } catch (e) { slid = false; }
+      }
+      if (!slid) start();
+      await ready;
+      try { await job; countUp(view); }
       catch (e) { show(view, h("div", { class: "card" }, h("h2", {}, "Could not open this page"), h("p", { class: "err" }, e.message))); }
-      window.scrollTo(0, 0);
+      if (!slid) window.scrollTo(0, 0);
       return;
     }
     location.hash = state.me.role === "student" ? "#/my" : "#/";
   }
   window.addEventListener("hashchange", render);
+  // page changes slide: a deeper page comes in from the right, going back slides the other way, side-by-side pages fade
+  let lastHash = null, slides = 0;
+  const STUDENT_TABS = ["/my", "/practice", "/account"];
+  function pageDir(from, to) {
+    if (from == null || from === to || /^\/exam\//.test(from) || /^\/exam\//.test(to)) return "none"; // the exam screen stays still
+    const parts = x => x.split("?")[0].split("/").filter(Boolean), a = parts(from), b = parts(to);
+    if (STUDENT_TABS.includes(from) && STUDENT_TABS.includes(to)) return "tab";
+    if (a.length <= 1 && b.length <= 1) return "tab";
+    if (a[0] !== b[0]) return b.length > a.length ? "fwd" : "tab";
+    return b.length > a.length ? "fwd" : b.length < a.length ? "back" : "fwd";
+  }
+  const slide = dir => dir !== "none" && typeof document.startViewTransition === "function" && !calm() &&
+    !document.body.classList.contains("exam-mode") && !document.body.classList.contains("print-mode") && !document.hidden;
   // grey placeholder shapes while a page loads
   function skeleton() {
     const bar = (w, hh = 14) => h("i", { class: "sk", style: `width:${w};height:${hh}px` });
@@ -478,9 +538,9 @@
     const head = h("div", { class: "drawer-head" }, h("span", {}, "Menu"),
       h("button", { class: "drawer-close", type: "button", "aria-label": "Close menu", onclick: () => { setMenu(false); $("#menu-btn").focus(); },
         html: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>' }));
-    $("#nav").replaceChildren(head, ...items.map(([href, t, ic]) => {
+    $("#nav").replaceChildren(head, ...items.map(([href, t, ic], i) => {
       const on = "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href)) || (href === "#/dashboard" && (hash.startsWith("/readiness") || hash.startsWith("/practice-analysis"))) || (href === "#/practice" && hash.startsWith("/mistakes"));
-      return h("a", { href, class: on ? "on" : "", "aria-current": on ? "page" : null, onclick: () => setMenu(false) }, navIcon(ic), h("span", {}, t));
+      return h("a", { href, class: on ? "on" : "", style: `--i:${i}`, "aria-current": on ? "page" : null, onclick: () => setMenu(false) }, navIcon(ic), h("span", {}, t));
     }));
     const place = me.role === "zone" ? me.zone : me.role === "campus" ? me.campus : student ? `Roll ${me.roll}` : "";
     $("#who").textContent = me.name || me.username;
@@ -4333,7 +4393,31 @@ Chapter: Newton's Laws of Motion` });
       tests.length ? progressView(tests) : null,
       h("h2", { class: "tc-title" }, "My tests"),
       tests.length ? h("div", { class: "tcards" }, tests.map(testCard)) : h("div", { class: "card" }, h("p", { class: "empty" }, "No results yet. Your marks appear here once your institute publishes them.")));
+    if (last && delta > 0) cheer(view.querySelector(".hero .ring"), `${me.username}:${last.id}`);
   }, ["student"]);
+  // a small gold burst from the score ring, once per test, when the latest score went up
+  function cheer(from, key) {
+    try {
+      if (!from || calm() || typeof from.animate !== "function") return;
+      const k = "tp-cheer", seen = JSON.parse(localStorage.getItem(k) || "[]");
+      if (seen.includes(key)) return;
+      localStorage.setItem(k, JSON.stringify([key, ...seen].slice(0, 30)));
+      setTimeout(() => {
+        if (!from.isConnected) return;
+        const r = from.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+        const box = h("div", { "aria-hidden": "true" });
+        document.body.append(box);
+        for (let i = 0; i < 18; i++) {
+          const p = h("i", { class: "spark", style: `left:${x}px;top:${y}px` }), a = (i / 18) * Math.PI * 2 + Math.random() * .3, d = 46 + Math.random() * 46;
+          box.append(p);
+          p.animate([{ transform: "translate(-50%,-50%) scale(1)", opacity: 1 },
+            { transform: `translate(calc(-50% + ${Math.cos(a) * d}px), calc(-50% + ${Math.sin(a) * d + 18}px)) rotate(${Math.random() * 300}deg) scale(.5)`, opacity: 0 }],
+            { duration: 700 + Math.random() * 300, easing: "cubic-bezier(.16,1,.3,1)", fill: "forwards" });
+        }
+        setTimeout(() => box.remove(), 1200);
+      }, 650);
+    } catch (e) { /* only decoration */ }
+  }
 
   // one result card per test: name, size, timing, total and subject scores, Analytics button
   function testCard(t) {

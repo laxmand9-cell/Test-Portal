@@ -161,7 +161,17 @@
     function touch() { dirty = true; S.cur = cur; }
     function go(i) {
       if (i < 0 || i >= Q.length) return;
+      const was = cur;
       cur = i; S.seen[Q[cur].qno] = true; touch(); drawAll();
+      if (i !== was) slideIn(i > was ? 1 : -1);
+    }
+    // the new question eases in from the side it came from (short, and off for reduced motion)
+    function slideIn(dir) {
+      try {
+        const el = main.querySelector(".nta-qscroll");
+        if (!el || typeof el.animate !== "function" || (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches)) return;
+        el.animate([{ transform: `translateX(${dir * 18}px)`, opacity: .35 }, { transform: "none", opacity: 1 }], { duration: 170, easing: "cubic-bezier(.16,1,.3,1)" });
+      } catch (e) { /* only decoration */ }
     }
     function saveNext() { const q = Q[cur].qno; if (sel) { S.ans[q] = sel; firstAns(q); } else delete S.ans[q]; S.mark[q] = false; touch(); next(); }
     function saveMark() { const q = Q[cur].qno; if (!sel) { toast("Choose an answer first, or use Mark for Review & Next."); return; } S.ans[q] = sel; firstAns(q); S.mark[q] = true; touch(); next(); }
@@ -183,6 +193,7 @@
       S.time[Q[cur].qno] = (S.time[Q[cur].qno] || 0) + (now - lastTick) / 1000; lastTick = now;
       timeEl.textContent = clock(left);
       timeEl.classList.toggle("low", left < 5 * 60000);
+      timeEl.classList.toggle("warn", left < 10 * 60000);
       if (left <= 0 && !finished) submit(true);
     };
     const timerId = setInterval(tick, 1000);

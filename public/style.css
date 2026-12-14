@@ -1168,3 +1168,105 @@ tr.muted td{opacity:.6}
 /* question generators in the bank list */
 .gen-list { display: grid; gap: 10px; margin-bottom: 14px }
 .gen-qc { border-left: 4px solid var(--gold, #c9a227) }
+
+/* ================================================================ Look 3: fluid motion
+   Page changes slide, pop-ups rise as sheets on phones, the menu springs open, messages slide up.
+   Only transform and opacity move. Everything here switches off for reduced motion, the exam screen and print. */
+:root {
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --ease-in: cubic-bezier(.55, 0, .75, .2);
+  --spring: cubic-bezier(.34, 1.3, .64, 1);
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root { --spring: linear(0, .06 2%, .24 5%, .52 10%, .76 16%, .9 22%, .97 29%, 1.006 38%, 1.012 46%, 1.003 60%, 1) }
+}
+
+/* page changes: deeper pages come in from the right, going back slides left, tabs cross-fade */
+html[data-dir] #view { view-transition-name: page }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .18s }
+::view-transition-group(page) { animation-duration: .32s; animation-timing-function: var(--ease-out) }
+::view-transition-old(page) { animation: .14s var(--ease-in) both vt-out-up }
+::view-transition-new(page) { animation: .32s var(--ease-out) both vt-in-up }
+html[data-dir="fwd"]::view-transition-old(page) { animation-name: vt-out-l }
+html[data-dir="fwd"]::view-transition-new(page) { animation-name: vt-in-r }
+html[data-dir="back"]::view-transition-old(page) { animation-name: vt-out-r }
+html[data-dir="back"]::view-transition-new(page) { animation-name: vt-in-l }
+@keyframes vt-out-up { to { opacity: 0; transform: translateY(-6px) } }
+@keyframes vt-in-up { from { opacity: 0; transform: translateY(10px) } }
+@keyframes vt-out-l { to { opacity: 0; transform: translateX(-32px) } }
+@keyframes vt-in-r { from { opacity: 0; transform: translateX(40px) } }
+@keyframes vt-out-r { to { opacity: 0; transform: translateX(32px) } }
+@keyframes vt-in-l { from { opacity: 0; transform: translateX(-40px) } }
+/* students' bottom tabs: the highlight glides to the tab you pick */
+@media (max-width: 1023.98px) {
+  html[data-dir] body.role-student .bar nav a.on .nav-ic { view-transition-name: navpill }
+  ::view-transition-group(navpill) { animation-duration: .34s; animation-timing-function: var(--spring) }
+  body.role-student .bar nav a:active .nav-ic { transform: scale(.9) }
+  body.role-student .bar nav a .nav-ic { transition: background-color .2s, transform .15s var(--ease-out) }
+}
+
+/* the side menu springs open and its links arrive one after another */
+body.role-admin.menu-open .bar nav { transition: transform .42s var(--spring) }
+body.role-admin .bar nav { transition: transform .2s var(--ease-in), visibility 0s linear .2s }
+body.role-admin.menu-open .bar nav a { animation: tp-nav-in .36s var(--ease-out) both; animation-delay: calc(.04s + var(--i, 0) * .025s) }
+@media (min-width: 1024px) {
+  body.role-student.menu-open .bar nav { transition: transform .42s var(--spring) }
+  body.role-student .bar nav { transition: transform .2s var(--ease-in), visibility 0s linear .2s }
+  body.role-student.menu-open .bar nav a { animation: tp-nav-in .36s var(--ease-out) both; animation-delay: calc(.04s + var(--i, 0) * .025s) }
+}
+@keyframes tp-nav-in { from { opacity: 0; transform: translateX(-14px) } }
+.scrim { animation: tp-fade .24s var(--ease-out) both }
+
+/* pop-ups: a soft pop on bigger screens, closing is quicker than opening */
+.grab { display: none }
+.modal:not([hidden]) { animation: tp-fade .2s var(--ease-out) both }
+.modal:not([hidden]) .modal-card { animation: tp-pop .34s var(--ease-out) backwards }
+.modal.closing { animation: tp-fade-out .18s var(--ease-in) both !important; pointer-events: none; z-index: 31 }
+.modal.closing .modal-card { animation: tp-pop-out .18s var(--ease-in) both !important }
+@keyframes tp-fade-out { to { opacity: 0 } }
+@keyframes tp-pop-out { to { opacity: 0; transform: translateY(10px) scale(.98) } }
+/* on phones they rise from the bottom as a sheet you can pull down to close */
+@media (max-width: 599.98px) {
+  .modal { place-items: end stretch; padding: 0 !important; padding-bottom: var(--kb, 0px) !important }
+  .modal .modal-card, #modal .modal-card { max-width: none; width: 100%; border-radius: 20px 20px 0 0; max-height: calc(92dvh - var(--kb, 0px));
+    padding: 8px 16px calc(18px + env(safe-area-inset-bottom)); transform: translateY(var(--drag, 0px)); box-shadow: 0 -10px 40px rgb(8 14 30 / .25) }
+  .modal .modal-card.dragging { transition: none }
+  .modal .modal-card:not(.dragging) { transition: transform .28s var(--ease-out) }
+  .grab { display: block; justify-self: center; width: 100%; height: 22px; margin: -4px 0 -6px; cursor: grab; touch-action: none }
+  .grab::before { content: ""; display: block; width: 40px; height: 5px; border-radius: 999px; background: var(--line); margin: 8px auto 0 }
+  .modal:not([hidden]) .modal-card { animation: tp-sheet-up .38s var(--ease-out) backwards }
+  .modal.closing .modal-card { animation: tp-sheet-down .2s var(--ease-in) both !important }
+}
+@keyframes tp-sheet-up { from { transform: translateY(100%) } }
+@keyframes tp-sheet-down { to { transform: translateY(calc(100% + var(--drag, 0px))) } }
+
+/* short messages slide up with a little bounce, then ease away */
+#toast { border-radius: 12px; box-shadow: 0 10px 30px rgb(8 14 30 / .28); font-weight: 600 }
+#toast.pop { animation: tp-toast-in .42s var(--spring) both }
+#toast.out { animation: tp-toast-out .2s var(--ease-in) both }
+@keyframes tp-toast-in { from { opacity: 0; transform: translate(-50%, 24px) scale(.96) } to { opacity: 1; transform: translate(-50%, 0) } }
+@keyframes tp-toast-out { to { opacity: 0; transform: translate(-50%, 12px) } }
+
+/* buttons and cards answer a press straight away */
+.btn { transition: background-color .15s, color .15s, box-shadow .2s var(--ease-out), transform .2s var(--ease-out), border-color .15s }
+.btn:active:not(:disabled) { transform: scale(.96); transition-duration: .08s }
+.tcard, .stat, .hero-score { transition: box-shadow .25s var(--ease-out), transform .25s var(--ease-out), background-color .15s }
+.tcard:active { transform: scale(.985) }
+.view > * { animation-timing-function: var(--ease-out); animation-duration: .36s }
+.tcards > .tcard { animation-timing-function: var(--ease-out); animation-duration: .4s }
+
+/* a small gold burst when a student's latest score went up */
+.spark { position: fixed; width: 7px; height: 7px; border-radius: 2px; pointer-events: none; z-index: 70; background: #e2b44c }
+.spark:nth-child(3n) { background: #8bb21c; border-radius: 50% } .spark:nth-child(3n+1) { background: #f4d58a }
+
+/* exam screen: only a gentle slide between questions and an amber clock in the last 10 minutes */
+.nta-time.warn:not(.low) { background: #b45309; color: #fff }
+
+/* none of the above on the exam screen, in print, or for people who asked for less motion */
+body.exam-mode .modal-card, body.exam-mode #toast { animation: none !important }
+@media print { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important } }
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important }
+  .modal.closing, .modal.closing .modal-card, #toast.pop, #toast.out { animation: none !important }
+  .modal .modal-card { transition: none !important }
+}

@@ -476,11 +476,6 @@ svg.dash-chart .cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray:
 @keyframes tp-grow { from { transform: scaleX(0) } to { transform: scaleX(1) } }
 @keyframes tp-draw { from { stroke-dashoffset: 1600 } to { stroke-dashoffset: 0 } }
 @keyframes tp-shine { from { background-position: 200% 0 } to { background-position: -200% 0 } }
-/* pages ease in, a few blocks one after another */
-.view > * { animation: tp-rise .28s cubic-bezier(.2, .7, .3, 1) both }
-.view > *:nth-child(2) { animation-delay: .03s } .view > *:nth-child(3) { animation-delay: .06s } .view > *:nth-child(4) { animation-delay: .09s } .view > *:nth-child(n+5) { animation-delay: .12s }
-.tcards > .tcard { animation: tp-rise .3s cubic-bezier(.2, .7, .3, 1) both }
-.tcards > .tcard:nth-child(2) { animation-delay: .04s } .tcards > .tcard:nth-child(3) { animation-delay: .08s } .tcards > .tcard:nth-child(n+4) { animation-delay: .12s }
 /* pop-ups */
 .modal:not([hidden]) { animation: tp-fade .18s ease both }
 .modal:not([hidden]) .modal-card { animation: tp-pop .26s cubic-bezier(.2, .8, .3, 1) both }
@@ -1181,28 +1176,20 @@ tr.muted td{opacity:.6}
   :root { --spring: linear(0, .06 2%, .24 5%, .52 10%, .76 16%, .9 22%, .97 29%, 1.006 38%, 1.012 46%, 1.003 60%, 1) }
 }
 
-/* page changes: deeper pages come in from the right, going back slides left, tabs cross-fade */
-html[data-dir] #view { view-transition-name: page }
-::view-transition-old(root), ::view-transition-new(root) { animation-duration: .18s }
-::view-transition-group(page) { animation-duration: .32s; animation-timing-function: var(--ease-out) }
-::view-transition-old(page) { animation: .14s var(--ease-in) both vt-out-up }
-::view-transition-new(page) { animation: .32s var(--ease-out) both vt-in-up }
-html[data-dir="fwd"]::view-transition-old(page) { animation-name: vt-out-l }
-html[data-dir="fwd"]::view-transition-new(page) { animation-name: vt-in-r }
-html[data-dir="back"]::view-transition-old(page) { animation-name: vt-out-r }
-html[data-dir="back"]::view-transition-new(page) { animation-name: vt-in-l }
-@keyframes vt-out-up { to { opacity: 0; transform: translateY(-6px) } }
-@keyframes vt-in-up { from { opacity: 0; transform: translateY(10px) } }
-@keyframes vt-out-l { to { opacity: 0; transform: translateX(-32px) } }
-@keyframes vt-in-r { from { opacity: 0; transform: translateX(40px) } }
-@keyframes vt-out-r { to { opacity: 0; transform: translateX(32px) } }
-@keyframes vt-in-l { from { opacity: 0; transform: translateX(-40px) } }
-/* students' bottom tabs: the highlight glides to the tab you pick */
+/* page changes: the page you leave dims at once while the next one loads, then the new one eases in (script) */
+.view { transition: opacity .18s ease }
+.view.pending { opacity: .5; pointer-events: none; transition: opacity .2s ease .06s }
+/* students' bottom tabs: one highlight glides to the tab in use */
+.nav-glow { display: none }
 @media (max-width: 1023.98px) {
-  html[data-dir] body.role-student .bar nav a.on .nav-ic { view-transition-name: navpill }
-  ::view-transition-group(navpill) { animation-duration: .34s; animation-timing-function: var(--spring) }
+  body.role-student .bar nav .nav-glow { display: block; position: absolute; left: 0; top: 0; border-radius: 999px; pointer-events: none;
+    background: color-mix(in srgb, var(--navy) 14%, transparent); transition: transform .38s var(--spring), width .2s, opacity .2s }
+  body.role-student .bar nav.still .nav-glow { transition: none }
+  body.role-student .bar nav a { position: relative; z-index: 1 }
+  body.role-student .bar nav a.on .nav-ic { background: none }
   body.role-student .bar nav a:active .nav-ic { transform: scale(.9) }
-  body.role-student .bar nav a .nav-ic { transition: background-color .2s, transform .15s var(--ease-out) }
+  body.role-student .bar nav a .nav-ic { transition: transform .15s var(--ease-out) }
+  body.role-student .bar nav a span:last-child { transition: color .2s }
 }
 
 /* the side menu springs open and its links arrive one after another */
@@ -1252,8 +1239,6 @@ body.role-admin.menu-open .bar nav a { animation: tp-nav-in .36s var(--ease-out)
 .btn:active:not(:disabled) { transform: scale(.96); transition-duration: .08s }
 .tcard, .stat, .hero-score { transition: box-shadow .25s var(--ease-out), transform .25s var(--ease-out), background-color .15s }
 .tcard:active { transform: scale(.985) }
-.view > * { animation-timing-function: var(--ease-out); animation-duration: .36s }
-.tcards > .tcard { animation-timing-function: var(--ease-out); animation-duration: .4s }
 
 /* a small gold burst when a student's latest score went up */
 .spark { position: fixed; width: 7px; height: 7px; border-radius: 2px; pointer-events: none; z-index: 70; background: #e2b44c }
@@ -1264,9 +1249,7 @@ body.role-admin.menu-open .bar nav a { animation: tp-nav-in .36s var(--ease-out)
 
 /* none of the above on the exam screen, in print, or for people who asked for less motion */
 body.exam-mode .modal-card, body.exam-mode #toast { animation: none !important }
-@media print { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important } }
 @media (prefers-reduced-motion: reduce) {
-  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important }
   .modal.closing, .modal.closing .modal-card, #toast.pop, #toast.out { animation: none !important }
-  .modal .modal-card { transition: none !important }
+  .modal .modal-card, .nav-glow { transition: none !important }
 }

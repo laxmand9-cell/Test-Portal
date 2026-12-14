@@ -322,12 +322,26 @@
   };
   window.TPX = { h, show: (...a) => show(...a), renderMath: el => renderMath(el), toast: m => toast(m), GET: u => GET(u), POST: (u, b) => POST(u, b), PUT: (u, b) => PUT(u, b), richNode: x => richNode(x) };
   const RESTARTING = "The portal is restarting or busy (this happens for 1–2 minutes when an update is installed). Please try again in a minute.";
+  // Pages read again within 30 seconds open at once from what was just read; any change you save clears this,
+  // so edits always show. Only the reads that open a page are kept, never the exam's or the login's.
+  const readCache = new Map(), READ_KEEP = 30000;
+  let routing = 0;
+  const copy = d => d == null ? d : (typeof structuredClone === "function" ? structuredClone(d) : JSON.parse(JSON.stringify(d)));
   async function api(method, url, body, tries) {
+    if (method !== "GET") { readCache.clear(); return apiNet(method, url, body, tries); }
+    if (tries || routing <= 0 || /\/cbt\/|^\/api\/(me|version|login)\b/.test(url)) return apiNet(method, url, body, tries);
+    const c = readCache.get(url);
+    if (c && Date.now() - c.t < READ_KEEP) return copy(await c.p);
+    const entry = { t: Date.now(), p: apiNet(method, url, body, tries) };
+    readCache.set(url, entry);
+    try { return copy(await entry.p); } catch (e) { if (readCache.get(url) === entry) readCache.delete(url); throw e; }
+  }
+  async function apiNet(method, url, body, tries) {
     let r;
     try { r = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, credentials: "same-origin" }); }
     catch (e) { r = null; }
     // the server could not be reached (restart, network): reading is safe to repeat, so retry reads quietly
-    if ((!r || [502, 503, 504].includes(r.status)) && method === "GET" && (tries || 0) < 6) { await new Promise(ok => setTimeout(ok, 5000)); return api(method, url, body, (tries || 0) + 1); }
+    if ((!r || [502, 503, 504].includes(r.status)) && method === "GET" && (tries || 0) < 6) { await new Promise(ok => setTimeout(ok, 5000)); return apiNet(method, url, body, (tries || 0) + 1); }
     if (!r) { const e = new Error(navigator.onLine === false ? "No internet connection. Check it and try again." : RESTARTING); e.restart = true; throw e; }
     let data = null; try { data = await r.json(); } catch (e) { /* empty */ }
     if (r.status === 401 && url !== "/api/login") { state.me = null; location.hash = "#/login"; throw new Error((data && data.error) || "Please log in."); }
@@ -424,33 +438,37 @@
       if (!m) continue;
       if (r.who && !r.who.includes(state.me.role)) break;
       const dir = pageDir(lastHash, hash); lastHash = hash;
-      let job = null, begun;
-      const ready = new Promise(res => (begun = res));
-      const start = () => { drawBar(hash); show(view, skeleton()); window.scrollTo(0, 0); job = Promise.resolve().then(() => r.fn(view, ...m.slice(1))); begun(); return job; };
-      let slid = false;
-      if (slide(dir)) {
-        // the old page stays a moment while the new one loads, then slides across; grey shapes show only if loading takes longer
-        try {
-          document.documentElement.dataset.dir = dir;
-          const vt = document.startViewTransition(() => { start(); return Promise.race([job.catch(() => {}), new Promise(res => setTimeout(res, 220))]); });
-          [vt.ready, vt.finished, vt.updateCallbackDone].forEach(p => p && p.catch(() => {}));
-          const mine = ++slides; // the page's name for sliding is only set while it slides
-          Promise.resolve(vt.finished).catch(() => {}).then(() => { if (mine === slides) delete document.documentElement.dataset.dir; });
-          slid = true;
-        } catch (e) { slid = false; }
-      }
-      if (!slid) start();
-      await ready;
-      try { await job; countUp(view); }
-      catch (e) { show(view, h("div", { class: "card" }, h("h2", {}, "Could not open this page"), h("p", { class: "err" }, e.message))); }
-      if (!slid) window.scrollTo(0, 0);
+      const seq = ++navSeq;
+      drawBar(hash);
+      // On a click the old page stays, dimmed, until the new one has its content; then the new one eases in once.
+      // Grey loading shapes appear only if the server takes a while. No blank flash, no second animation.
+      const moving = smooth(dir);
+      let skel = null, done = false, skelTimer = null;
+      const enter = () => {
+        if (done) return; done = true; clearTimeout(skelTimer); watch.disconnect();
+        view.classList.remove("pending");
+        if (seq !== navSeq) return;
+        if (moving) { window.scrollTo(0, 0); easeIn(view, skel ? "soft" : dir); }
+        if (!calm()) fadeArrivals(view, seq);
+      };
+      const watch = new MutationObserver(() => { if (!skel || !view.contains(skel)) enter(); });
+      if (moving) {
+        view.classList.add("pending");
+        skelTimer = setTimeout(() => { if (done || seq !== navSeq) return; skel = skeleton(); show(view, skel); view.classList.remove("pending"); window.scrollTo(0, 0); easeIn(view, "soft"); }, 450);
+      } else { skel = skeleton(); show(view, skel); window.scrollTo(0, 0); }
+      watch.observe(view, { childList: true });
+      routing++;
+      try { await r.fn(view, ...m.slice(1)); if (seq === navSeq) countUp(view); }
+      catch (e) { if (seq === navSeq) show(view, h("div", { class: "card" }, h("h2", {}, "Could not open this page"), h("p", { class: "err" }, e.message))); }
+      finally { routing--; }
+      enter();
       return;
     }
     location.hash = state.me.role === "student" ? "#/my" : "#/";
   }
   window.addEventListener("hashchange", render);
   // page changes slide: a deeper page comes in from the right, going back slides the other way, side-by-side pages fade
-  let lastHash = null, slides = 0;
+  let lastHash = null, navSeq = 0;
   const STUDENT_TABS = ["/my", "/practice", "/account"];
   function pageDir(from, to) {
     if (from == null || from === to || /^\/exam\//.test(from) || /^\/exam\//.test(to)) return "none"; // the exam screen stays still
@@ -460,8 +478,34 @@
     if (a[0] !== b[0]) return b.length > a.length ? "fwd" : "tab";
     return b.length > a.length ? "fwd" : b.length < a.length ? "back" : "fwd";
   }
-  const slide = dir => dir !== "none" && typeof document.startViewTransition === "function" && !calm() &&
-    !document.body.classList.contains("exam-mode") && !document.body.classList.contains("print-mode") && !document.hidden;
+  const smooth = dir => dir !== "none" && !calm() && !document.body.classList.contains("exam-mode") && !document.body.classList.contains("print-mode") && !document.hidden;
+  // parts of a page that load a moment later (lists, charts, cards) fade in instead of popping in
+  function fadeArrivals(view, seq) {
+    if (typeof view.animate !== "function") return;
+    const until = Date.now() + 5000;
+    const ob = new MutationObserver(recs => {
+      if (seq !== navSeq || Date.now() > until || document.body.classList.contains("exam-mode")) { ob.disconnect(); return; }
+      const byParent = new Map();
+      for (const r of recs) for (const n of r.addedNodes) if (n.nodeType === 1 && n.isConnected && !n.classList.contains("sk-page")) {
+        if (!byParent.has(n.parentNode)) byParent.set(n.parentNode, []);
+        byParent.get(n.parentNode).push(n);
+      }
+      byParent.forEach((kids, parent) => {
+        const els = kids.length > 4 && parent !== view && parent.animate ? [parent] : kids;
+        els.forEach(el => { try { el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: "ease-out" }); } catch (e) { /* fine */ } });
+      });
+    });
+    ob.observe(view, { childList: true, subtree: true });
+  }
+  // the new page arrives: from the right going deeper, from the left going back, a short rise between tabs
+  function easeIn(el, how) {
+    try {
+      if (typeof el.animate !== "function") return;
+      const from = how === "fwd" ? "translateX(24px)" : how === "back" ? "translateX(-24px)" : how === "soft" ? "none" : "translateY(8px)";
+      el.animate([{ opacity: how === "soft" ? .4 : 0, transform: from }, { opacity: 1, transform: "none" }],
+        { duration: how === "soft" ? 180 : 280, easing: "cubic-bezier(.16,1,.3,1)" });
+    } catch (e) { /* only decoration */ }
+  }
   // grey placeholder shapes while a page loads
   function skeleton() {
     const bar = (w, hh = 14) => h("i", { class: "sk", style: `width:${w};height:${hh}px` });
@@ -524,6 +568,17 @@
   $("#menu-btn").addEventListener("click", () => setMenu(!document.body.classList.contains("menu-open")));
   $("#scrim").addEventListener("click", () => setMenu(false));
   addEventListener("keydown", e => { if (e.key === "Escape" && document.body.classList.contains("menu-open")) setMenu(false); });
+  // students' bottom tabs: one highlight that glides to the tab in use
+  function placeGlow() {
+    const nav = $("#nav"), g = nav && nav.querySelector(".nav-glow"), ic = nav && nav.querySelector("a.on .nav-ic");
+    if (!g) return;
+    if (!ic || !ic.offsetWidth) { g.style.opacity = "0"; return; }
+    const n = nav.getBoundingClientRect(), r = ic.getBoundingClientRect();
+    g.style.width = r.width + "px"; g.style.height = r.height + "px"; g.style.opacity = "1";
+    g.style.transform = `translate(${r.left - n.left}px, ${r.top - n.top}px)`;
+    if (nav.classList.contains("still")) requestAnimationFrame(() => requestAnimationFrame(() => nav.classList.remove("still")));
+  }
+  addEventListener("resize", () => { const nav = $("#nav"); if (nav) { nav.classList.add("still"); placeGlow(); } });
   function drawBar(hash) {
     $("#bar").hidden = false;
     const me = state.me, student = me.role === "student";
@@ -535,13 +590,19 @@
       : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/attendance", "Attendance", "attendance"], ["#/students", "Students", "students"], ["#/enquiries", "Enquiries", "enquiry"],
         ...(me.role === "central" ? [["#/bank", "Question bank", "bank"], ["#/structure", "Zones & batches", "structure"], ["#/admins", "Admins", "admins"]] : [["#/structure", "Campuses & batches", "structure"]]),
         ["#/account", "Account", "account"]];
-    const head = h("div", { class: "drawer-head" }, h("span", {}, "Menu"),
-      h("button", { class: "drawer-close", type: "button", "aria-label": "Close menu", onclick: () => { setMenu(false); $("#menu-btn").focus(); },
-        html: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>' }));
-    $("#nav").replaceChildren(head, ...items.map(([href, t, ic], i) => {
-      const on = "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href)) || (href === "#/dashboard" && (hash.startsWith("/readiness") || hash.startsWith("/practice-analysis"))) || (href === "#/practice" && hash.startsWith("/mistakes"));
-      return h("a", { href, class: on ? "on" : "", style: `--i:${i}`, "aria-current": on ? "page" : null, onclick: () => setMenu(false) }, navIcon(ic), h("span", {}, t));
-    }));
+    const isOn = href => "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href)) || (href === "#/dashboard" && (hash.startsWith("/readiness") || hash.startsWith("/practice-analysis"))) || (href === "#/practice" && hash.startsWith("/mistakes"));
+    const nav = $("#nav"), key = me.role + "|" + items.map(x => x[0]).join(",");
+    if (nav.dataset.key !== key) {
+      // the menu is built once; later page changes only move the highlight, so it can glide instead of being rebuilt
+      const head = h("div", { class: "drawer-head" }, h("span", {}, "Menu"),
+        h("button", { class: "drawer-close", type: "button", "aria-label": "Close menu", onclick: () => { setMenu(false); $("#menu-btn").focus(); },
+          html: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>' }));
+      nav.replaceChildren(head, h("i", { class: "nav-glow", "aria-hidden": "true" }), ...items.map(([href, t, ic], i) =>
+        h("a", { href, style: `--i:${i}`, onclick: () => setMenu(false) }, navIcon(ic), h("span", {}, t))));
+      nav.dataset.key = key; nav.classList.add("still");
+    }
+    nav.querySelectorAll("a").forEach(a => { const on = isOn(a.getAttribute("href")); a.classList.toggle("on", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+    placeGlow();
     const place = me.role === "zone" ? me.zone : me.role === "campus" ? me.campus : student ? `Roll ${me.roll}` : "";
     $("#who").textContent = me.name || me.username;
     $("#who-role").textContent = [ROLE[me.role], place].filter(Boolean).join(" · ");

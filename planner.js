@@ -41,7 +41,11 @@ function cleanPlan(p) {
   for (const c of (Array.isArray(p.chapters) ? p.chapters : []).slice(0, 400)) {
     const s = txt(c && c.s, 40), ch = txt(c && c.c, 120);
     if (!s || !ch || !isDate(c.from) || !isDate(c.to)) continue;
-    chapters.push({ s, c: ch, from: c.from, to: c.to < c.from ? c.from : c.to, note: txt(c.note, 200) });
+    // days: what is taught on each teaching day of the chapter, in order (left out: spread out by itself)
+    const days = Array.isArray(c.days) ? c.days.slice(0, 150).map(x => txt(x, 300)) : null;
+    const row = { s, c: ch, from: c.from, to: c.to < c.from ? c.from : c.to, note: txt(c.note, 200) };
+    if (days && days.some(Boolean)) { while (days.length && !days[days.length - 1]) days.pop(); row.days = days; }
+    chapters.push(row);
   }
   const syllabus = list => (Array.isArray(list) ? list : []).slice(0, 200).map(x => Array.isArray(x) ? [txt(x[0], 40), txt(x[1], 120)] : null).filter(x => x && x[0] && x[1]);
   const exams = [];

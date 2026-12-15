@@ -3145,7 +3145,7 @@ app.get("/api/plans/:key", auth, admin, wrap(async req => {
     x.chapters = (await qa("SELECT DISTINCT q.subject, q.chapter FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=? AND COALESCE(q.chapter,'')<>'' ORDER BY q.subject, q.chapter", x.id)).map(r => [r.subject, r.chapter]);
   }
   const syl = await getSyllabus();
-  const syllabus = {}; for (const [s, list] of Object.entries(syl)) syllabus[s] = list.map(c => ({ chapter: c.chapter, topics: c.topics.length }));
+  const syllabus = {}; for (const [s, list] of Object.entries(syl)) syllabus[s] = list.map(c => ({ chapter: c.chapter, topics: c.topics.slice() }));
   const class12 = PLAN.CLASS12_FROM;
   return { target: t, plan, updated_at: row ? row.updated_at : null, updated_by: who ? who.name || who.username : "", progress, tests, syllabus, class12, can_edit: req.user.role === "central" };
 }));

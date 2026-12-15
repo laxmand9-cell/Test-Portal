@@ -4930,7 +4930,7 @@ Chapter: Newton's Laws of Motion` });
       h("p", { class: "sub" }, "The year for each batch: what is taught when, every exam with its syllabus, and holidays.")));
     if (!targets.length) { show(view, head, h("div", { class: "card" }, h("p", { class: "empty" }, "No batches yet. Make batches on the Zones & batches page first."))); return; }
     let key = targets.some(t => t.key === keep.key) ? keep.key : (targets.find(t => t.has_plan) || targets[0]).key;
-    let tab = ["overview", "calendar", "teach", "exams", "events"].includes(keep.tab) ? keep.tab : "overview";
+    let tab = ["overview", "daily", "calendar", "teach", "exams", "events"].includes(keep.tab) ? keep.tab : "overview";
     let D = null, P = null, draft = false, batch = 0;
     const chips = h("div", { class: "att-chips", role: "group", "aria-label": "Batch types" }), body = h("div", { class: "pl-body" });
     const drawChips = () => show(chips, ...targets.map(t => h("button", { type: "button", class: "att-chip" + (t.key === key ? " on" : "") + (t.has_plan ? " done" : ""), "aria-pressed": String(t.key === key),
@@ -5003,6 +5003,45 @@ Chapter: Newton's Laws of Motion` });
     const bySubject = s => P.chapters.filter(c => c.s === s).sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
     const batchName = id => (D.target.batches.find(b => b.id === id) || {}).name || "";
     const portalOn = d => D.tests.filter(t => t.test_date === d);
+    // ---------- day by day: the subtopics taught on each teaching day of a chapter. The central team can write a chapter's days
+    // themselves; otherwise its subtopics (from the chapter list) are spread over its teaching days in order.
+    const PL_PRACTICE = "Practice and doubts";
+    const holidaySet = () => { const set = new Set(); P.events.filter(e => e.kind === "holiday").forEach(e => { for (let d = e.from; d <= e.to; d = plAdd(d, 1)) set.add(d); }); return set; };
+    const isOff = d => (P.off_days || []).includes(plDay(d).getDay());
+    const teachDays = (c, hol) => { const out = []; for (let d = c.from; d <= c.to; d = plAdd(d, 1)) if (!isOff(d) && !hol.has(d)) out.push(d); return out; };
+    const topicsOf = c => ((D.syllabus[c.s] || []).find(x => x.chapter === c.c) || {}).topics || [];
+    function autoDays(c, m) {
+      const t = topicsOf(c), n = t.length, out = [];
+      if (!m) return out;
+      if (!n) { for (let j = 0; j < m; j++) out.push(j ? `${c.c} (continued)` : c.c); return out; }
+      if (m >= n) {
+        const k = m >= n + 2 ? m - 1 : m; // a spare day at the end goes to practice
+        for (let j = 0; j < k; j++) { const i = Math.floor(j * n / k); out.push(j && Math.floor((j - 1) * n / k) === i ? `${t[i]} (continued)` : t[i]); }
+        if (k < m) out.push(PL_PRACTICE);
+      } else for (let j = 0; j < m; j++) out.push(t.slice(Math.floor(j * n / m), Math.floor((j + 1) * n / m)).join(", "));
+      return out;
+    }
+    function dayPlan(c, hol) {
+      const ds = teachDays(c, hol || holidaySet()), auto = autoDays(c, ds.length), own = c.days;
+      return ds.map((d, j) => ({ d, t: own ? (j === ds.length - 1 && own.length > ds.length ? own.slice(j).filter(Boolean).join(", ") : own[j] || PL_PRACTICE) : auto[j] }));
+    }
+    function dayMap() {
+      const hol = holidaySet(), m = new Map(), order = subjects();
+      for (const c of P.chapters) { const dp = dayPlan(c, hol); dp.forEach((x, i) => { if (!m.has(x.d)) m.set(x.d, []); m.get(x.d).push({ c, t: x.t, j: i + 1, n: dp.length }); }); }
+      for (const v of m.values()) v.sort((a, b) => order.indexOf(a.c.s) - order.indexOf(b.c.s));
+      return { m, hol };
+    }
+    // one day: its subtopics per subject, with any exam, holiday or event on it
+    function dayRow(d, DM) {
+      const x = DM.m.get(d) || [], ex = P.exams.filter(e => e.date === d), ev = P.events.filter(e => e.from <= d && e.to >= d), off = isOff(d);
+      const tags = [...ex.map(e => h("span", { class: "pill warn" }, e.name)), ...ev.map(e => h("span", { class: "pill" + (e.kind === "holiday" ? " bad" : "") }, e.name))];
+      return h("div", { class: "pl-dd" + (d === today ? " today" : "") + (off || DM.hol.has(d) ? " rest" : "") },
+        h("div", { class: "pl-dd-d" }, h("b", {}, plNice(d, { weekday: "short", day: "numeric", month: "short" })), d === today ? h("span", { class: "small" }, "Today") : null),
+        h("div", { class: "pl-dd-s" }, tags.length ? h("div", { class: "pl-dd-x" }, tags) : null,
+          x.length ? x.map(r => h("div", { class: "pl-dd-i" }, h("b", { class: "pl-subj " + plTone(r.c.s) }, r.c.s),
+            h("div", {}, h("span", { class: "pl-dd-t" }, r.t), h("div", { class: "small muted" }, `${r.c.c} · day ${r.j} of ${r.n}`))))
+            : tags.length ? null : h("span", { class: "muted small" }, off ? "Weekly day off" : DM.hol.has(d) ? "Holiday" : d > P.teach_end ? "Revision" : "No class planned")));
+    }
 
     function draw() {
       if (!P) return drawEmpty();
@@ -5021,10 +5060,10 @@ Chapter: Newton's Laws of Motion` });
       const bsel = t.batches.length > 1 ? h("label", { class: "f pl-bsel" }, "Show progress for",
         h("select", { onchange: e => { batch = Number(e.target.value); plPick.set({ batch }); draw(); } },
           h("option", { value: 0, selected: !batch }, "All batches (plan only)"), t.batches.map(b => h("option", { value: b.id, selected: b.id === batch }, state.s.campuses.length > 1 ? `${b.name} · ${b.campus}` : b.name)))) : null;
-      const TABS = [["overview", "This week"], ["calendar", "Calendar"], ["teach", "Teaching plan"], ["exams", "Exams & syllabus"], ["events", "Holidays & events"]];
+      const TABS = [["overview", "This week"], ["daily", "Day by day"], ["calendar", "Calendar"], ["teach", "Teaching plan"], ["exams", "Exams & syllabus"], ["events", "Holidays & events"]];
       const tabs = h("div", { class: "tabs pl-tabs", role: "tablist" }, TABS.map(([k, l]) => h("a", { href: "#/plan", role: "tab", "aria-selected": String(k === tab), class: k === tab ? "on" : "",
         onclick: e => { e.preventDefault(); tab = k; plPick.set({ tab }); draw(); } }, l)));
-      const pane = { overview: paneOverview, calendar: paneCalendar, teach: paneTeach, exams: paneExams, events: paneEvents }[tab]();
+      const pane = { overview: paneOverview, daily: paneDaily, calendar: paneCalendar, teach: paneTeach, exams: paneExams, events: paneEvents }[tab]();
       const bar = draft ? h("div", { class: "card pl-draft" }, h("div", {}, h("b", {}, "This is a new plan, not saved yet."), h("p", { class: "small muted", style: "margin:2px 0 0" }, "Look through it, change anything, then save. Nobody else sees it until you save.")),
         h("div", { class: "row shrink" }, h("button", { class: "btn gold", type: "button", onclick: () => save(P, "") }, "Save plan"), h("button", { class: "btn ghost", type: "button", onclick: () => { P = null; draft = false; draw(); } }, "Start again"), D.plan ? h("button", { class: "btn ghost", type: "button", onclick: () => { P = D.plan; draft = false; draw(); } }, "Keep the saved plan") : null)) : null;
       const foot = h("div", { class: "row pl-tools" },
@@ -5059,15 +5098,34 @@ Chapter: Newton's Laws of Motion` });
                 h("td", {}, h("b", {}, b.name), state.s.campuses.length > 1 ? h("div", { class: "small muted" }, b.campus) : null), h("td", { class: "num" }, f), h("td", { class: "num" }, due.length),
                 h("td", { class: "num" }, h("span", { class: "pill " + (bh ? "bad" : "ok") }, bh ? bh : "On track"))); })))));
       }
-      return h("div", { class: "grid2" },
-        h("div", { class: "card" }, h("h2", {}, `This week · ${plNice(today)} to ${plNice(wkEnd)}`), rows),
+      const DM = dayMap(), week = []; for (let d = today; d <= wkEnd; d = plAdd(d, 1)) if (d >= P.start && d <= P.end) week.push(d);
+      const daily = week.length ? h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "Day by day this week"),
+        h("button", { class: "link small", type: "button", onclick: () => { tab = "daily"; plPick.set({ tab }); draw(); } }, "Whole month")),
+        h("div", { class: "pl-ddlist" }, week.map(d => dayRow(d, DM)))) : null;
+      return h("div", {}, daily, h("div", { class: "grid2" },
+        h("div", { class: "card" }, h("h2", {}, `Chapters this week · ${plNice(today)} to ${plNice(wkEnd)}`), rows),
         h("div", { class: "card" }, h("h2", {}, "Next 30 days"),
           exams.length || evs.length ? h("ul", { class: "pl-list" },
             [...exams.map(e => ({ d: e.date, n: h("li", { class: "pl-li exam" }, h("span", { class: "pl-date" }, plNice(e.date, { weekday: "short", day: "numeric", month: "short" })),
               h("div", {}, h("b", {}, e.name), " ", h("span", { class: "pill warn" }, PL_EXAM[e.kind] || "Exam"), plSylNode(e.syllabus, 6))) })),
             ...evs.map(e => ({ d: e.from, n: h("li", { class: "pl-li ev-" + e.kind }, h("span", { class: "pl-date" }, plSpan(e.from, e.to)), h("div", {}, h("b", {}, e.name), " ", h("span", { class: "pill" }, PL_EVENT[e.kind]))) }))]
               .sort((a, b) => a.d.localeCompare(b.d)).map(x => x.n)) : h("p", { class: "muted" }, "Nothing planned in the next 30 days.")),
-        progress);
+        progress));
+    }
+
+    // ---------- day by day: a month at a time
+    let ddMonth = null;
+    function paneDaily() {
+      if (!ddMonth || ddMonth < P.start.slice(0, 7) || ddMonth > P.end.slice(0, 7)) ddMonth = (today >= P.start && today <= P.end ? today : P.start).slice(0, 7);
+      const f = plDay(ddMonth + "-01"), first = attDay(f), last = attDay(new Date(f.getFullYear(), f.getMonth() + 1, 0, 12));
+      const DM = dayMap(), days = []; for (let d = first; d <= last; d = plAdd(d, 1)) if (d >= P.start && d <= P.end) days.push(d);
+      const step = n => { const x = plDay(first); x.setMonth(x.getMonth() + n); ddMonth = attDay(x).slice(0, 7); draw(); };
+      const nav = () => h("div", { class: "pl-dd-nav" }, h("button", { class: "btn small ghost", type: "button", disabled: first <= P.start, onclick: () => step(-1) }, "‹ Previous"),
+        h("b", {}, `${PL_MON[f.getMonth()]} ${f.getFullYear()}`), h("button", { class: "btn small ghost", type: "button", disabled: last >= P.end, onclick: () => step(1) }, "Next ›"));
+      return h("div", { class: "card" }, h("h2", {}, "Day by day"),
+        h("p", { class: "small muted", style: "margin:0 0 10px" }, "Each chapter's subtopics are spread over its teaching days, in the order of your chapter list. Days off and holidays are skipped.",
+          D.can_edit ? " To change what is taught on a day, open the chapter's Days on the Teaching plan tab." : ""),
+        nav(), h("div", { class: "pl-ddlist" }, days.map(d => dayRow(d, DM))), days.length > 10 ? nav() : null);
     }
 
     // ---------- calendar: the whole year, month by month; tap a day for what's on it
@@ -5082,7 +5140,9 @@ Chapter: Newton's Laws of Motion` });
         x.exams.map(e => h("div", { class: "pl-daycard" }, h("b", {}, e.name), " ", h("span", { class: "pill warn" }, PL_EXAM[e.kind]), plSylNode(e.syllabus),
           D.can_edit ? h("button", { class: "link small", type: "button", onclick: () => { close(); examBox(e); } }, "Change this exam") : null)),
         x.portal.map(t => h("p", { class: "small", style: "margin:0" }, "In the portal: ", h("a", { href: `#/tests/${t.id}` }, `${t.code} · ${t.name}`))),
-        x.teach.length ? h("div", {}, h("h3", {}, "Being taught"), x.teach.map(c => h("div", { class: "small" }, h("b", { class: "pl-subj " + plTone(c.s) }, c.s), " ", c.c))) : null,
+        (() => { const DM = dayMap(), r = DM.m.get(d) || [];
+          return r.length ? h("div", {}, h("h3", {}, "Taught on this day"), r.map(z => h("div", { class: "pl-dd-i" }, h("b", { class: "pl-subj " + plTone(z.c.s) }, z.c.s),
+            h("div", {}, h("span", { class: "pl-dd-t" }, z.t), h("div", { class: "small muted" }, `${z.c.c} · day ${z.j} of ${z.n}`))))) : null; })(),
         h("div", { class: "row" }, D.can_edit ? h("button", { class: "btn small", type: "button", onclick: () => { close(); examBox({ date: d }); } }, "+ Exam on this day") : null,
           D.can_edit ? h("button", { class: "btn small ghost", type: "button", onclick: () => { close(); eventBox({ from: d, to: d, kind: "holiday" }); } }, "+ Holiday or event") : null,
           h("button", { class: "btn small ghost", type: "button", onclick: close }, "Close"))));
@@ -5130,6 +5190,23 @@ Chapter: Newton's Laws of Motion` });
         h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"),
           !isNew ? h("button", { class: "link danger-link", type: "button", onclick: async () => { if (await change(p => { p.chapters = p.chapters.filter(y => !(y.s === c.s && y.c === c.c)); }, `removed ${c.c}`)) close(); } }, "Take out of the plan") : null))));
     }
+    function daysBox(c) {
+      const dp = dayPlan(c), auto = autoDays(c, dp.length), edit = D.can_edit;
+      const ins = dp.map(x => h("input", { type: "text", value: x.t, maxlength: 300, "aria-label": plLong(x.d) }));
+      const same = (p, x) => p.s === x.s && p.c === x.c;
+      modal((b, close) => b.append(h("form", { style: "display:grid;gap:10px", onsubmit: async e => {
+        e.preventDefault(); const vals = ins.map(i => i.value.trim());
+        const mine = vals.some((v, i) => v !== auto[i]);
+        if (await change(p => { const x = p.chapters.find(y => same(y, c)); if (x) { if (mine) x.days = vals; else delete x.days; } }, `changed the days of ${c.c}`)) { close(); toast("Days saved"); } } },
+        h("h2", {}, c.c), h("p", { class: "small muted", style: "margin:0" }, `${c.s} · ${dp.length} teaching day${dp.length === 1 ? "" : "s"}, ${plSpan(c.from, c.to)}. `,
+          c.days ? "These days were written by hand." : "The subtopics are spread out by themselves, in the order of your chapter list."),
+        dp.length ? h("div", { class: "pl-daysed" }, dp.map((x, i) => h("label", { class: "pl-dayed" }, h("span", { class: "small" }, plNice(x.d, { weekday: "short", day: "numeric", month: "short" })), edit ? ins[i] : h("span", {}, x.t))))
+          : h("p", { class: "muted" }, "This chapter has no teaching days: its dates fall on days off or holidays. Change its dates first."),
+        edit && dp.length ? h("p", { class: "small muted", style: "margin:0" }, "Write what is taught on each day. If the chapter's dates change later, the days keep this order.") : null,
+        h("div", { class: "row" }, edit && dp.length ? h("button", { class: "btn", type: "submit" }, "Save days") : null,
+          edit && c.days ? h("button", { class: "btn ghost", type: "button", onclick: async () => { if (await change(p => { const x = p.chapters.find(y => same(y, c)); if (x) delete x.days; }, `spread ${c.c} out by itself again`)) { close(); toast("Spread out again"); } } }, "Spread out by itself again") : null,
+          h("button", { class: "btn ghost", type: "button", onclick: close }, edit ? "Cancel" : "Close")))));
+    }
     function tickBox(c) {
       const when = h("input", { type: "date", value: done(c, batch) || today, max: today });
       const put = async v => { try { await PUT("/api/plan-progress", { batch_id: batch, subject: c.s, chapter: c.c, done_on: v });
@@ -5156,6 +5233,7 @@ Chapter: Newton's Laws of Motion` });
                 h("td", {}, plSpan(c.from, c.to)), h("td", { class: "num" }, plDays(c.from, c.to) + 1),
                 h("td", {}, h("span", { class: "pill " + st.cls }, st.t), nb != null && nb ? h("span", { class: "small muted" }, ` ${nb}/${D.target.batches.length} batches done`) : null),
                 h("td", { class: "pl-act" }, batch ? h("button", { class: "btn small " + (done(c, batch) ? "ghost" : ""), type: "button", onclick: () => tickBox(c) }, done(c, batch) ? "Change" : "Tick") : null,
+                  h("button", { class: "link small", type: "button", onclick: () => daysBox(c) }, "Days"),
                   D.can_edit ? h("button", { class: "link small", type: "button", onclick: () => chapterBox(c, false) }, "Edit") : null)); })))));
       });
       return h("div", { class: "pl-teach" }, h("p", { class: "small muted", style: "margin:0" }, batch ? `Ticks are for ${batchName(batch)}. Choose another batch at the top.` : D.target.batches.length > 1 ? "Choose a batch at the top to tick the chapters it has finished." : ""),
@@ -5263,8 +5341,14 @@ Chapter: Newton's Laws of Motion` });
       const ex = [["Date", "Day", "Exam", "Type", ...subjects().map(s => `${s} syllabus`), "Note"]];
       P.exams.forEach(e => { const by = Object.fromEntries(plSylLines(e.syllabus)); ex.push([nice(e.date), PL_WEEK[plDay(e.date).getDay()], e.name, PL_EXAM[e.kind], ...subjects().map(s => (by[s] || []).join(", ")), e.note || ""]); });
       const ev = [["From", "To", "Name", "Type"]]; P.events.forEach(e => ev.push([nice(e.from), nice(e.to), e.name, PL_EVENT[e.kind]]));
+      const DM = dayMap(), dd = [["Date", "Day", ...subjects(), "Exam", "Holiday or event"]];
+      for (let d = P.start; d <= P.end; d = plAdd(d, 1)) {
+        const r = DM.m.get(d) || [], exs = P.exams.filter(e => e.date === d).map(e => e.name).join(", "), evs = P.events.filter(e => e.from <= d && e.to >= d).map(e => e.name).join(", ");
+        if (!r.length && !exs && !evs) continue;
+        dd.push([nice(d), PL_WEEK[plDay(d).getDay()], ...subjects().map(s => r.filter(z => z.c.s === s).map(z => `${z.t} (${z.c.c})`).join("; ")), exs, evs]);
+      }
       const add = (rows, name, w) => { const ws = XLSX.utils.aoa_to_sheet(rows); ws["!cols"] = w.map(x => ({ wch: x })); XLSX.utils.book_append_sheet(wb, ws, name); };
-      add(teach, "Teaching plan", [14, 40, 13, 13, 6, 30, ...t.batches.map(() => 16)]); add(ex, "Exams", [13, 11, 30, 16, ...subjects().map(() => 50), 30]); add(ev, "Holidays and events", [13, 13, 34, 16]);
+      add(dd, "Day by day", [13, 11, ...subjects().map(() => 48), 24, 24]); add(teach, "Teaching plan", [14, 40, 13, 13, 6, 30, ...t.batches.map(() => 16)]); add(ex, "Exams", [13, 11, 30, 16, ...subjects().map(() => 50), 30]); add(ev, "Holidays and events", [13, 13, 34, 16]);
       download(`Year_plan_${t.code}.xlsx`, new Blob([XLSX.write(wb, { type: "array", bookType: "xlsx" })], { type: "application/octet-stream" }));
     }
 

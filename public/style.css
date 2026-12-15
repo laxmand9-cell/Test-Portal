@@ -1348,3 +1348,24 @@ button.pl-c { cursor: pointer } button.pl-c:hover { border-color: var(--navy) }
   .pl-table td:nth-child(5) { grid-column: 2; grid-row: 3 }
   .pl-table td:nth-child(6) { grid-column: 3; grid-row: 1 / span 3; align-self: center; display: flex !important; flex-direction: column; align-items: flex-end; gap: 8px }
 }
+/* year plan: day by day */
+.pl-ddlist { display: grid; gap: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden }
+.pl-dd { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 12px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--surface) }
+.pl-dd:first-child { border-top: 0 }
+.pl-dd.rest { background: var(--sunk) }
+.pl-dd.today { box-shadow: inset 4px 0 0 var(--gold); background: var(--gold-soft) }
+.pl-dd-d b { display: block }
+.pl-dd-s { display: grid; gap: 6px }
+.pl-dd-x { display: flex; flex-wrap: wrap; gap: 6px }
+.pl-dd-i { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px; align-items: start }
+.pl-dd-i .pl-subj { justify-self: start }
+.pl-dd-t { font-weight: 600 }
+.pl-dd-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0 10px }
+.pl-daysed { display: grid; gap: 6px; max-height: 55vh; overflow: auto; padding-right: 4px }
+.pl-dayed { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px; align-items: center }
+@media (max-width: 640px) {
+  .pl-dd { grid-template-columns: minmax(0, 1fr); gap: 6px }
+  .pl-dd-d { display: flex; gap: 8px; align-items: baseline }
+  .pl-dd-i { grid-template-columns: 92px minmax(0, 1fr) }
+  .pl-dayed { grid-template-columns: minmax(0, 1fr); gap: 2px }
+}

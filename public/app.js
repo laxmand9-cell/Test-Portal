@@ -1370,6 +1370,7 @@
       h("div", { class: "row" }, h("a", { class: "btn ghost", href: "#/syllabus" }, "Chapters & subtopics"),
         h("button", { class: "btn ghost", type: "button", onclick: () => findDuplicates(() => load(true)) }, "Find duplicates"),
         h("button", { class: "btn ghost", type: "button", onclick: () => clearBankBox(V.bank, () => load(false)) }, "Clear bank"),
+        h("button", { class: "btn ghost", type: "button", onclick: () => deleteManyBox(() => load(false)) }, "Delete many"),
         h("button", { class: "btn ghost", type: "button", onclick: () => wordBox(matching, params(), [BANK_TABS.find(b => b[0] === V.bank)[1], V.subject && nice(V.subject), V.chapter && V.chapter !== "__none" ? V.chapter : ""].filter(Boolean).join(" · ")) }, "Download Word"),
         h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
       packsCard(() => load(false)), tabsBox,
@@ -1377,6 +1378,48 @@
         h("div", { class: "row" }, chap, topicSel, yr, typ, dif), h("div", { class: "row", style: "align-items:center" }, q, count, h("span", { class: "shrink" }, size)), pagerTop, list, pager));
     load(false);
   }, ["central"]);
+
+  // delete chosen questions by number: "6925-7750, 8001". Shows what happens, then asks for DELETE
+  function deleteManyBox(after) {
+    modal((b, close) => {
+      const ids = h("textarea", { id: "del-ids", rows: 3, spellcheck: "false", placeholder: "e.g. 6925-7750, 8001, 8002" });
+      const what = h("div", { class: "small" }, h("p", { class: "muted", style: "margin:0" }, "Type question IDs or ranges, then check what happens."));
+      const nm = h("input", { id: "del-word", autocomplete: "off", spellcheck: "false", placeholder: "DELETE" });
+      const err = h("p", { class: "err small" });
+      const go = h("button", { class: "btn danger-solid", type: "submit", disabled: true }, "Delete questions");
+      let last = null, seq = 0, t;
+      const check = () => (go.disabled = !last || !last.found || nm.value.trim().toUpperCase() !== "DELETE");
+      nm.oninput = check;
+      const n = v => Number(v).toLocaleString("en-IN");
+      async function count() {
+        const my = ++seq; last = null; check();
+        if (!ids.value.trim()) { show(what, h("p", { class: "muted", style: "margin:0" }, "Type question IDs or ranges, then check what happens.")); return; }
+        show(what, h("p", { class: "muted", style: "margin:0" }, "Working out what happens…"));
+        let r; try { r = await GET(`/api/questions-delete?ids=${encodeURIComponent(ids.value)}`); } catch (x) { if (my === seq) show(what, h("p", { class: "err", style: "margin:0" }, x.message)); return; }
+        if (my !== seq) return;
+        last = r; check();
+        const names = Object.fromEntries(STORE_TABS);
+        if (!r.found) { show(what, h("p", { style: "margin:0" }, "None of these IDs is a question in the bank.")); return; }
+        show(what, h("ul", { style: "margin:0;padding-left:18px;display:grid;gap:4px" },
+          h("li", {}, h("b", {}, `${n(r.remove)} question${r.remove === 1 ? "" : "s"}`), " will be deleted (",
+            Object.entries(r.banks).map(([k, v]) => `${names[k] || k}: ${n(v)}`).join(", "), ")."),
+          r.keep ? h("li", {}, h("b", {}, `${n(r.keep)} question${r.keep === 1 ? "" : "s"}`), " that students already had in a test or a practice leave the bank but are kept out of sight, so old results still open.") : null,
+          r.missing ? h("li", {}, `${n(r.missing)} of these IDs are not questions in the bank and are skipped.`) : null,
+          h("li", {}, "Question generators are not touched.")));
+      }
+      ids.oninput = () => { clearTimeout(t); t = setTimeout(count, 400); };
+      b.append(h("form", { class: "danger-box", onsubmit: async e => { e.preventDefault(); go.disabled = true; err.textContent = ""; go.textContent = "Deleting…";
+          try { const r = await POST("/api/questions-delete", { ids: ids.value, confirm: nm.value }); close();
+            toast(`${n(r.deleted)} deleted${r.kept ? `, ${n(r.kept)} kept for old tests and practice` : ""}`); after(); }
+          catch (x) { err.textContent = x.message; go.textContent = "Delete questions"; check(); } } },
+        h("h2", {}, "Delete many questions?"),
+        h("p", { style: "margin:0" }, "Each question's ID is shown on its card. Deleted questions can't be brought back, so download a backup first."),
+        h("div", { class: "row" }, h("a", { class: "btn ghost small", href: "/api/backup", download: "" }, "Download backup")),
+        field("Question IDs", ids, "IDs or ranges, separated by commas: 6925-7750, 8001"), what,
+        field(h("span", {}, "Type ", h("b", { class: "mono" }, "DELETE"), " to confirm"), nm), err,
+        h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+    });
+  }
 
   // empty one or more banks before uploading a fresh one: shows what happens, then asks for CLEAR and the admin's password
   function clearBankBox(current, after) {

@@ -952,6 +952,17 @@ app.post("/api/bank/clear", auth, central, wrap(async req => {
   return r;
 }));
 
+// delete many questions by number (central team only; asks for DELETE to be typed)
+app.get("/api/questions-delete", auth, central, wrap(async req => BANKTOOLS.deleteManyPreview(db, req.query.ids)));
+app.post("/api/questions-delete", auth, central, wrap(async req => {
+  const b = req.body || {};
+  if (String(b.confirm || "").trim().toUpperCase() !== "DELETE") bad("Type DELETE to confirm.");
+  const r = await BANKTOOLS.deleteMany(db, b.ids);
+  IMG_CACHE.clear(); imgCacheBytes = 0;
+  await audit(req, "delete many questions", `${String(b.ids).slice(0, 200)}: ${r.deleted} deleted, ${r.kept} kept for old tests and practice, ${r.pictures} pictures deleted`);
+  return r;
+}));
+
 // ------------------------------------------------------------------ tests
 const layoutOf = t => OMR.getLayout(t.sheet) || bad("Unknown sheet type.");
 async function testRow(t) {

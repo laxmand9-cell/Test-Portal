@@ -2,6 +2,7 @@
   Question-bank housekeeping, kept apart from server.js so it can be checked on its own.
   - copyFilePictures: pictures that came with the code (public/qimg) are copied into the database's
     images table, so every picture a question uses is kept in the database (and in backups).
+  - deleteManyPreview / deleteMany: delete chosen questions by number ("6925-7750, 8001"), with the same care.
   - clearPreview / clearBank: empty one or more banks so a fresh bank can be uploaded.
     Questions that students already met in a test or a practice are kept out of sight (hidden=2), so old
     results, saved marks, solutions and practice reviews still open; all other questions in those banks are deleted.
@@ -138,4 +139,50 @@ async function clearBank(db, banks) {
   return { banks: p.chosen, kept: p.keep.length, deleted: p.remove.length, pictures: pics.length };
 }
 
-module.exports = { copyFilePictures, clearPreview, clearBank, refsIn, ARCHIVED, BANKS };
+// delete many questions by number: "6925-7750, 8001" -> ids (at most 5000)
+function parseIds(spec) {
+  const out = new Set();
+  for (const part of String(spec || "").split(/[\s,;]+/).filter(Boolean)) {
+    const m = /^(\d+)(?:\s*[-–]\s*(\d+))?$/.exec(part);
+    if (!m) throw Object.assign(new Error(`"${part}" is not a question number or a range like 100-200.`), { status: 400 });
+    let a = Number(m[1]), b = m[2] ? Number(m[2]) : a;
+    if (b < a) [a, b] = [b, a];
+    if (b - a >= 5000 || out.size + (b - a + 1) > 5000) throw Object.assign(new Error("At most 5,000 questions at a time."), { status: 400 });
+    for (let i = a; i <= b; i++) out.add(i);
+  }
+  return [...out];
+}
+// what deleting these numbers would do: only bank questions count (generators' versions are left alone);
+// questions students already met in a test or practice are kept out of sight, as "Clear bank" does
+async function deletePlan(db, ids) {
+  const used = await usedQuestionIds(db);
+  const found = [], keep = [], remove = [], banks = {};
+  for (let i = 0; i < ids.length; i += 500) {
+    for (const r of await db.qa(`SELECT id, bank FROM questions WHERE ${IN_BANK} AND id IN (${idList(ids.slice(i, i + 500))})`)) {
+      found.push(Number(r.id)); banks[r.bank || "other"] = (banks[r.bank || "other"] || 0) + 1;
+      (used.has(Number(r.id)) ? keep : remove).push(Number(r.id));
+    }
+  }
+  return { asked: ids.length, found: found.length, missing: ids.length - found.length, keep, remove, banks };
+}
+async function deleteManyPreview(db, spec) {
+  const p = await deletePlan(db, parseIds(spec));
+  return { asked: p.asked, found: p.found, missing: p.missing, keep: p.keep.length, remove: p.remove.length, banks: p.banks };
+}
+async function deleteMany(db, spec) {
+  const p = await deletePlan(db, parseIds(spec));
+  if (!p.found) throw Object.assign(new Error("None of these numbers is a question in the bank."), { status: 400 });
+  await db.tx(async () => {
+    for (let i = 0; i < p.keep.length; i += 500) await db.run(`UPDATE questions SET hidden=${ARCHIVED} WHERE id IN (${idList(p.keep.slice(i, i + 500))})`);
+    for (let i = 0; i < p.remove.length; i += 500)
+      await db.run(`DELETE FROM questions WHERE id IN (${idList(p.remove.slice(i, i + 500))}) AND id NOT IN (SELECT question_id FROM test_questions)`);
+  });
+  const pics = await unusedPictures(db, []);
+  for (let i = 0; i < pics.length; i += 200) {
+    const part = pics.slice(i, i + 200);
+    await db.run(`DELETE FROM images WHERE id IN (${part.map(() => "?").join(",")})`, ...part);
+  }
+  return { deleted: p.remove.length, kept: p.keep.length, missing: p.missing, pictures: pics.length };
+}
+
+module.exports = { copyFilePictures, clearPreview, clearBank, deleteManyPreview, deleteMany, parseIds, refsIn, ARCHIVED, BANKS };

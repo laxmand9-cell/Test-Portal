@@ -3102,6 +3102,97 @@ app.post("/api/my/retries/practice", auth, wrap(async req => {
 }));
 
 // ------------------------------------------------------------------ health, backup, dashboard counts
+// ------------------------------------------------------------------ year plan: calendar, teaching plan, exams and syllabus for each batch type
+// A plan belongs to a batch type (all JB batches share one plan) or to a batch made without a type.
+// Every admin sees the plans of their own batches and can tick chapters their batches have finished; only the central team changes a plan.
+const PLAN = require("./planner");
+const planErr = fn => { try { return fn(); } catch (e) { if (e && e.status === 400) bad(e.message); throw e; } };
+async function planTargets(user) {
+  const scope = await campusScope(user);
+  const batches = await qa(`SELECT b.id, b.name, b.level, b.year, b.type_id, b.campus_id, c.name AS campus FROM batches b JOIN campuses c ON c.id=b.campus_id
+    WHERE ${inList("b.campus_id", scope)} ORDER BY b.name`);
+  const types = await qa("SELECT id, code, name, level FROM batch_types ORDER BY code");
+  const plans = new Map((await qa("SELECT scope, updated_at FROM year_plans")).map(r => [r.scope, r.updated_at]));
+  const out = [];
+  for (const t of types) {
+    const bs = batches.filter(b => b.type_id === t.id);
+    if (!bs.length && user.role !== "central") continue;
+    out.push({ key: "t" + t.id, kind: "type", code: t.code, name: t.name || "", level: t.level, batches: bs.map(b => ({ id: b.id, name: b.name, campus: b.campus })), has_plan: plans.has("t" + t.id), updated_at: plans.get("t" + t.id) || null });
+  }
+  for (const b of batches.filter(b => !b.type_id && !/^passed out/i.test(b.year || "")))
+    out.push({ key: "b" + b.id, kind: "batch", code: b.name, name: b.campus, level: b.level, batches: [{ id: b.id, name: b.name, campus: b.campus }], has_plan: plans.has("b" + b.id), updated_at: plans.get("b" + b.id) || null });
+  return out;
+}
+async function planTarget(user, key) {
+  if (!/^[tb]\d+$/.test(String(key))) bad("Unknown plan.");
+  return (await planTargets(user)).find(t => t.key === key) || forbid("This batch is not one of yours.");
+}
+app.get("/api/plans", auth, admin, wrap(async req => planTargets(req.user)));
+app.get("/api/plans/:key", auth, admin, wrap(async req => {
+  const t = await planTarget(req.user, req.params.key);
+  const row = await q1("SELECT data, updated_at, updated_by FROM year_plans WHERE scope=?", t.key);
+  let plan = null; if (row) { try { plan = JSON.parse(row.data); } catch (e) { plan = null; } }
+  const who = row && row.updated_by ? await q1("SELECT name, username FROM users WHERE id=?", row.updated_by) : null;
+  const ids = t.batches.map(b => b.id);
+  const progress = {};
+  for (const r of await qa(`SELECT batch_id, subject, chapter, done_on FROM plan_progress WHERE ${inList("batch_id", ids)}`))
+    (progress[r.batch_id] = progress[r.batch_id] || {})[r.subject + "|" + r.chapter] = r.done_on;
+  // the portal's own tests for these batches, with the chapters their linked questions come from
+  const tests = await qa(`SELECT DISTINCT t.id, t.code, t.name, t.test_date, t.published FROM tests t JOIN test_batches tb ON tb.test_id=t.id
+    WHERE ${inList("tb.batch_id", ids)} AND COALESCE(t.test_date,'')<>'' ORDER BY t.test_date`);
+  for (const x of tests) {
+    x.batches = (await qa(`SELECT batch_id FROM test_batches WHERE test_id=? AND ${inList("batch_id", ids)}`, x.id)).map(r => r.batch_id);
+    x.chapters = (await qa("SELECT DISTINCT q.subject, q.chapter FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=? AND COALESCE(q.chapter,'')<>'' ORDER BY q.subject, q.chapter", x.id)).map(r => [r.subject, r.chapter]);
+  }
+  const syl = await getSyllabus();
+  const syllabus = {}; for (const [s, list] of Object.entries(syl)) syllabus[s] = list.map(c => ({ chapter: c.chapter, topics: c.topics.length }));
+  const class12 = PLAN.CLASS12_FROM;
+  return { target: t, plan, updated_at: row ? row.updated_at : null, updated_by: who ? who.name || who.username : "", progress, tests, syllabus, class12, can_edit: req.user.role === "central" };
+}));
+app.put("/api/plans/:key", auth, central, wrap(async req => {
+  const t = await planTarget(req.user, req.params.key), b = req.body || {};
+  const plan = planErr(() => PLAN.cleanPlan(b.plan));
+  const row = await q1("SELECT id, updated_at FROM year_plans WHERE scope=?", t.key), now = Date.now();
+  // someone else saved since this page was opened: don't overwrite their change
+  if (row && b.base !== undefined && Number(b.base || 0) !== Number(row.updated_at || 0)) throw new HttpError(409, "Someone else changed this plan a moment ago. Open the page again to see their change, then make yours.");
+  if (row) await run("UPDATE year_plans SET data=?, updated_by=?, updated_at=? WHERE id=?", JSON.stringify(plan), req.user.id, now, row.id);
+  else await insert("INSERT INTO year_plans (scope, data, updated_by, updated_at) VALUES (?,?,?,?)", t.key, JSON.stringify(plan), req.user.id, now);
+  if (!row || b.log) await audit(req, row ? "Changed year plan" : "Made year plan", `${t.code}${b.log ? ": " + str(b.log, 120) : ""}`);
+  return { ok: true, plan, updated_at: now };
+}));
+app.post("/api/plans/:key/draft", auth, central, wrap(async req => {
+  const t = await planTarget(req.user, req.params.key);
+  const syl = await getSyllabus();
+  return { plan: planErr(() => PLAN.draftPlan({ ...(req.body || {}), level: t.level }, syl)) };
+}));
+app.post("/api/plans/:key/shift", auth, central, wrap(async req => {
+  const t = await planTarget(req.user, req.params.key), b = req.body || {};
+  const row = (await q1("SELECT id, data, updated_at FROM year_plans WHERE scope=?", t.key)) || bad("Save the plan first.");
+  if (b.base !== undefined && Number(b.base || 0) !== Number(row.updated_at || 0)) throw new HttpError(409, "Someone else changed this plan a moment ago. Open the page again first.");
+  const plan = planErr(() => PLAN.shiftPlan(JSON.parse(row.data), b.from, Math.round(Number(b.days))));
+  const now = Date.now();
+  await run("UPDATE year_plans SET data=?, updated_by=?, updated_at=? WHERE id=?", JSON.stringify(plan), req.user.id, now, row.id);
+  await audit(req, "Moved year plan dates", `${t.code}: from ${b.from} by ${Math.round(Number(b.days))} days`);
+  return { ok: true, plan, updated_at: now };
+}));
+app.delete("/api/plans/:key", auth, central, wrap(async req => {
+  const t = await planTarget(req.user, req.params.key);
+  await run("DELETE FROM year_plans WHERE scope=?", t.key); await audit(req, "Removed year plan", t.code); return { ok: true };
+}));
+// a batch finished a chapter (or the tick is taken back): any admin of that batch
+app.put("/api/plan-progress", auth, admin, wrap(async req => {
+  const b = req.body || {}, scope = await campusScope(req.user);
+  const batch = (await q1("SELECT id, campus_id FROM batches WHERE id=?", b.batch_id)) || bad("Unknown batch.");
+  if (!inScope(scope, batch.campus_id)) forbid("This batch is not one of yours.");
+  const subject = str(b.subject, 40) || bad("Subject is needed."), chapter = str(b.chapter, 120) || bad("Chapter is needed.");
+  await run("DELETE FROM plan_progress WHERE batch_id=? AND subject=? AND chapter=?", batch.id, subject, chapter);
+  if (b.done_on) {
+    if (!PLAN.isDate(b.done_on)) bad("Give the date it was finished.");
+    await run("INSERT INTO plan_progress (batch_id, subject, chapter, done_on, marked_by) VALUES (?,?,?,?,?)", batch.id, subject, chapter, b.done_on, req.user.id);
+  }
+  return { ok: true };
+}));
+
 app.get("/api/health", (req, res) => res.json({ ok: true }));
 // the version of the app's screens (the app worker's VERSION), so open pages can tell when an update went live
 const APP_VERSION = ((fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8").match(/VERSION = "([^"]+)"/) || [])[1]) || "";

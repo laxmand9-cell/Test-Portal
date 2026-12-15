@@ -61,6 +61,11 @@ const TABLES = [
   `score_rows (test_id INTEGER NOT NULL REFERENCES tests(id) ON DELETE CASCADE, student_id INTEGER NOT NULL, batch_id INTEGER, campus_id INTEGER, zone_id INTEGER,
      head TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(test_id, student_id))`,
   `enquiry_notes (id {ID}, enquiry_id INTEGER NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE, user_id INTEGER, who TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', created_at BIGINT)`,
+  // year plans: one per batch type ('t' + id) or per batch without a type ('b' + id); the plan itself is JSON (see planner.js)
+  `year_plans (id {ID}, scope TEXT NOT NULL UNIQUE, data TEXT NOT NULL DEFAULT '{}', updated_by INTEGER, updated_at BIGINT)`,
+  // which chapters each batch has actually finished, and when
+  `plan_progress (batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE, subject TEXT NOT NULL, chapter TEXT NOT NULL, done_on TEXT NOT NULL,
+     marked_by INTEGER, PRIMARY KEY(batch_id, subject, chapter))`,
 ];
 const TABLE_NAMES = TABLES.map(t => t.split(" ")[0]);
 // columns added after the first release; older databases get them on start-up

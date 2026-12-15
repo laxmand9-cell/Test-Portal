@@ -542,6 +542,7 @@
     mistakes: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/>',
     practice: '<path d="M14 4l6 6L9 21H3v-6z"/><path d="M12 6l6 6"/>',
     attendance: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/><path d="m8.5 14.5 2.5 2.5 4.5-5"/>',
+    plan: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M7 13h4M7 17h7M14 13h3"/>',
     enquiry: '<path d="M4 4h16v12H8l-4 4z"/><path d="M8 9h8M8 12h5"/>',
     retry: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
     concepts: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5l2.2 2.2 4.3-4.4"/>',
@@ -587,7 +588,7 @@
     setMenu(false);
     loadBrand();
     const items = student ? [["#/my", "Results", "results"], ["#/practice", "Practice", "practice"], ["#/account", "Account", "account"]]
-      : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/attendance", "Attendance", "attendance"], ["#/students", "Students", "students"], ["#/enquiries", "Enquiries", "enquiry"],
+      : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/attendance", "Attendance", "attendance"], ["#/plan", "Year plan", "plan"], ["#/students", "Students", "students"], ["#/enquiries", "Enquiries", "enquiry"],
         ...(me.role === "central" ? [["#/bank", "Question bank", "bank"], ["#/structure", "Zones & batches", "structure"], ["#/admins", "Admins", "admins"]] : [["#/structure", "Campuses & batches", "structure"]]),
         ["#/account", "Account", "account"]];
     const isOn = href => "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href)) || (href === "#/dashboard" && (hash.startsWith("/readiness") || hash.startsWith("/practice-analysis"))) || (href === "#/practice" && hash.startsWith("/mistakes"));
@@ -4895,6 +4896,382 @@ Chapter: Newton's Laws of Motion` });
             ...adBody(q), h("div", { class: "ra-facts" }, h("div", {}, h("span", {}, "Your answer"), h("b", { class: "mono" }, q.given || "—")), h("div", {}, h("span", {}, "Correct answer"), h("b", { class: "mono" }, q.answer || "—"))),
             adSol(q, q.result !== "correct")); }))));
   }
+  // ================================================================ year plan: each batch type's calendar, teaching plan, exams and syllabus
+  // One plan per batch type (all JB batches share it) or per batch made without a type. The central team makes and changes it;
+  // every admin sees their own batches' plans and ticks the chapters their batches have finished.
+  const PL_EXAM = { weekly: "Weekly test", cumulative: "Cumulative test", grand: "Grand test", board: "Board exam", jee: "JEE / NEET", other: "Other exam" };
+  const PL_EVENT = { holiday: "Holiday", revision: "Revision", event: "Event", ptm: "Parents' meeting" };
+  const PL_WEEK = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const PL_MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const plTone = s => ({ Physics: "sp", Chemistry: "sc", Mathematics: "sm", Maths: "sm", Botany: "sb", Zoology: "sz" })[s] || "sx";
+  const plDay = s => new Date(s + "T12:00:00");
+  const plNice = (s, o) => plDay(s).toLocaleDateString("en-IN", o || { day: "numeric", month: "short" });
+  const plLong = s => plNice(s, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+  const plAdd = (s, n) => { const d = plDay(s); d.setDate(d.getDate() + n); return attDay(d); };
+  const plSpan = (a, b) => a === b ? plNice(a) : `${plNice(a)} – ${plNice(b)}`;
+  const plDays = (a, b) => Math.round((plDay(b) - plDay(a)) / 864e5);
+  const plPick = { get: () => { try { return JSON.parse(localStorage.getItem("tp-plan") || "{}"); } catch (e) { return {}; } },
+    set: v => { try { localStorage.setItem("tp-plan", JSON.stringify({ ...plPick.get(), ...v })); } catch (e) { /* off */ } } };
+  const plId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  // the syllabus of an exam, one line per subject
+  const plSylLines = syl => { const by = {}; for (const [s, c] of syl || []) (by[s] = by[s] || []).push(c); return Object.entries(by); };
+  const plSylNode = (syl, max) => {
+    const lines = plSylLines(syl);
+    if (!lines.length) return h("span", { class: "muted small" }, "Syllabus not set yet");
+    return h("div", { class: "pl-syl" }, lines.map(([s, cs]) => h("div", {}, h("b", { class: "pl-subj " + plTone(s) }, s), " ",
+      max && cs.length > max ? [cs.slice(0, max).join(", "), " ", h("button", { class: "link small", type: "button", onclick: e => { e.target.replaceWith(", " + cs.slice(max).join(", ")); } }, `and ${cs.length - max} more`)] : cs.join(", "))));
+  };
+
+  route(/^\/plan$/, async view => {
+    await structure();
+    const targets = await GET("/api/plans");
+    const keep = plPick.get(), today = attDay();
+    const head = h("div", { class: "head" }, h("div", {}, h("h1", {}, "Year plan"),
+      h("p", { class: "sub" }, "The year for each batch: what is taught when, every exam with its syllabus, and holidays.")));
+    if (!targets.length) { show(view, head, h("div", { class: "card" }, h("p", { class: "empty" }, "No batches yet. Make batches on the Zones & batches page first."))); return; }
+    let key = targets.some(t => t.key === keep.key) ? keep.key : (targets.find(t => t.has_plan) || targets[0]).key;
+    let tab = ["overview", "calendar", "teach", "exams", "events"].includes(keep.tab) ? keep.tab : "overview";
+    let D = null, P = null, draft = false, batch = 0;
+    const chips = h("div", { class: "att-chips", role: "group", "aria-label": "Batch types" }), body = h("div", { class: "pl-body" });
+    const drawChips = () => show(chips, ...targets.map(t => h("button", { type: "button", class: "att-chip" + (t.key === key ? " on" : "") + (t.has_plan ? " done" : ""), "aria-pressed": String(t.key === key),
+      onclick: () => { if (t.key === key) return; if (draft && !confirm("This new plan isn't saved. Leave it?")) return; key = t.key; plPick.set({ key, batch: 0 }); drawChips(); load(); } },
+      h("b", {}, `${t.code} · ${LEVEL[t.level] || t.level}`), h("span", {}, `${t.batches.length} batch${t.batches.length === 1 ? "" : "es"} · ${t.has_plan ? "plan ready" : "no plan yet"}`))));
+
+    async function load() {
+      show(body, h("div", { class: "card" }, h("p", { class: "muted" }, "Opening…")));
+      D = await GET(`/api/plans/${key}`); P = D.plan; draft = false;
+      const kb = Number(plPick.get().batch) || 0;
+      batch = D.target.batches.length === 1 ? D.target.batches[0].id : D.target.batches.some(b => b.id === kb) ? kb : 0;
+      draw();
+    }
+    async function save(plan, log) {
+      try {
+        const r = await PUT(`/api/plans/${key}`, { plan, base: draft ? undefined : D.updated_at || 0, log });
+        P = D.plan = r.plan; D.updated_at = r.updated_at; D.updated_by = state.me.name || state.me.username;
+        const wasDraft = draft; draft = false;
+        const t = targets.find(x => x.key === key); if (t) t.has_plan = true; drawChips();
+        toast(wasDraft ? "Plan saved" : "Saved"); draw(); return true;
+      } catch (e) { toast(e.message); return false; }
+    }
+    const change = (fn, log) => { const next = JSON.parse(JSON.stringify(P)); fn(next); if (draft) { P = next; draw(); return Promise.resolve(true); } return save(next, log); };
+
+    // ---------- no plan yet: the starting-plan form
+    function drawEmpty() {
+      const t = D.target;
+      if (!D.can_edit) { show(body, h("div", { class: "card" }, h("h2", {}, `No year plan for ${t.code} yet`), h("p", { class: "muted" }, "The central team hasn't made this plan yet."))); return; }
+      const y = Number(today.slice(0, 4)) - (Number(today.slice(5, 7)) < 4 ? 1 : 0);
+      const start = h("input", { type: "date", value: `${y}-04-01` }), end = h("input", { type: "date", value: `${y + 1}-03-31` });
+      const teach = h("input", { type: "date", value: t.level === "11" ? `${y + 1}-02-28` : t.level === "12" ? `${y}-11-30` : `${y}-12-15` });
+      const offs = PL_WEEK.map((d, i) => h("label", {}, h("input", { type: "checkbox", value: i, checked: i === 0 }), d));
+      const testDay = h("select", {}, PL_WEEK.map((d, i) => h("option", { value: i, selected: i === 0 }, d)));
+      const every = h("select", {}, h("option", { value: "1" }, "Every week"), h("option", { value: "2" }, "Every two weeks"), h("option", { value: "0" }, "No regular tests"));
+      const monthly = h("input", { type: "checkbox", checked: true }), grand = h("input", { type: "checkbox", checked: true });
+      const subs = Object.keys(D.syllabus).map(s => h("label", {}, h("input", { type: "checkbox", value: s, checked: ["Physics", "Chemistry", "Mathematics"].includes(s) }), s));
+      const err = h("p", { class: "err small", role: "alert" });
+      const go = h("button", { class: "btn gold", type: "submit" }, "Make the plan");
+      show(body, h("form", { class: "card", onsubmit: async e => {
+        e.preventDefault(); err.textContent = ""; go.disabled = true; go.textContent = "Making…";
+        try {
+          const r = await POST(`/api/plans/${key}/draft`, { start: start.value, end: end.value, teach_end: teach.value,
+            off_days: offs.map(l => l.firstChild).filter(c => c.checked).map(c => Number(c.value)), test_day: Number(testDay.value), test_every: Number(every.value),
+            monthly: monthly.checked, grand: grand.checked, subjects: subs.map(l => l.firstChild).filter(c => c.checked).map(c => c.value) });
+          P = r.plan; draft = true; tab = "overview"; draw();
+        } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = "Make the plan"; }
+      } },
+        h("div", {}, h("h2", {}, `Make the year plan for ${t.code} (${LEVEL[t.level] || t.level})`),
+          h("p", { class: "small muted", style: "margin:4px 0 0" }, `I spread ${t.level === "11" ? "the Class 11" : t.level === "12" ? "the Class 12" : "all"} chapters of your chapter list over the teaching days, bigger chapters getting more days, and put tests on the test day with their syllabus filled in. You see it before anything is saved, and you can change every date afterwards.`)),
+        h("div", { class: "row" }, field("Year starts", start), field("Teaching ends by", teach, "Revision and full-syllabus tests after this"), field("Year ends", end)),
+        field("Weekly day off", h("div", { class: "checks pl-inline" }, offs)),
+        h("div", { class: "row" }, field("Test day", testDay), field("Regular tests", every)),
+        h("label", { class: "small chk-line" }, monthly, "Last test of each month covers everything taught so far (cumulative test)"),
+        h("label", { class: "small chk-line" }, grand, "Full-syllabus grand test every week in the revision weeks"),
+        field("Subjects", h("div", { class: "checks pl-inline" }, subs)),
+        h("p", { class: "small muted", style: "margin:0" }, "Republic Day, Independence Day and Gandhi Jayanti are added as holidays. Add festivals, JEE and board exam dates once you see the plan."),
+        err, h("div", { class: "row" }, go, D.plan ? h("button", { class: "btn ghost", type: "button", onclick: () => { P = D.plan; draft = false; draw(); } }, "Back to the saved plan") : null)));
+    }
+
+    // ---------- where the plan stands today (for the chosen batch, or planned only)
+    const done = (c, b) => b && D.progress[b] ? D.progress[b][c.s + "|" + c.c] : null;
+    function status(c, b) {
+      const f = done(c, b);
+      if (f) return { t: `Finished ${plNice(f)}`, cls: "ok", k: "done" };
+      if (c.to < today) return b ? { t: "Behind plan", cls: "bad", k: "behind" } : { t: "Should be done", cls: "", k: "past" };
+      if (c.from <= today) return { t: "Being taught", cls: "navy", k: "now" };
+      return { t: "Coming", cls: "", k: "next" };
+    }
+    const subjects = () => [...new Set([...(P.subjects || []), ...P.chapters.map(c => c.s)])];
+    const bySubject = s => P.chapters.filter(c => c.s === s).sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
+    const batchName = id => (D.target.batches.find(b => b.id === id) || {}).name || "";
+    const portalOn = d => D.tests.filter(t => t.test_date === d);
+
+    function draw() {
+      if (!P) return drawEmpty();
+      const t = D.target, inYear = today >= P.start && today <= P.end;
+      const week = inYear ? Math.floor(plDays(P.start, today) / 7) + 1 : null, weeks = Math.ceil((plDays(P.start, P.end) + 1) / 7);
+      const nextExam = P.exams.find(e => e.date >= today);
+      const due = P.chapters.filter(c => c.to < today);
+      const fin = batch ? P.chapters.filter(c => done(c, batch)).length : null;
+      const behind = batch ? due.filter(c => !done(c, batch)).length : null;
+      const tiles = h("div", { class: "stats" },
+        h("div", { class: "stat" }, h("b", {}, inYear ? `Week ${week}` : today < P.start ? "Not started" : "Year over"), h("span", {}, `${plNice(P.start, { day: "numeric", month: "short", year: "numeric" })} to ${plNice(P.end, { day: "numeric", month: "short", year: "numeric" })} · ${weeks} weeks`)),
+        h("div", { class: "stat gold" }, h("b", { class: "pl-tile-t" }, nextExam ? plNice(nextExam.date, { weekday: "short", day: "numeric", month: "short" }) : "None"), h("span", {}, nextExam ? `Next exam: ${nextExam.name}` : "No more exams in this plan")),
+        batch ? h("div", { class: "stat " + (behind ? "warn" : "ok") }, h("b", {}, `${fin} of ${P.chapters.length}`), h("span", {}, behind ? `chapters finished · ${behind} behind plan` : "chapters finished · on track"))
+          : h("div", { class: "stat ok" }, h("b", {}, `${due.length} of ${P.chapters.length}`), h("span", {}, "chapters planned to be done by today")),
+        h("div", { class: "stat" }, h("b", {}, P.exams.length), h("span", {}, `exams · ${P.events.filter(e => e.kind === "holiday").length} holidays`)));
+      const bsel = t.batches.length > 1 ? h("label", { class: "f pl-bsel" }, "Show progress for",
+        h("select", { onchange: e => { batch = Number(e.target.value); plPick.set({ batch }); draw(); } },
+          h("option", { value: 0, selected: !batch }, "All batches (plan only)"), t.batches.map(b => h("option", { value: b.id, selected: b.id === batch }, state.s.campuses.length > 1 ? `${b.name} · ${b.campus}` : b.name)))) : null;
+      const TABS = [["overview", "This week"], ["calendar", "Calendar"], ["teach", "Teaching plan"], ["exams", "Exams & syllabus"], ["events", "Holidays & events"]];
+      const tabs = h("div", { class: "tabs pl-tabs", role: "tablist" }, TABS.map(([k, l]) => h("a", { href: "#/plan", role: "tab", "aria-selected": String(k === tab), class: k === tab ? "on" : "",
+        onclick: e => { e.preventDefault(); tab = k; plPick.set({ tab }); draw(); } }, l)));
+      const pane = { overview: paneOverview, calendar: paneCalendar, teach: paneTeach, exams: paneExams, events: paneEvents }[tab]();
+      const bar = draft ? h("div", { class: "card pl-draft" }, h("div", {}, h("b", {}, "This is a new plan, not saved yet."), h("p", { class: "small muted", style: "margin:2px 0 0" }, "Look through it, change anything, then save. Nobody else sees it until you save.")),
+        h("div", { class: "row shrink" }, h("button", { class: "btn gold", type: "button", onclick: () => save(P, "") }, "Save plan"), h("button", { class: "btn ghost", type: "button", onclick: () => { P = null; draft = false; draw(); } }, "Start again"), D.plan ? h("button", { class: "btn ghost", type: "button", onclick: () => { P = D.plan; draft = false; draw(); } }, "Keep the saved plan") : null)) : null;
+      const foot = h("div", { class: "row pl-tools" },
+        h("button", { class: "btn ghost small", type: "button", onclick: excel }, "Download Excel"),
+        D.can_edit && !draft ? h("button", { class: "btn ghost small", type: "button", onclick: shiftBox }, "Move dates") : null,
+        D.can_edit && !draft ? h("button", { class: "btn ghost small", type: "button", onclick: () => confirmBox(`Make a new plan for ${t.code}? This plan is replaced when you save the new one.`, "Make a new plan", async () => { P = null; draw(); }) }, "Make a new plan") : null,
+        D.can_edit && !draft ? h("button", { class: "link danger-link small", type: "button", onclick: () => confirmBox(`Remove the year plan for ${t.code}? Chapter ticks for its batches stay.`, "Remove plan", async () => {
+          try { await DEL(`/api/plans/${key}`); const x = targets.find(z => z.key === key); if (x) x.has_plan = false; drawChips(); D.plan = P = null; D.updated_at = null; draw(); toast("Plan removed"); } catch (e) { toast(e.message); } }) }, "Remove plan") : null,
+        !draft && D.updated_at ? h("span", { class: "small muted" }, `Last changed ${new Date(D.updated_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}${D.updated_by ? " by " + D.updated_by : ""}`) : null);
+      show(body, bar, h("div", { class: "pl-top" }, tiles, bsel), tabs, pane, foot);
+    }
+
+    // ---------- this week
+    function paneOverview() {
+      const wkEnd = plAdd(today, 6), ahead = plAdd(today, 30);
+      const rows = subjects().map(s => {
+        const list = bySubject(s), now = list.filter(c => c.from <= wkEnd && c.to >= today), next = list.find(c => c.from > wkEnd);
+        return h("div", { class: "pl-now " + plTone(s) }, h("b", { class: "pl-subj " + plTone(s) }, s),
+          now.length ? now.map(c => h("div", {}, h("span", { class: "pl-ch" }, c.c), h("span", { class: "small muted" }, ` ${plSpan(c.from, c.to)}`))) : h("div", { class: "muted small" }, today < P.start ? "Teaching hasn't started" : today > P.teach_end ? "Teaching finished: revision" : "No chapter this week"),
+          next ? h("div", { class: "small muted" }, "Next: ", h("b", {}, next.c), ` from ${plNice(next.from)}`) : null);
+      });
+      const exams = P.exams.filter(e => e.date >= today && e.date <= ahead);
+      const evs = P.events.filter(e => e.to >= today && e.from <= ahead);
+      let progress = null;
+      if (D.target.batches.length) {
+        const due = P.chapters.filter(c => c.to < today);
+        progress = h("div", { class: "card" }, h("h2", {}, "Batches against the plan"),
+          h("p", { class: "small muted", style: "margin:0" }, "Each batch ticks the chapters it has finished, on the Teaching plan tab. Behind means the plan says it should be done and it isn't ticked."),
+          h("div", { class: "tablebox" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Batch"), h("th", { class: "num" }, "Done"), h("th", { class: "num" }, "Due now"), h("th", { class: "num" }, "Behind"))),
+            h("tbody", {}, D.target.batches.map(b => { const f = P.chapters.filter(c => done(c, b.id)).length, bh = due.filter(c => !done(c, b.id)).length;
+              return h("tr", { tabindex: 0, onclick: () => { batch = b.id; plPick.set({ batch }); tab = "teach"; plPick.set({ tab }); draw(); } },
+                h("td", {}, h("b", {}, b.name), state.s.campuses.length > 1 ? h("div", { class: "small muted" }, b.campus) : null), h("td", { class: "num" }, f), h("td", { class: "num" }, due.length),
+                h("td", { class: "num" }, h("span", { class: "pill " + (bh ? "bad" : "ok") }, bh ? bh : "On track"))); })))));
+      }
+      return h("div", { class: "grid2" },
+        h("div", { class: "card" }, h("h2", {}, `This week · ${plNice(today)} to ${plNice(wkEnd)}`), rows),
+        h("div", { class: "card" }, h("h2", {}, "Next 30 days"),
+          exams.length || evs.length ? h("ul", { class: "pl-list" },
+            [...exams.map(e => ({ d: e.date, n: h("li", { class: "pl-li exam" }, h("span", { class: "pl-date" }, plNice(e.date, { weekday: "short", day: "numeric", month: "short" })),
+              h("div", {}, h("b", {}, e.name), " ", h("span", { class: "pill warn" }, PL_EXAM[e.kind] || "Exam"), plSylNode(e.syllabus, 6))) })),
+            ...evs.map(e => ({ d: e.from, n: h("li", { class: "pl-li ev-" + e.kind }, h("span", { class: "pl-date" }, plSpan(e.from, e.to)), h("div", {}, h("b", {}, e.name), " ", h("span", { class: "pill" }, PL_EVENT[e.kind]))) }))]
+              .sort((a, b) => a.d.localeCompare(b.d)).map(x => x.n)) : h("p", { class: "muted" }, "Nothing planned in the next 30 days.")),
+        progress);
+    }
+
+    // ---------- calendar: the whole year, month by month; tap a day for what's on it
+    function dayInfo(d) {
+      return { teach: P.chapters.filter(c => c.from <= d && c.to >= d), exams: P.exams.filter(e => e.date === d), events: P.events.filter(e => e.from <= d && e.to >= d), portal: portalOn(d) };
+    }
+    function dayBox(d) {
+      const x = dayInfo(d);
+      modal((b, close) => b.append(h("h2", {}, plLong(d)),
+        (P.off_days || []).includes(plDay(d).getDay()) ? h("p", { class: "muted small", style: "margin:0" }, "Weekly day off") : null,
+        x.events.map(e => h("p", { style: "margin:0" }, h("span", { class: "pill" + (e.kind === "holiday" ? " bad" : "") }, PL_EVENT[e.kind]), " ", h("b", {}, e.name))),
+        x.exams.map(e => h("div", { class: "pl-daycard" }, h("b", {}, e.name), " ", h("span", { class: "pill warn" }, PL_EXAM[e.kind]), plSylNode(e.syllabus),
+          D.can_edit ? h("button", { class: "link small", type: "button", onclick: () => { close(); examBox(e); } }, "Change this exam") : null)),
+        x.portal.map(t => h("p", { class: "small", style: "margin:0" }, "In the portal: ", h("a", { href: `#/tests/${t.id}` }, `${t.code} · ${t.name}`))),
+        x.teach.length ? h("div", {}, h("h3", {}, "Being taught"), x.teach.map(c => h("div", { class: "small" }, h("b", { class: "pl-subj " + plTone(c.s) }, c.s), " ", c.c))) : null,
+        h("div", { class: "row" }, D.can_edit ? h("button", { class: "btn small", type: "button", onclick: () => { close(); examBox({ date: d }); } }, "+ Exam on this day") : null,
+          D.can_edit ? h("button", { class: "btn small ghost", type: "button", onclick: () => { close(); eventBox({ from: d, to: d, kind: "holiday" }); } }, "+ Holiday or event") : null,
+          h("button", { class: "btn small ghost", type: "button", onclick: close }, "Close"))));
+    }
+    function paneCalendar() {
+      const months = [];
+      for (let m = P.start.slice(0, 7) + "-01"; m <= P.end; m = (() => { const d = plDay(m); d.setMonth(d.getMonth() + 1); return attDay(d); })()) months.push(m);
+      const exams = new Map(), evs = new Map(), portal = new Set(D.tests.map(t => t.test_date));
+      P.exams.forEach(e => exams.set(e.date, e));
+      P.events.forEach(e => { for (let d = e.from; d <= e.to; d = plAdd(d, 1)) if (!evs.has(d) || e.kind === "holiday") evs.set(d, e); });
+      const grid = h("div", { class: "pl-cal" }, months.map(m => {
+        const d0 = plDay(m), first = d0.getDay(), n = new Date(d0.getFullYear(), d0.getMonth() + 1, 0).getDate();
+        const cells = [];
+        for (let i = 0; i < first; i++) cells.push(h("span", { class: "pl-c blank" }));
+        for (let i = 1; i <= n; i++) {
+          const d = m.slice(0, 8) + String(i).padStart(2, "0"), e = exams.get(d), v = evs.get(d);
+          const out = d < P.start || d > P.end, off = (P.off_days || []).includes((first + i - 1) % 7);
+          const cls = ["pl-c", out ? "out" : "", off ? "off" : "", v ? "ev-" + v.kind : "", e ? "ex-" + e.kind : "", portal.has(d) && !e ? "ex-portal" : "", d === today ? "today" : ""].filter(Boolean).join(" ");
+          cells.push(out ? h("span", { class: cls }, i) : h("button", { type: "button", class: cls, title: [e && e.name, v && v.name].filter(Boolean).join(" · ") || null, "aria-label": `${plLong(d)}${e ? ", " + e.name : ""}${v ? ", " + v.name : ""}`, onclick: () => dayBox(d) }, i));
+        }
+        return h("div", { class: "pl-month" }, h("b", {}, `${PL_MON[d0.getMonth()]} ${d0.getFullYear()}`), h("div", { class: "pl-wk" }, ["S", "M", "T", "W", "T", "F", "S"].map(x => h("span", {}, x))), h("div", { class: "pl-days" }, cells));
+      }));
+      const key = h("div", { class: "pl-key small" }, [["ex-weekly", "Weekly test"], ["ex-cumulative", "Cumulative test"], ["ex-grand", "Grand test"], ["ex-jee", "JEE / board / other exam"], ["ex-portal", "Test in the portal"], ["ev-holiday", "Holiday"], ["ev-revision", "Revision"], ["ev-event", "Event or meeting"], ["off", "Weekly day off"]]
+        .map(([c, l]) => h("span", {}, h("i", { class: "pl-c " + c }), l)));
+      return h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "The year at a glance"), h("span", { class: "small muted" }, "Tap a day to see what's on it")), key, grid);
+    }
+
+    // ---------- teaching plan: chapters of each subject with dates, and each batch's ticks
+    function chapterBox(c, isNew) {
+      const subjSel = h("select", {}, Object.keys(D.syllabus).map(s => h("option", { value: s, selected: s === (c.s || subjects()[0]) }, s)));
+      const chSel = h("select"), from = h("input", { type: "date", value: c.from || today, required: true }), to = h("input", { type: "date", value: c.to || c.from || today, required: true });
+      const note = h("input", { type: "text", value: c.note || "", maxlength: 200, placeholder: "For example: faculty, book chapter, DPP numbers" });
+      const fillCh = () => { const used = new Set(P.chapters.filter(x => x.s === subjSel.value).map(x => x.c));
+        show(chSel, (D.syllabus[subjSel.value] || []).map(x => h("option", { value: x.chapter, disabled: used.has(x.chapter) }, x.chapter + (used.has(x.chapter) ? " (in the plan)" : "")))); };
+      subjSel.onchange = fillCh; fillCh();
+      modal((b, close) => b.append(h("form", { style: "display:grid;gap:10px", onsubmit: async e => {
+        e.preventDefault(); if (to.value < from.value) { toast("The end date is before the start date."); return; }
+        const ok = await change(p => {
+          if (isNew) p.chapters.push({ s: subjSel.value, c: chSel.value, from: from.value, to: to.value, note: note.value.trim() });
+          else { const x = p.chapters.find(y => y.s === c.s && y.c === c.c); if (x) Object.assign(x, { from: from.value, to: to.value, note: note.value.trim() }); }
+        }, `${isNew ? "added" : "changed"} ${isNew ? chSel.value : c.c}`);
+        if (ok) close(); } },
+        h("h2", {}, isNew ? "Add a chapter" : c.c), isNew ? h("div", { class: "row" }, field("Subject", subjSel), field("Chapter", chSel)) : h("p", { class: "muted small", style: "margin:0" }, c.s),
+        h("div", { class: "row" }, field("Starts", from), field("Ends", to)), field("Note", note),
+        h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"),
+          !isNew ? h("button", { class: "link danger-link", type: "button", onclick: async () => { if (await change(p => { p.chapters = p.chapters.filter(y => !(y.s === c.s && y.c === c.c)); }, `removed ${c.c}`)) close(); } }, "Take out of the plan") : null))));
+    }
+    function tickBox(c) {
+      const when = h("input", { type: "date", value: done(c, batch) || today, max: today });
+      const put = async v => { try { await PUT("/api/plan-progress", { batch_id: batch, subject: c.s, chapter: c.c, done_on: v });
+        (D.progress[batch] = D.progress[batch] || {}); if (v) D.progress[batch][c.s + "|" + c.c] = v; else delete D.progress[batch][c.s + "|" + c.c]; draw(); toast(v ? "Ticked" : "Tick taken back"); } catch (e) { toast(e.message); } };
+      modal((b, close) => b.append(h("h2", {}, `${batchName(batch)} finished ${c.c}?`), field("Finished on", when),
+        h("div", { class: "row" }, h("button", { class: "btn gold", type: "button", onclick: () => { close(); put(when.value || today); } }, "Tick as finished"),
+          done(c, batch) ? h("button", { class: "btn ghost", type: "button", onclick: () => { close(); put(null); } }, "Not finished") : null, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+    }
+    function paneTeach() {
+      const span = Math.max(1, plDays(P.start, P.end) + 1), pos = d => Math.max(0, Math.min(100, plDays(P.start, d) / span * 100));
+      const months = []; for (let d = P.start.slice(0, 7) + "-01"; d <= P.end; d = (() => { const x = plDay(d); x.setMonth(x.getMonth() + 1); return attDay(x); })()) if (d >= P.start || d.slice(0, 7) === P.start.slice(0, 7)) months.push(d);
+      const ruler = h("div", { class: "pl-ruler" }, months.map(m => h("span", { style: `left:${pos(m < P.start ? P.start : m)}%` }, PL_MON[plDay(m).getMonth()])),
+        today >= P.start && today <= P.end ? h("i", { class: "pl-today", style: `left:${pos(today)}%`, title: "Today" }) : null);
+      const cards = subjects().map(s => {
+        const list = bySubject(s);
+        const strip = h("div", { class: "pl-strip" }, list.map((c, i) => h("span", { class: "pl-seg " + plTone(s) + (i % 2 ? " alt" : "") + (status(c, batch).k === "behind" ? " behind" : ""), style: `left:${pos(c.from)}%;width:${Math.max(.6, pos(plAdd(c.to, 1)) - pos(c.from))}%`, title: `${c.c}: ${plSpan(c.from, c.to)}` })),
+          today >= P.start && today <= P.end ? h("i", { class: "pl-today", style: `left:${pos(today)}%` }) : null);
+        return h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, h("span", { class: "pl-subj " + plTone(s) }, s), ` · ${list.length} chapters`),
+          D.can_edit ? h("button", { class: "btn small ghost", type: "button", onclick: () => chapterBox({ s }, true) }, "+ Chapter") : null),
+          h("div", { class: "pl-gantt" }, ruler, strip),
+          h("div", { class: "tablebox" }, h("table", { class: "pl-table" }, h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Chapter"), h("th", {}, "Dates"), h("th", { class: "num" }, "Days"), h("th", {}, batch ? `${batchName(batch)}` : "Status"), h("th", {}, ""))),
+            h("tbody", {}, list.map((c, i) => { const st = status(c, batch), nb = !batch && D.target.batches.length > 1 ? D.target.batches.filter(b => done(c, b.id)).length : null;
+              return h("tr", { class: st.k === "now" ? "pl-row-now" : "" }, h("td", { class: "muted" }, i + 1), h("td", { class: "wrap" }, h("b", {}, c.c), c.note ? h("div", { class: "small muted" }, c.note) : null),
+                h("td", {}, plSpan(c.from, c.to)), h("td", { class: "num" }, plDays(c.from, c.to) + 1),
+                h("td", {}, h("span", { class: "pill " + st.cls }, st.t), nb != null && nb ? h("span", { class: "small muted" }, ` ${nb}/${D.target.batches.length} batches done`) : null),
+                h("td", { class: "pl-act" }, batch ? h("button", { class: "btn small " + (done(c, batch) ? "ghost" : ""), type: "button", onclick: () => tickBox(c) }, done(c, batch) ? "Change" : "Tick") : null,
+                  D.can_edit ? h("button", { class: "link small", type: "button", onclick: () => chapterBox(c, false) }, "Edit") : null)); })))));
+      });
+      return h("div", { class: "pl-teach" }, h("p", { class: "small muted", style: "margin:0" }, batch ? `Ticks are for ${batchName(batch)}. Choose another batch at the top.` : D.target.batches.length > 1 ? "Choose a batch at the top to tick the chapters it has finished." : ""),
+        P.teach_end < P.end ? h("p", { class: "small", style: "margin:0" }, `Teaching ends ${plLong(P.teach_end)}. After that: revision and full-syllabus tests until ${plLong(P.end)}.`) : null, cards);
+    }
+
+    // ---------- exams and their syllabus
+    function examBox(e) {
+      const isNew = !e.id;
+      const date = h("input", { type: "date", value: e.date || today, required: true }), name = h("input", { type: "text", value: e.name || "", maxlength: 100, required: true, placeholder: "For example: Weekly test 12, JEE Main Session 1" });
+      const kind = h("select", {}, Object.entries(PL_EXAM).map(([k, l]) => h("option", { value: k, selected: k === (e.kind || "weekly") }, l)));
+      const note = h("input", { type: "text", value: e.note || "", maxlength: 300, placeholder: "For example: paper pattern, venue, timing" });
+      const picked = new Set((e.syllabus || []).map(([s, c]) => s + "|" + c));
+      const boxes = h("div", { class: "pl-sylpick" });
+      const drawBoxes = () => show(boxes, subjects().map(s => h("div", {}, h("b", { class: "pl-subj " + plTone(s) }, s),
+        h("div", { class: "checks" }, bySubject(s).map(c => h("label", {}, h("input", { type: "checkbox", checked: picked.has(s + "|" + c.c), onchange: ev => { ev.target.checked ? picked.add(s + "|" + c.c) : picked.delete(s + "|" + c.c); } }), c.c))))));
+      drawBoxes();
+      const fill = mode => { const d = date.value || today, prev = P.exams.filter(x => x.date < d && x.id !== e.id && ["weekly", "cumulative"].includes(x.kind)).map(x => x.date).sort().pop() || P.start;
+        picked.clear();
+        P.chapters.filter(c => mode === "all" ? true : mode === "sofar" ? c.from < d : c.from < d && c.to >= prev).forEach(c => picked.add(c.s + "|" + c.c)); drawBoxes(); };
+      modal((b, close) => b.append(h("form", { style: "display:grid;gap:10px", onsubmit: async ev => {
+        ev.preventDefault();
+        const syl = []; subjects().forEach(s => bySubject(s).forEach(c => { if (picked.has(s + "|" + c.c)) syl.push([s, c.c]); }));
+        (e.syllabus || []).forEach(([s, c]) => { if (picked.has(s + "|" + c) && !syl.some(x => x[0] === s && x[1] === c)) syl.push([s, c]); });   // chapters no longer in the teaching plan stay
+        const ok = await change(p => {
+          const row = { id: e.id || plId(), date: date.value, name: name.value.trim(), kind: kind.value, syllabus: syl, note: note.value.trim() };
+          if (isNew) p.exams.push(row); else { const i = p.exams.findIndex(x => x.id === e.id); if (i >= 0) p.exams[i] = row; }
+          p.exams.sort((a, b2) => a.date.localeCompare(b2.date));
+        }, `${isNew ? "added" : "changed"} exam ${name.value.trim()}`);
+        if (ok) close(); } },
+        h("h2", {}, isNew ? "Add an exam" : "Change exam"), h("div", { class: "row" }, field("Date", date), field("Type", kind)), field("Name", name), field("Note", note),
+        h("div", {}, h("h3", {}, "Syllabus"), h("div", { class: "row shrink", style: "margin:6px 0" },
+          h("button", { class: "btn small ghost", type: "button", onclick: () => fill("since") }, "Taught since the last test"),
+          h("button", { class: "btn small ghost", type: "button", onclick: () => fill("sofar") }, "Everything taught so far"),
+          h("button", { class: "btn small ghost", type: "button", onclick: () => fill("all") }, "Full syllabus"),
+          h("button", { class: "btn small ghost", type: "button", onclick: () => { picked.clear(); drawBoxes(); } }, "Clear"))),
+        boxes,
+        h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"),
+          !isNew ? h("button", { class: "link danger-link", type: "button", onclick: async () => { if (await change(p => { p.exams = p.exams.filter(x => x.id !== e.id); }, `removed exam ${e.name}`)) close(); } }, "Delete exam") : null))));
+    }
+    function paneExams() {
+      const planned = new Set(P.exams.map(e => e.date));
+      const extra = D.tests.filter(t => !planned.has(t.test_date) && t.test_date >= P.start && t.test_date <= P.end);
+      const rows = [...P.exams.map(e => ({ d: e.date, e })), ...extra.map(t => ({ d: t.test_date, t }))].sort((a, b) => a.d.localeCompare(b.d));
+      const nextId = (P.exams.find(e => e.date >= today) || {}).id;
+      let lastM = "";
+      const list = h("div", { class: "pl-exams" }, rows.map(r => {
+        const m = r.d.slice(0, 7), mh = m !== lastM ? h("h3", { class: "pl-mh" }, plNice(r.d, { month: "long", year: "numeric" })) : null; lastM = m;
+        if (r.t) return [mh, h("div", { class: "pl-exam portal" + (r.d < today ? " past" : "") }, h("span", { class: "pl-date" }, plNice(r.d, { weekday: "short", day: "numeric", month: "short" })),
+          h("div", {}, h("a", { href: `#/tests/${r.t.id}` }, h("b", {}, r.t.name)), " ", h("span", { class: "pill navy" }, "Test in the portal"), " ", h("span", { class: "small muted" }, r.t.code),
+            r.t.chapters.length ? h("div", { class: "small" }, "Paper covers: ", plSylNode(r.t.chapters, 8)) : h("div", { class: "small muted" }, "Not in the year plan. Its questions aren't linked, so its chapters aren't known."),
+            D.can_edit ? h("button", { class: "link small", type: "button", onclick: () => examBox({ date: r.t.test_date, name: r.t.name, kind: "weekly", syllabus: r.t.chapters }) }, "Add to the year plan") : null))];
+        const e = r.e, linked = portalOn(e.date);
+        return [mh, h("div", { class: "pl-exam k-" + e.kind + (r.d < today ? " past" : "") + (e.id === nextId ? " next" : "") },
+          h("span", { class: "pl-date" }, plNice(e.date, { weekday: "short", day: "numeric", month: "short" })),
+          h("div", {}, h("b", {}, e.name), " ", h("span", { class: "pill warn" }, PL_EXAM[e.kind]), e.note ? h("span", { class: "small muted" }, " · " + e.note) : null,
+            plSylNode(e.syllabus, 10),
+            linked.length ? h("div", { class: "small" }, "In the portal: ", linked.map((t, i) => [i ? ", " : "", h("a", { href: `#/tests/${t.id}` }, `${t.code} · ${t.name}`)])) : r.d >= today ? h("div", { class: "small muted" }, "No test made in the portal for this day yet") : null),
+          D.can_edit ? h("button", { class: "link small pl-edit", type: "button", onclick: () => examBox(e) }, "Edit") : null)];
+      }));
+      return h("div", { class: "card" }, h("div", { class: "head" }, h("div", {}, h("h2", {}, "Exams and their syllabus"), h("p", { class: "small muted", style: "margin:2px 0 0" }, `${P.exams.length} in the plan${extra.length ? `, ${extra.length} more made in the portal for these batches` : ""}. A test made in the portal for the same day shows beside the planned exam.`)),
+        D.can_edit ? h("button", { class: "btn small", type: "button", onclick: () => examBox({}) }, "+ Exam") : null),
+        rows.length ? list : h("p", { class: "muted" }, "No exams yet."));
+    }
+
+    // ---------- holidays and events
+    function eventBox(e) {
+      const isNew = !e.id;
+      const from = h("input", { type: "date", value: e.from || today, required: true }), to = h("input", { type: "date", value: e.to || e.from || today, required: true });
+      const name = h("input", { type: "text", value: e.name || "", maxlength: 100, required: true, placeholder: "For example: Sankranti, Diwali, Parents' meeting" });
+      const kind = h("select", {}, Object.entries(PL_EVENT).map(([k, l]) => h("option", { value: k, selected: k === (e.kind || "holiday") }, l)));
+      modal((b, close) => b.append(h("form", { style: "display:grid;gap:10px", onsubmit: async ev => {
+        ev.preventDefault(); if (to.value < from.value) { toast("The end date is before the start date."); return; }
+        const ok = await change(p => { const row = { id: e.id || plId(), from: from.value, to: to.value, name: name.value.trim(), kind: kind.value };
+          if (isNew) p.events.push(row); else { const i = p.events.findIndex(x => x.id === e.id); if (i >= 0) p.events[i] = row; } p.events.sort((a, b2) => a.from.localeCompare(b2.from)); }, `${isNew ? "added" : "changed"} ${name.value.trim()}`);
+        if (ok) { close(); if (isNew && kind.value === "holiday") toast("Holiday added. Use Move dates if chapters should move for it."); } } },
+        h("h2", {}, isNew ? "Add a holiday or event" : "Change"), h("div", { class: "row" }, field("From", from), field("To", to)), h("div", { class: "row" }, field("Name", name), field("Type", kind)),
+        h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"),
+          !isNew ? h("button", { class: "link danger-link", type: "button", onclick: async () => { if (await change(p => { p.events = p.events.filter(x => x.id !== e.id); }, `removed ${e.name}`)) close(); } }, "Delete") : null))));
+    }
+    function paneEvents() {
+      return h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "Holidays and events"), D.can_edit ? h("button", { class: "btn small", type: "button", onclick: () => eventBox({}) }, "+ Holiday or event") : null),
+        h("p", { class: "small muted", style: "margin:0" }, `Weekly day off: ${(P.off_days || []).length ? P.off_days.map(i => PL_WEEK[i]).join(", ") : "none"}.`),
+        P.events.length ? h("ul", { class: "pl-list" }, P.events.map(e => h("li", { class: "pl-li ev-" + e.kind + (e.to < today ? " past" : "") }, h("span", { class: "pl-date" }, plSpan(e.from, e.to)),
+          h("div", {}, h("b", {}, e.name), " ", h("span", { class: "pill" + (e.kind === "holiday" ? " bad" : "") }, PL_EVENT[e.kind]), e.to > e.from ? h("span", { class: "small muted" }, ` · ${plDays(e.from, e.to) + 1} days`) : null),
+          D.can_edit ? h("button", { class: "link small pl-edit", type: "button", onclick: () => eventBox(e) }, "Edit") : null))) : h("p", { class: "muted" }, "None yet."));
+    }
+
+    // ---------- move dates (an unplanned holiday, a late start) and Excel
+    function shiftBox() {
+      const from = h("input", { type: "date", value: today, required: true }), days = h("input", { type: "number", value: 1, min: -120, max: 120, step: 1, required: true });
+      modal((b, close) => b.append(h("form", { style: "display:grid;gap:10px", onsubmit: async e => {
+        e.preventDefault();
+        try { const r = await POST(`/api/plans/${key}/shift`, { from: from.value, days: Number(days.value), base: D.updated_at || 0 }); P = D.plan = r.plan; D.updated_at = r.updated_at; close(); toast("Dates moved"); draw(); }
+        catch (x) { toast(x.message); } } },
+        h("h2", {}, "Move dates"), h("p", { class: "small muted", style: "margin:0" }, "Every chapter, exam and event from this date on moves by the number of days. Holidays stay on their own dates. Use a minus number to move earlier."),
+        h("div", { class: "row" }, field("From", from), field("Days to move", days)),
+        h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Move"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel")))));
+    }
+    async function excel() {
+      try { await need("xlsx"); } catch (e) { toast(e.message); return; }
+      const t = D.target, wb = XLSX.utils.book_new(), nice = d => plDay(d).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+      const teach = [["Subject", "Chapter", "Starts", "Ends", "Days", "Note", ...t.batches.map(b => `${b.name} finished`)]];
+      subjects().forEach(s => bySubject(s).forEach(c => teach.push([s, c.c, nice(c.from), nice(c.to), plDays(c.from, c.to) + 1, c.note || "", ...t.batches.map(b => done(c, b.id) ? nice(done(c, b.id)) : "")])));
+      const ex = [["Date", "Day", "Exam", "Type", ...subjects().map(s => `${s} syllabus`), "Note"]];
+      P.exams.forEach(e => { const by = Object.fromEntries(plSylLines(e.syllabus)); ex.push([nice(e.date), PL_WEEK[plDay(e.date).getDay()], e.name, PL_EXAM[e.kind], ...subjects().map(s => (by[s] || []).join(", ")), e.note || ""]); });
+      const ev = [["From", "To", "Name", "Type"]]; P.events.forEach(e => ev.push([nice(e.from), nice(e.to), e.name, PL_EVENT[e.kind]]));
+      const add = (rows, name, w) => { const ws = XLSX.utils.aoa_to_sheet(rows); ws["!cols"] = w.map(x => ({ wch: x })); XLSX.utils.book_append_sheet(wb, ws, name); };
+      add(teach, "Teaching plan", [14, 40, 13, 13, 6, 30, ...t.batches.map(() => 16)]); add(ex, "Exams", [13, 11, 30, 16, ...subjects().map(() => 50), 30]); add(ev, "Holidays and events", [13, 13, 34, 16]);
+      download(`Year_plan_${t.code}.xlsx`, new Blob([XLSX.write(wb, { type: "array", bookType: "xlsx" })], { type: "application/octet-stream" }));
+    }
+
+    show(view, head, chips, body);
+    drawChips(); load();
+  }, ["central", "zone", "campus"]);
+
   // ================================================================ attendance: everyone starts present, tap the absent ones, save
   const attDay = (d = new Date()) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
   const attShift = (day, n) => { const d = new Date(day + "T12:00:00"); d.setDate(d.getDate() + n); return attDay(d); };

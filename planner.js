@@ -103,7 +103,10 @@ function draftPlan(o, syllabus) {
   if (days.length < 5) bad("There are too few working days before teaching ends.");
   const chapters = [];
   for (const s of subjects) {
-    const list = chaptersFor(level, s, syllabus[s]);
+    // chapters picked on the form (names from the question bank's list), in the list's order; otherwise the class's half of the list
+    const pick = o.chapters && Array.isArray(o.chapters[s]) ? new Set(o.chapters[s].map(norm)) : null;
+    const list = pick ? (syllabus[s] || []).filter(c => pick.has(norm(c.chapter))) : chaptersFor(level, s, syllabus[s]);
+    if (pick && !list.length) bad(`Choose at least one ${s} chapter.`);
     const w = list.map(c => Math.max(2, (c.topics || []).length)), W = w.reduce((a, b) => a + b, 0) || 1;
     let cum = 0;
     list.forEach((c, i) => {

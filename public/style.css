@@ -1369,3 +1369,15 @@ button.pl-c { cursor: pointer } button.pl-c:hover { border-color: var(--navy) }
   .pl-dd-i { grid-template-columns: 92px minmax(0, 1fr) }
   .pl-dayed { grid-template-columns: minmax(0, 1fr); gap: 2px }
 }
+/* year plan: chapter range pickers, subtopic drop-downs */
+.pl-rngs { display: grid; gap: 10px }
+.pl-rng { border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: grid; gap: 6px }
+.pl-rng .pl-subj { justify-self: start }
+.pl-dpick { display: grid; gap: 6px; min-width: 0 }
+.pl-dprow { display: flex; gap: 8px; align-items: center; min-width: 0 }
+.pl-tsel { display: grid; gap: 4px; flex: 1; min-width: 0 }
+.pl-tsel select, .pl-tsel input { width: 100%; min-width: 0 }
+.pl-dpick > .link { justify-self: start }
+.pl-dd-btn { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; color: inherit; font: inherit; text-decoration: underline dotted; text-underline-offset: 3px }
+.pl-dd-btn:hover { color: var(--navy, #1b2a4a) }
+.pl-miss { margin: 4px 0 8px; color: var(--muted, #666) }

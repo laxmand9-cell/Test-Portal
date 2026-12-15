@@ -51,23 +51,24 @@
     }
     return out;
   }
-  // recursive descent: expr = term (+|- term)*; term = power (*|/ power)* (also 2u = 2*u); power = unary (^ power)?
+  // recursive descent: expr = term (+|- term)*; term = unary (*|/ unary)* (also 2u = 2*u); unary = -unary | power; power = atom (^ unary)?
+  // so -3^2 = -(3^2) = -9, as in maths
   function parse(src) {
     const tk = tokens(src); let p = 0;
     const peek = () => tk[p], eat = v => { const t = tk[p]; if (!t || t.v !== v) throw new Error(`expected "${v}"`); p++; };
     function expr() { let n = term(); while (peek() && (peek().v === "+" || peek().v === "-")) { const op = tk[p++].v; n = { op, a: n, b: term() }; } return n; }
     function term() {
-      let n = power();
+      let n = unary();
       for (;;) {
         const t = peek();
-        if (t && (t.v === "*" || t.v === "/")) { p++; n = { op: t.v, a: n, b: power() }; }
+        if (t && (t.v === "*" || t.v === "/")) { p++; n = { op: t.v, a: n, b: unary() }; }
         else if (t && (t.t === "n" || t.t === "id" || t.v === "(") && n) n = { op: "*", a: n, b: power() };   // 2u, 2(u+1)
         else return n;
       }
     }
-    function power() { const a = unary(); if (peek() && peek().v === "^") { p++; return { op: "^", a, b: unaryPow() }; } return a; }
+    function power() { const a = atom(); if (peek() && peek().v === "^") { p++; return { op: "^", a, b: unaryPow() }; } return a; }
     function unaryPow() { if (peek() && (peek().v === "-" || peek().v === "+")) { const s = tk[p++].v; const x = unaryPow(); return s === "-" ? { op: "neg", a: x } : x; } return power(); }
-    function unary() { if (peek() && (peek().v === "-" || peek().v === "+")) { const s = tk[p++].v; const x = unary(); return s === "-" ? { op: "neg", a: x } : x; } return atom(); }
+    function unary() { if (peek() && (peek().v === "-" || peek().v === "+")) { const s = tk[p++].v; const x = unary(); return s === "-" ? { op: "neg", a: x } : x; } return power(); }
     // n! is a factorial, as in maths: 5!, n!, (n-1)!
     function atom() { let a = atom1(); while (peek() && peek().v === "!") { p++; a = { fn: "fact", args: [a] }; } return a; }
     function atom1() {

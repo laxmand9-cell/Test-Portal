@@ -116,6 +116,13 @@ async function unusedPictures(db, removedIds) {
   return (await db.qa("SELECT id FROM images")).map(r => r.id).filter(id => !still.has(id));
 }
 
+// every picture something links to: questions (in or out of the bank), generators, settings, tests
+async function neededPictures(db) {
+  const still = new Map();
+  await eachQuestion(db, "text, solution, image, options", r => { refsIn(r.text, still); refsIn(r.solution, still); refsIn(r.image, still); refsIn(r.options, still); });
+  return otherRefs(db, still);
+}
+
 async function clearPreview(db, banks) {
   const p = await plan(db, banks);
   const pictures = p.chosen.length ? (await unusedPictures(db, p.remove)).length : 0;
@@ -185,4 +192,4 @@ async function deleteMany(db, spec) {
   return { deleted: p.remove.length, kept: p.keep.length, missing: p.missing, pictures: pics.length };
 }
 
-module.exports = { copyFilePictures, clearPreview, clearBank, deleteManyPreview, deleteMany, parseIds, refsIn, ARCHIVED, BANKS };
+module.exports = { copyFilePictures, unusedPictures, neededPictures, clearPreview, clearBank, deleteManyPreview, deleteMany, parseIds, refsIn, ARCHIVED, BANKS };

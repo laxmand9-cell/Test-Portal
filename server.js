@@ -54,10 +54,8 @@ app.use((req, res, next) => {
   if (req.path.startsWith("/api/")) res.set("Cache-Control", "no-store");
   next();
 });
-// question figures never change once made (names are content hashes), so phones can keep them
-app.use("/qimg", express.static(path.join(__dirname, "public", "qimg"), { maxAge: "30d", immutable: true }));
-// every question picture is kept in the database (images table), so backups include them; the copies that came
-// with the code (above) are only a faster way to send the ready-made sets' pictures
+// every question picture is kept only in the database (images table, on the disk), so backups include them.
+// Names are content hashes, so phones can keep them for a long time.
 // recently sent pictures stay in memory (up to about 40 MB), so a class opening the same paper doesn't ask the database again and again
 const IMG_CACHE = new Map(), IMG_CACHE_MAX = 40 * 1024 * 1024;
 let imgCacheBytes = 0;
@@ -215,6 +213,18 @@ app.get("/api/structure", auth, admin, wrap(async req => {
 async function audit(req, action, detail) {
   try { await run("INSERT INTO audit (at, user_id, who, action, detail) VALUES (?,?,?,?,?)", Date.now(), req.user.id, req.user.name || req.user.username, action, String(detail).slice(0, 300)); } catch (e) { /* never block the change */ }
 }
+// pictures kept in the database: how many, how big, and any picture something links to that isn't there
+async function pictureTotals() {
+  const r = await q1("SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(data)),0) AS b FROM images");
+  return { pictures: Number(r.n) || 0, bytes: Math.round((Number(r.b) || 0) * 3 / 4) };
+}
+app.get("/api/pictures/status", auth, central, wrap(async () => {
+  const needed = await BANKTOOLS.neededPictures(db);
+  const have = new Set((await qa("SELECT id FROM images")).map(r => r.id));
+  const missing = [...needed.keys()].filter(id => !have.has(id));
+  const last = await q1("SELECT value FROM settings WHERE key='migr.qimg-disk-only-1'");
+  return { ...(await pictureTotals()), linked: needed.size, missing: missing.length, missing_sample: missing.slice(0, 10), cleanup: last ? JSON.parse(last.value) : null };
+}));
 app.get("/api/structure/log", auth, central, wrap(async () => qa("SELECT at, who, action, detail FROM audit ORDER BY id DESC LIMIT 30")));
 const NAMED = {
   zone: { table: "zones", label: "zone", name: id => q1("SELECT name FROM zones WHERE id=?", id) },
@@ -3248,6 +3258,24 @@ async function namesFromList() {
       await tx(async () => { for (const q of qs) await run("UPDATE questions SET text=? WHERE ref=? AND text LIKE '%<p>(1)%'", q.text, "chm:" + q.ref); });
     }
     await run("INSERT INTO settings (key, value) VALUES ('migr.chem-opts-1', ?)", String(Date.now()));
+  }
+  // once: pictures are read only from the database now. Any picture a question or generator still needs is copied in
+  // from the old code folder one last time, then pictures nothing uses (from questions deleted earlier) are removed.
+  if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.qimg-disk-only-1'"))) {
+    const before = await pictureTotals();
+    let copy = { copied: 0, missing: 0 };
+    try { copy = await BANKTOOLS.copyFilePictures(db, path.join(__dirname, "public", "qimg")); } catch (e) { console.warn("picture copy:", e.message); }
+    const unused = await BANKTOOLS.unusedPictures(db, []);
+    let freed = 0;
+    for (let i = 0; i < unused.length; i += 200) {
+      const part = unused.slice(i, i + 200), ph = part.map(() => "?").join(",");
+      freed += Number((await q1(`SELECT COALESCE(SUM(LENGTH(data)),0) AS b FROM images WHERE id IN (${ph})`, ...part)).b) || 0;
+      await run(`DELETE FROM images WHERE id IN (${ph})`, ...part);
+    }
+    const after = await pictureTotals();
+    const r = { at: Date.now(), before, copied: copy.copied, not_found: copy.missing, deleted: unused.length, freed_bytes: Math.round(freed * 3 / 4), after };
+    await run("INSERT INTO settings (key, value) VALUES ('migr.qimg-disk-only-1', ?)", JSON.stringify(r));
+    console.log("Pictures now only in the database:", JSON.stringify(r));
   }
   console.log(`Data is stored in ${db.kind === "postgres" ? "PostgreSQL (DATABASE_URL)" : db.file}`);
   // a new institute's copy can start with its name and tagline already set (INSTITUTE_NAME, INSTITUTE_TAGLINE); the central team can change them later

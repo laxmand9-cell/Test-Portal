@@ -1973,14 +1973,28 @@ app.get("/api/templates", auth, admin, wrap(async req => {
   }
   const w = ["COALESCE(hidden,0)=0"], a = [];
   if (req.query.subject) { w.push("lower(subject)=?"); a.push(String(req.query.subject).toLowerCase()); }
-  if (req.query.chapter != null && req.query.chapter !== "") { w.push("COALESCE(chapter,'')=?"); a.push(req.query.chapter === "-" ? "" : str(req.query.chapter, 120)); }
   if (req.query.qtype) { const q = String(req.query.qtype).split("|").filter(x => ["single", "integer", "decimal"].includes(x)); if (q.length) { w.push(`qtype IN (${q.map(() => "?").join(",")})`); a.push(...q); } }
-  const raw = await varietyOf(await qa(`SELECT * FROM templates WHERE ${w.join(" AND ")} ORDER BY subject, chapter, title`, ...a));
+  // with limit: one page at a time (the test question picker), filtered by chapter, subtopic, level and words, with the choices for its filters
+  const paged = req.query.limit != null;
+  let facets = null, matching = null;
+  if (paged) facets = { chapters: (await qa(`SELECT chapter, COUNT(*) AS n FROM templates WHERE ${w.join(" AND ")} AND chapter != '' GROUP BY chapter ORDER BY chapter`, ...a)).map(r => ({ chapter: r.chapter, n: Number(r.n) })), topics: [] };
+  if (req.query.chapter != null && req.query.chapter !== "") { w.push("COALESCE(chapter,'')=?"); a.push(req.query.chapter === "-" ? "" : str(req.query.chapter, 120)); }
+  if (paged) {
+    if (req.query.chapter) facets.topics = (await qa(`SELECT COALESCE(topic,'') AS topic, COUNT(*) AS n FROM templates WHERE ${w.join(" AND ")} GROUP BY COALESCE(topic,'') ORDER BY COALESCE(topic,'')`, ...a)).map(r => ({ topic: r.topic, n: Number(r.n) }));
+    if (req.query.topic != null && req.query.topic !== "") { w.push("COALESCE(topic,'')=?"); a.push(req.query.topic === "-" ? "" : str(req.query.topic, 120)); }
+    if (req.query.difficulty) { w.push("difficulty=?"); a.push(levelOf(req.query.difficulty)); }
+    const words = str(req.query.q, 100).toLowerCase();
+    if (words) for (const wd of words.split(/\s+/).slice(0, 5)) { w.push("(lower(title) LIKE ? OR lower(spec) LIKE ?)"); a.push(`%${wd}%`, `%${wd}%`); }
+    matching = Number((await q1(`SELECT COUNT(*) AS n FROM templates WHERE ${w.join(" AND ")}`, ...a)).n);
+  }
+  const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 10)), offset = Math.max(0, Number(req.query.offset) || 0);
+  const raw = await varietyOf(await qa(`SELECT * FROM templates WHERE ${w.join(" AND ")} ORDER BY subject, chapter, ${paged ? "COALESCE(topic,''), difficulty, " : ""}title${paged ? ` LIMIT ${limit} OFFSET ${offset}` : ""}`, ...a));
   const rows = raw.map(r => Object.assign(tplOut(r), { variety: r._v.total, variety_sets: r._v.sets, variety_forms: r._v.forms }));
   const ids = rows.map(r => r.id);
   const uses = new Map(ids.length ? (await qa(`SELECT q.tpl_id, COUNT(DISTINCT q.id) AS made, COUNT(DISTINCT tq.test_id) AS papers FROM questions q LEFT JOIN test_questions tq ON tq.question_id=q.id
                                    WHERE q.tpl_id IN (${ids.map(() => "?").join(",")}) GROUP BY q.tpl_id`, ...ids)).map(r => [r.tpl_id, r]) : []);
   rows.forEach(r => { const u = uses.get(r.id) || {}; r.made = Number(u.made || 0); r.papers = Number(u.papers || 0); delete r._v; });
+  if (paged) return { rows, matching, facets };
   const chapters = await qa("SELECT subject, chapter, COUNT(*) AS n FROM templates WHERE COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter ORDER BY chapter");
   return { rows, chapters };
 }));

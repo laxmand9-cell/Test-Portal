@@ -3664,15 +3664,32 @@ Chapter: Newton's Laws of Motion` });
       const modeSeg = h("div", { class: "seg", role: "group", "aria-label": "Where to pick from" });
       const drawMode = () => {
         modeSeg.replaceChildren(...[["bank", "Question bank"], ["repeat", "Repeat from earlier papers"], ["tpl", "Question generator"]].map(([k, l]) => h("button", { type: "button", class: mode === k ? "on" : "", "aria-pressed": String(mode === k), onclick: () => { mode = k; drawMode(); mode === "bank" ? load(false) : mode === "repeat" ? loadRepeat() : loadTpl(); } }, l)));
-        bankBar.hidden = mode !== "bank"; repBar.hidden = mode !== "repeat"; pager.hidden = mode !== "bank" || pager.hidden; fillBtn.hidden = mode !== "bank";
+        bankBar.hidden = mode !== "bank"; repBar.hidden = mode !== "repeat"; tplBar.hidden = mode !== "tpl"; pager.hidden = mode !== "bank" || pager.hidden; fillBtn.hidden = mode !== "bank";
       };
-      // third view: templates for this subject and question type; each Add makes a version with numbers these batches have not had
+      // third view: generators for this subject and question type, 10 to a page, narrowed by chapter, subtopic, level and words;
+      // each Add makes a version with numbers these batches have not had
+      const tChap = h("select", { "aria-label": "Generator chapter", id: "pk-tpl-chapter" }), tTopic = h("select", { "aria-label": "Generator subtopic", id: "pk-tpl-topic", hidden: true });
+      const tDif = h("select", { "aria-label": "Generator level", id: "pk-tpl-level" }, h("option", { value: "" }, "Any level"), QLEVELS.map(d => h("option", {}, d)));
+      const tq = h("input", { placeholder: "Search generator names or words", "aria-label": "Search generators", id: "pk-tpl-q" });
+      const tplBar = h("div", { style: "display:grid;gap:10px", hidden: true }, h("div", { class: "row" }, tChap, tTopic, tDif), tq);
+      let tplPage = 0, tplSeq = 0;
+      [tDif, tTopic].forEach(x => (x.onchange = () => { tplPage = 0; loadTpl(); }));
+      tChap.onchange = () => { tTopic.value = ""; tplPage = 0; loadTpl(); };
+      let ttm; tq.oninput = () => { clearTimeout(ttm); ttm = setTimeout(() => { tplPage = 0; loadTpl(); }, 300); };
       async function loadTpl() {
+        const seq = ++tplSeq;
         show(list, h("p", { class: "muted small" }, "Loading generators…")); count.textContent = ""; pager.hidden = true;
         try {
           await need("tpl");
-          const r = await GET("/api/templates?" + new URLSearchParams({ subject, qtype }));
-          count.textContent = r.rows.length ? `${r.rows.length} generator${r.rows.length === 1 ? "" : "s"}` : "";
+          const p = Object.entries({ subject, qtype, chapter: tChap.value, topic: tChap.value ? tTopic.value : "", difficulty: tDif.value, q: tq.value.trim() }).filter(([, v]) => v);
+          const r = await GET("/api/templates?" + new URLSearchParams([...p, ["limit", 10], ["offset", tplPage * 10]]));
+          if (seq !== tplSeq || mode !== "tpl") return; // a newer choice or another view took over
+          const fill = (sel, first, vals) => { const v = sel.value; sel.replaceChildren(h("option", { value: "" }, first), ...vals.map(([val, label]) => h("option", { value: val, selected: val === v }, label))); };
+          fill(tChap, "All chapters", r.facets.chapters.map(c => [c.chapter, `${c.chapter} (${c.n})`]));
+          fill(tTopic, "All subtopics", r.facets.topics.map(x => [x.topic || "-", `${x.topic || "No subtopic"} (${x.n})`]));
+          tTopic.hidden = !tChap.value || !r.facets.topics.length;
+          const shown = r.rows.length ? `showing ${tplPage * 10 + 1}–${tplPage * 10 + r.rows.length}` : "";
+          count.textContent = r.matching ? `${r.matching} generator${r.matching === 1 ? "" : "s"} · ${shown}` : "";
           show(list, r.rows.length ? r.rows.map(tp => {
             const b = h("button", { class: "btn gold small", type: "button" }, "Add a version");
             b.onclick = async () => {
@@ -3685,8 +3702,15 @@ Chapter: Newton's Laws of Motion` });
             return h("article", { class: "qc" }, h("div", { class: "qc-head" }, h("b", {}, tp.title), h("span", { class: "small muted qc-meta" }, [tp.chapter, tp.topic, tp.difficulty].filter(Boolean).join(" · "))),
               h("p", { class: "small muted", style: "margin:0" }, `${tplCount(tp.variety, tp.variety_sets, tp.variety_forms)} versions possible · used in ${tp.papers} paper${tp.papers === 1 ? "" : "s"}. A sample (the added one gets its own numbers):`),
               tplSample(tp.spec, tp.image), h("div", { class: "qc-foot" }, h("span", { style: "flex:1" }), b));
-          }) : h("p", { class: "empty" }, h("span", {}, `No ${titleCase(s.sec.subject)} generators of this question type yet. `), h("a", { href: "#/templates" }, "Add some")));
-        } catch (e) { show(list, h("p", { class: "err" }, e.message)); }
+          }) : r.facets.chapters.length ? h("p", { class: "empty" }, "No generators match these filters.")
+            : h("p", { class: "empty" }, h("span", {}, `No ${titleCase(s.sec.subject)} generators of this question type yet. `), h("a", { href: "#/templates" }, "Add some")));
+          const pages = Math.max(1, Math.ceil((r.matching || 0) / 10));
+          show(pager, h("button", { class: "btn ghost small", type: "button", disabled: tplPage === 0, onclick: () => { tplPage--; loadTpl(); } }, "‹ Previous"),
+            h("span", { class: "small" }, `Page ${tplPage + 1} of ${pages}`),
+            h("button", { class: "btn ghost small", type: "button", disabled: tplPage >= pages - 1, onclick: () => { tplPage++; loadTpl(); } }, "Next ›"));
+          pager.hidden = pages < 2;
+          list.closest(".modal-card") && (list.closest(".modal-card").scrollTop = 0);
+        } catch (e) { if (seq === tplSeq) show(list, h("p", { class: "err" }, e.message)); }
       }
       async function loadRepeat() {
         show(list, h("p", { class: "muted small" }, "Collecting earlier papers…")); count.textContent = "";
@@ -3764,7 +3788,7 @@ Chapter: Newton's Laws of Motion` });
           h("div", { class: "qv-head" }, h("b", {}, `Pick for ${s.sec.name}`), h("span", { class: "small" }), h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: close }, "✕")),
           h("p", { class: "small muted", style: "margin:0" }, `Showing ${titleCase(s.sec.subject)} questions of type “${QT[s.sec.qtype]}”${s.sec.qtype === "decimal" ? " (and integer)" : ""}. Each Add fills the next free question number.`),
           modeSeg,
-          (bankBar.append(h("div", { class: "row" }, chap, ptopic, dif, yr, pyq), q, h("label", { class: "chk-line small" }, hideUsed, usedNote)), bankBar), repBar,
+          (bankBar.append(h("div", { class: "row" }, chap, ptopic, dif, yr, pyq), q, h("label", { class: "chk-line small" }, hideUsed, usedNote)), bankBar), repBar, tplBar,
           h("div", { class: "row", style: "align-items:center" }, status, count, h("span", { class: "shrink" }, fillBtn)),
           list, pager, h("div", { class: "qv-foot" }, h("span", { style: "flex:1" }), h("button", { class: "btn small", type: "button", onclick: close }, "Done"))));
         drawMode(); syncStatus(); load(false);

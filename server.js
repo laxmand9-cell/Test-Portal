@@ -892,61 +892,6 @@ app.post("/api/syllabus", auth, central, wrap(async req => {
   return { ok: true, moved, syllabus: await getSyllabus() };
 }));
 
-// ------------------------------------------------------------------ ready-made question sets shipped with the app (bank/*.json.gz)
-const PACKS = {
-  "jee-main-pyq-physics": { prefix: "jmp:", bank: "main", exam: "JEE Main", file: "jee-main-pyq-physics.json.gz", name: "JEE Main previous-year questions · Physics",
-    note: "AIEEE 2002 to JEE Main 2026, chapter-wise, with solutions and figures." },
-  "chemistry": { prefix: "chm:", bank: "main", exam: "", file: "chemistry.json.gz", name: "Chemistry question bank",
-    note: "35 chapters (physical, organic, inorganic), single-correct, with figures; solutions where available." },
-};
-const packData = id => JSON.parse(require("zlib").gunzipSync(fs.readFileSync(path.join(__dirname, "bank", PACKS[id].file))).toString("utf8"));
-app.get("/api/packs", auth, central, wrap(async () => {
-  const out = [];
-  for (const [id, p] of Object.entries(PACKS)) {
-    let count = 0; try { count = packData(id).questions.length; } catch (e) { continue; }
-    const loaded = (await q1("SELECT COUNT(*) AS n FROM questions WHERE ref LIKE ?", p.prefix + "%")).n;
-    // once a set has been added it is not offered again (questions deleted later, e.g. duplicates, stay deleted)
-    const done = loaded > 0 || !!(await q1("SELECT 1 AS x FROM settings WHERE key=?", "pack." + id));
-    if (!done) out.push({ id, name: p.name, note: p.note, count, loaded });
-  }
-  return out;
-}));
-app.post("/api/packs/:id/load", auth, central, wrap(async req => {
-  const p = PACKS[req.params.id] || bad("Unknown question set.");
-  const have = new Set((await qa("SELECT ref FROM questions WHERE ref LIKE ?", p.prefix + "%")).map(r => r.ref));
-  const todo = packData(req.params.id).questions.filter(q => !have.has(p.prefix + q.ref) && QTYPES.includes(q.qtype));
-  const COLS = ["subject", "chapter", "topic", "qtype", "difficulty", "text", "image", "options", "answer", "solution", "created_by", "fmt", "source", "ref", "year", "exam"];
-  await tx(async () => {
-    for (let i = 0; i < todo.length; i += 150) {
-      const chunk = todo.slice(i, i + 150), args = [];
-      for (const q of chunk) args.push(q.subject, q.chapter, q.topic || "", q.qtype, SYL.fixLevel(q.difficulty, q.qtype, q.qstyle), q.text, "", "[]", q.answer, q.solution || "", req.user.id, "html", q.source || "", p.prefix + q.ref, q.year || null, q.exam || p.exam);
-      await run(`INSERT INTO questions (${COLS.join(", ")}) VALUES ${chunk.map(() => "(" + COLS.map(() => "?").join(",") + ")").join(",")}`, ...args);
-    }
-    // questions added before the Exam field existed get it now
-    await run("UPDATE questions SET exam=? WHERE ref LIKE ? AND (exam = '' OR exam IS NULL)", p.exam, p.prefix + "%");
-    await run("UPDATE questions SET bank=? WHERE ref LIKE ?", p.bank, p.prefix + "%");
-  });
-  await run("DELETE FROM settings WHERE key=?", "pack." + req.params.id);
-  await run("INSERT INTO settings (key, value) VALUES (?, ?)", "pack." + req.params.id, String(Date.now()));
-  copyPicturesSoon();   // the set's pictures go into the database too
-  return { added: todo.length, total: have.size + todo.length };
-}));
-
-// pictures that came with the code are copied into the database (once after start, and after a ready-made set is added)
-let copyingPictures = null;
-function copyPicturesSoon() {
-  if (copyingPictures) return copyingPictures;
-  copyingPictures = (async () => {
-    try {
-      const r = await BANKTOOLS.copyFilePictures(db, path.join(__dirname, "public", "qimg"));
-      if (r.copied || r.missing) console.log(`Question pictures: ${r.copied} copied into the database, ${r.already} were there already${r.missing ? `, ${r.missing} not found` : ""}.`);
-      await run("DELETE FROM settings WHERE key='migr.qimg-files-1'");
-      await run("INSERT INTO settings (key, value) VALUES ('migr.qimg-files-1', ?)", JSON.stringify({ at: Date.now(), ...r }));
-    } catch (e) { console.warn("Could not copy question pictures into the database (will try again on next start):", e.message); }
-    finally { copyingPictures = null; }
-  })();
-  return copyingPictures;
-}
 // clear the question bank so a fresh one can be uploaded (central team only; asks for CLEAR to be typed)
 const clearBanks = v => String(v || "").split(/[|,]/).map(s => s.trim()).filter(b => BANKS.includes(b));
 app.get("/api/bank/clear", auth, central, wrap(async req => BANKTOOLS.clearPreview(db, clearBanks(req.query.banks))));
@@ -3251,20 +3196,10 @@ async function namesFromList() {
     await run("UPDATE tests SET max_exits=0");
     await run("INSERT INTO settings (key, value) VALUES ('migr.exits-warn-only', ?)", String(Date.now()));
   }
-  // chemistry set: options moved onto their own (A)-(D) lines like physics; update copies added before this change
-  if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.chem-opts-1'"))) {
-    if ((await q1("SELECT COUNT(*) AS n FROM questions WHERE ref LIKE 'chm:%'")).n > 0) {
-      const qs = packData("chemistry").questions;
-      await tx(async () => { for (const q of qs) await run("UPDATE questions SET text=? WHERE ref=? AND text LIKE '%<p>(1)%'", q.text, "chm:" + q.ref); });
-    }
-    await run("INSERT INTO settings (key, value) VALUES ('migr.chem-opts-1', ?)", String(Date.now()));
-  }
-  // once: pictures are read only from the database now. Any picture a question or generator still needs is copied in
-  // from the old code folder one last time, then pictures nothing uses (from questions deleted earlier) are removed.
+  // once: pictures are read only from the database; pictures nothing uses (from questions deleted earlier) are removed
   if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.qimg-disk-only-1'"))) {
     const before = await pictureTotals();
-    let copy = { copied: 0, missing: 0 };
-    try { copy = await BANKTOOLS.copyFilePictures(db, path.join(__dirname, "public", "qimg")); } catch (e) { console.warn("picture copy:", e.message); }
+    const copy = { copied: 0, missing: 0 };
     const unused = await BANKTOOLS.unusedPictures(db, []);
     let freed = 0;
     for (let i = 0; i < unused.length; i += 200) {
@@ -3290,6 +3225,4 @@ async function namesFromList() {
     console.log(`Created central admin "${u}".${process.env.ADMIN_PASSWORD ? "" : ` First password: ${p}`} Log in and change the password.`);
   }
   app.listen(PORT, () => console.log(`Test portal running on http://localhost:${PORT}`));
-  // once: the ready-made sets' pictures (files in public/qimg) are copied into the database, in the background
-  if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.qimg-files-1'"))) copyPicturesSoon();
 })().catch(e => { console.error("Could not start:", e.message); process.exit(1); });

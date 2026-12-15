@@ -1,7 +1,5 @@
 /*
   Question-bank housekeeping, kept apart from server.js so it can be checked on its own.
-  - copyFilePictures: pictures that came with the code (public/qimg) are copied into the database's
-    images table, so every picture a question uses is kept in the database (and in backups).
   - deleteManyPreview / deleteMany: delete chosen questions by number ("6925-7750, 8001"), with the same care.
   - clearPreview / clearBank: empty one or more banks so a fresh bank can be uploaded.
     Questions that students already met in a test or a practice are kept out of sight (hidden=2), so old
@@ -10,12 +8,9 @@
   db = { q1, qa, run, tx } from db.js
 */
 "use strict";
-const fs = require("fs");
-const path = require("path");
 
 const BANKS = ["main", "adv", "eapcet", "neet", "portal"];
 const REF = /\/qimg\/([0-9a-f]{16,40})\.(webp|jpg|png)/g;
-const TYPE = { webp: "image/webp", jpg: "image/jpeg", png: "image/png" };
 const ARCHIVED = 2;   // hidden=2: taken out of the bank by "Clear bank", kept for old tests and practice
 
 function refsIn(value, out) {
@@ -43,29 +38,6 @@ async function otherRefs(db, out) {
   for (const s of await db.qa("SELECT value FROM settings")) refsIn(s.value, out);
   for (const t of await db.qa("SELECT * FROM tests")) for (const v of Object.values(t)) refsIn(v, out);
   return out;
-}
-
-// copy pictures that questions or generators use, and that the database doesn't have yet, from the folder into the database
-async function copyFilePictures(db, dir) {
-  const want = new Map();
-  await eachQuestion(db, "text, solution, image, options", r => { refsIn(r.text, want); refsIn(r.solution, want); refsIn(r.image, want); refsIn(r.options, want); });
-  for (const t of await db.qa("SELECT image, spec FROM templates")) { refsIn(t.image, want); refsIn(t.spec, want); }
-  const have = new Set((await db.qa("SELECT id FROM images")).map(r => r.id));
-  let copied = 0, missing = 0, batch = [];
-  const flush = async () => {
-    if (!batch.length) return;
-    await db.run(`INSERT INTO images (id, type, data) VALUES ${batch.map(() => "(?,?,?)").join(",")} ON CONFLICT(id) DO NOTHING`, ...batch.flat());
-    copied += batch.length; batch = [];
-  };
-  for (const [id, ext] of want) {
-    if (have.has(id)) continue;
-    let data;
-    try { data = fs.readFileSync(path.join(dir, `${id}.${ext}`)); } catch (e) { missing++; continue; }
-    batch.push([id, TYPE[ext], data.toString("base64")]);
-    if (batch.length >= 25) await flush();
-  }
-  await flush();
-  return { used: want.size, already: want.size - copied - missing, copied, missing };
 }
 
 // ids of questions that any test or any practice (fixed or adaptive) used
@@ -192,4 +164,4 @@ async function deleteMany(db, spec) {
   return { deleted: p.remove.length, kept: p.keep.length, missing: p.missing, pictures: pics.length };
 }
 
-module.exports = { copyFilePictures, unusedPictures, neededPictures, clearPreview, clearBank, deleteManyPreview, deleteMany, parseIds, refsIn, ARCHIVED, BANKS };
+module.exports = { unusedPictures, neededPictures, clearPreview, clearBank, deleteManyPreview, deleteMany, parseIds, refsIn, ARCHIVED, BANKS };

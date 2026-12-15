@@ -1351,7 +1351,7 @@
       matching = r.matching;
       ids.length = 0; ids.push(...r.rows.map(x => x.id));
       count.textContent = matching ? `${matching} question${matching === 1 ? "" : "s"} · showing ${page * n + 1}–${page * n + r.rows.length}` : "";
-      const emptyMsg = !((F.banks || {})[V.bank]) ? (V.bank === "adv" ? "No level 4 or 5 questions in the JEE Main bank yet." : V.bank === "neet" ? "No NEET questions yet: Physics and Chemistry questions with the NEET tag, and Botany and Zoology questions, show here." : V.bank === "eapcet" ? "The EAPCET bank is empty for now." : V.bank === "portal" ? "No questions here yet. Questions from papers you import (a test's Questions tab → Import from PDF) and questions you add yourself appear here." : "This bank is empty. Add a ready-made set above.") : "No questions match these filters.";
+      const emptyMsg = !((F.banks || {})[V.bank]) ? (V.bank === "adv" ? "No level 4 or 5 questions in the JEE Main bank yet." : V.bank === "neet" ? "No NEET questions yet: Physics and Chemistry questions with the NEET tag, and Botany and Zoology questions, show here." : V.bank === "eapcet" ? "The EAPCET bank is empty for now." : V.bank === "portal" ? "No questions here yet. Questions from papers you import (a test's Questions tab → Import from PDF) and questions you add yourself appear here." : "This bank is empty.") : "No questions match these filters.";
       // generators first: each is one entry that makes new numbers every time it is used
       const G = r.gens && r.gens.rows.length ? r.gens : null;
       const genPart = G ? h("section", { class: "gen-list" }, h("h3", { class: "small", style: "margin:0" }, `${G.total} question generator${G.total === 1 ? "" : "s"} here`,
@@ -1373,7 +1373,7 @@
         h("button", { class: "btn ghost", type: "button", onclick: () => deleteManyBox(() => load(false)) }, "Delete many"),
         h("button", { class: "btn ghost", type: "button", onclick: () => wordBox(matching, params(), [BANK_TABS.find(b => b[0] === V.bank)[1], V.subject && nice(V.subject), V.chapter && V.chapter !== "__none" ? V.chapter : ""].filter(Boolean).join(" · ")) }, "Download Word"),
         h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
-      packsCard(() => load(false)), tabsBox,
+      tabsBox,
       h("div", { class: "card bank-card" }, h("div", { class: "row", style: "align-items:center" }, pyqBox, paper), subjBox,
         h("div", { class: "row" }, chap, topicSel, yr, typ, dif), h("div", { class: "row", style: "align-items:center" }, q, count, h("span", { class: "shrink" }, size)), pagerTop, list, pager));
     load(false);
@@ -1622,24 +1622,6 @@
   }
 
   // ready-made question sets that ship with the portal: one click adds them to the bank
-  function packsCard(reload) {
-    const box = h("div", { class: "card" }, h("h2", {}, "Ready-made question sets"), h("p", { class: "small muted", style: "margin:0" }, "Loading…"));
-    GET("/api/packs").then(packs => {
-      if (!packs.length) { box.remove(); return; }
-      box.replaceChildren(h("h2", {}, "Ready-made question sets"), ...packs.map(p => {
-        const done = p.loaded >= p.count;
-        const btn = h("button", { class: "btn gold", type: "button", hidden: done, onclick: async () => {
-          btn.disabled = true; btn.textContent = `Adding ${p.count - p.loaded} questions…`;
-          try { const r = await POST(`/api/packs/${p.id}/load`); toast(`Added ${r.added} questions to the bank`); box.replaceWith(packsCard(reload)); reload(); }
-          catch (x) { toast(x.message); btn.disabled = false; btn.textContent = "Try again"; }
-        } }, p.loaded ? `Add the remaining ${p.count - p.loaded}` : `Add all ${p.count} questions`);
-        return h("div", { class: "row", style: "align-items:center" }, h("div", {}, h("b", {}, p.name), h("div", { class: "small muted" }, p.note,
-          done ? ` All ${p.count} are in your bank.` : p.loaded ? ` ${p.loaded} of ${p.count} added.` : "")), done ? h("span", { class: "pill ok shrink" }, "Added") : btn);
-      }));
-    }).catch(() => box.remove());
-    return box;
-  }
-
   // chapter and subtopic choosers for one subject, from the chapter list; a name that isn't in the list is kept and marked
   function placePicker(syl, getSubject, ch0, tp0, ids) {
     const chapter = h("select", { id: ids[0] }), topic = h("select", { id: ids[1] });

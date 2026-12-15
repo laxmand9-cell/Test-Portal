@@ -2326,6 +2326,20 @@
     const vers = h("select", { id: "tp-versions", "aria-label": "Versions possible" }, h("option", { value: "" }, "Any number of versions"),
       h("option", { value: "few" }, `Fewer than ${TPL_MIN_VERSIONS} versions`), h("option", { value: "mid" }, `${TPL_MIN_VERSIONS}–9 versions`), h("option", { value: "many" }, "10 or more versions"));
     const versOk = t => !vers.value || (vers.value === "few" ? t.variety < TPL_MIN_VERSIONS : vers.value === "mid" ? t.variety >= TPL_MIN_VERSIONS && t.variety < 10 : t.variety >= 10);
+    // subtopic (filled from the chosen chapter's generators) and level filters; the count, Download as Word and Delete all shown use what is left
+    const tpc = h("select", { id: "tp-topic", "aria-label": "Subtopic", hidden: true });
+    const lvl = h("select", { id: "tp-level", "aria-label": "Level" }, h("option", { value: "" }, "Any level"), QLEVELS.map(l => h("option", { value: l }, lvLabel(l))));
+    const topicOk = t => !tpc.value || (tpc.value === "-" ? !(t.topic || "").trim() : (t.topic || "").trim() === tpc.value);
+    const levelOk = t => !lvl.value || lvOf(t.difficulty) === lvl.value;
+    const fillTopics = rows => {
+      const cv = tpc.value, n = new Map();
+      rows.forEach(t => { const k = (t.topic || "").trim() || "-"; n.set(k, (n.get(k) || 0) + 1); });
+      const keys = [...n.keys()].filter(k => k !== "-").sort((a, b) => a.localeCompare(b));
+      if (n.has("-")) keys.push("-");
+      tpc.replaceChildren(h("option", { value: "" }, `Any subtopic (${rows.length})`), ...keys.map(k => h("option", { value: k }, `${k === "-" ? "No subtopic" : k} (${n.get(k)})`)));
+      tpc.value = n.has(cv) ? cv : "";
+      tpc.hidden = false;
+    };
     const list = h("div", { class: "tpl-list" });
     let all = [], dupOf = new Map();
     const countEl = h("b", { class: "small", "aria-live": "polite" });
@@ -2344,7 +2358,7 @@
       chap.disabled = !subj.value;
     }
     function drawSummary() {
-      all = []; show(fixBox, null);
+      all = []; show(fixBox, null); tpc.hidden = true; tpc.value = "";
       const mine = summary.filter(c => !subj.value || c.subject.toLowerCase() === subj.value.toLowerCase());
       const n = mine.reduce((a, c) => a + c.n, 0), v = mine.reduce((a, c) => a + c.versions, 0);
       countEl.textContent = `${n} generator${n === 1 ? "" : "s"} = ${v.toLocaleString("en-IN")} question${v === 1 ? "" : "s"} possible`;
@@ -2362,11 +2376,12 @@
       if (!subj.value || !chap.value) { drawSummary(); return; }
       const r = await GET("/api/templates?" + new URLSearchParams({ subject: subj.value, chapter: chap.value }));
       const bt = await bankTopics().catch(() => []);
-      dupOf = tplDups(r.rows); all = r.rows.filter(versOk);
+      fillTopics(r.rows);
+      dupOf = tplDups(r.rows); all = r.rows.filter(t => versOk(t) && topicOk(t) && levelOk(t));
       const fewN = r.rows.filter(t => t.variety < TPL_MIN_VERSIONS).length;
       // total questions the shown generators can make (each generator's different versions added up)
       const versTotal = all.reduce((n, t) => n + (Number(t.variety) || 0), 0);
-      countEl.textContent = `${vers.value ? `${all.length} of ` : ""}${r.rows.length} generator${r.rows.length === 1 ? "" : "s"} = ${versTotal.toLocaleString("en-IN")} question${versTotal === 1 ? "" : "s"} possible${dupOf.size ? ` · ${dupOf.size} duplicate${dupOf.size === 1 ? "" : "s"}` : ""}${fewN && vers.value !== "few" ? ` · ${fewN} with fewer than ${TPL_MIN_VERSIONS} versions` : ""}`; const off = r.rows.filter(t => !inBank(t, bt));
+      countEl.textContent = `${vers.value || tpc.value || lvl.value ? `${all.length} of ` : ""}${r.rows.length} generator${r.rows.length === 1 ? "" : "s"} = ${versTotal.toLocaleString("en-IN")} question${versTotal === 1 ? "" : "s"} possible${dupOf.size ? ` · ${dupOf.size} duplicate${dupOf.size === 1 ? "" : "s"}` : ""}${fewN && vers.value !== "few" ? ` · ${fewN} with fewer than ${TPL_MIN_VERSIONS} versions` : ""}`; const off = r.rows.filter(t => !inBank(t, bt));
       show(fixBox, off.length ? h("div", { class: "card fix-card" }, h("div", {}, h("b", {}, `${off.length} generator${off.length === 1 ? " uses" : "s use"} a chapter or subtopic that is not in the chapter list. `),
           h("span", { class: "small" }, "Match them to the list so they show in the question bank, the paper creator, practice and reports.")),
         h("button", { class: "btn gold small", type: "button", onclick: () => matchBox(off, bt) }, "Match to the chapter list")) : null);
@@ -2379,7 +2394,7 @@
               h("button", { class: "btn small ghost danger-t", type: "button", "aria-label": `Delete ${t.title}`, onclick: () => delBox([t]) }, "Delete"))),
           h("p", { class: "small tpl-stats" }, `${tplCount(t.variety, t.variety_sets, t.variety_forms)} different versions possible · used in ${t.papers} paper${t.papers === 1 ? "" : "s"}`),
           h("div", { class: "tpl-sample-h small muted" }, "A sample version:"), tplSample(t.spec, t.image)))
-        : h("div", { class: "card" }, h("p", { class: "empty" }, r.rows.length ? "No generators match this filter." : "No generators in this chapter.")));
+        : h("div", { class: "card" }, h("p", { class: "empty" }, r.rows.length ? "No generators match these filters." : "No generators in this chapter.")));
     }
     function matchBox(off, bt) {
       wideModal((b, close) => {
@@ -2510,11 +2525,11 @@
           field("Versions", per), err, h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
       });
     }
-    subj.onchange = () => { chap.value = ""; rememberPlace(); loadSummary().then(load); }; chap.onchange = () => { rememberPlace(); load(); }; vers.onchange = load;
+    subj.onchange = () => { chap.value = ""; tpc.value = ""; rememberPlace(); loadSummary().then(load); }; chap.onchange = () => { tpc.value = ""; rememberPlace(); load(); }; vers.onchange = load; tpc.onchange = load; lvl.onchange = load;
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Question generator"),
         h("p", { class: "sub" }, "Each generator is one question that gets new numbers every time. Use them in papers from the test's question picker (“Question generator”).")),
         h("div", { class: "row shrink" }, h("button", { class: "btn ghost", type: "button", onclick: matchAllBox }, "Move to chapters"), h("button", { class: "btn ghost", type: "button", onclick: wordGenBox }, "Upload from Word"), h("button", { class: "btn ghost", type: "button", onclick: bulkGenBox }, "Upload many Word files"), h("a", { class: "btn gold", href: "#/templates/new" }, "New generator"))),
-      fixBox, h("div", { class: "row", style: "align-items:center" }, subj, chap, vers, countEl, h("span", { style: "flex:1" }),
+      fixBox, h("div", { class: "row", style: "align-items:center" }, subj, chap, tpc, lvl, vers, countEl, h("span", { style: "flex:1" }),
         h("button", { class: "btn small ghost", type: "button", onclick: chapterWordBox }, "Download as Word"),
         h("button", { class: "btn small ghost danger-t", type: "button", onclick: () => all.length ? delBox(all) : toast("Choose a chapter first") }, "Delete all shown")), list);
     try { const p = JSON.parse(localStorage.getItem("tp-gen-place") || "null"); if (p && p.s) { subj.value = p.s; await loadSummary(); if (p.c && [...chap.options].some(o => o.value === p.c)) chap.value = p.c; } } catch (e) { /* start fresh */ }

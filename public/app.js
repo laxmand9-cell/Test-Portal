@@ -2761,10 +2761,28 @@ Diagram: incline.png
 Answer: 5
 Chapter: Newton's Laws of Motion` });
     const sheetIn = h("input", { type: "file", id: "bk-sheet", accept: ".xlsx,.xls,.csv" });
-    const picsIn = h("input", { type: "file", id: "bk-pics", accept: "image/png,image/jpeg,image/webp", multiple: true });
+    const picsIn = h("input", { type: "file", id: "bk-pics", accept: "image/png,image/jpeg,image/webp,.zip,application/zip", multiple: true });
     const picsNote = h("span", { class: "small muted" });
     const pics = new Map();
-    picsIn.onchange = () => { for (const f of picsIn.files) pics.set(f.name.toLowerCase(), f); picsNote.textContent = `${pics.size} picture${pics.size === 1 ? "" : "s"} chosen: ${[...pics.keys()].slice(0, 6).join(", ")}${pics.size > 6 ? "…" : ""}`; picsIn.value = ""; };
+    // pictures one by one, or one .zip of them (the names inside the zip are what the Diagram column uses)
+    const PIC_TYPE = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
+    picsIn.onchange = async () => {
+      const files = [...picsIn.files]; picsIn.value = "";
+      try {
+        for (const f of files) {
+          if (!/\.zip$/i.test(f.name)) { pics.set(f.name.toLowerCase(), f); continue; }
+          picsNote.textContent = "Opening the zip…";
+          await need("jszip");
+          const z = await window.JSZip.loadAsync(f);
+          for (const e of Object.values(z.files)) {
+            const nm = e.name.split("/").pop(), m = nm.match(/\.(png|jpe?g|webp)$/i);
+            if (e.dir || !m || nm.startsWith(".")) continue;
+            pics.set(nm.toLowerCase(), new File([await e.async("blob")], nm, { type: PIC_TYPE[m[1].toLowerCase()] }));
+          }
+        }
+        picsNote.textContent = `${pics.size} picture${pics.size === 1 ? "" : "s"} chosen: ${[...pics.keys()].slice(0, 6).join(", ")}${pics.size > 6 ? "…" : ""}`;
+      } catch (x) { picsNote.textContent = "That zip could not be opened. Choose PNG, JPG or WEBP pictures, or a .zip of them."; }
+    };
     let mode = "word", sheetRows = null, items = [], picsCard = null;
     // ---- Word file: equations become LaTeX, pictures are uploaded and placed where they were
     const wordIn = h("input", { type: "file", id: "bk-word", accept: ".docx" }), wordNote = h("p", { class: "small" });
@@ -2896,7 +2914,7 @@ Chapter: Newton's Laws of Motion` });
         h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Subtopic", topic)),
         h("div", { class: "row" }, field("Level", level, LV_RULE), field("Exam", exam, "Optional"), field("Bank", bank)), neetRow),
       h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "2. Questions"), tabs), wordPane, textPane, sheetPane),
-      picsCard = h("div", { class: "card", hidden: mode === "word" }, h("h2", {}, "3. Diagram pictures (if any)"), h("p", { class: "small muted" }, "Choose all the picture files at once. A question uses one by its file name (Diagram: incline.png). Pictures are made small automatically before saving."),
+      picsCard = h("div", { class: "card", hidden: mode === "word" }, h("h2", {}, "3. Diagram pictures (if any)"), h("p", { class: "small muted" }, "Choose all the picture files at once, or one .zip of them. A question uses one by its file name (Diagram: incline.png). Pictures are made small automatically before saving."),
         field("Pictures", picsIn), picsNote),
       h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: check }, "Check questions")), err, result);
   }, ["central"]);

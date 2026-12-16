@@ -974,32 +974,6 @@ app.post("/api/syllabus", auth, central, wrap(async req => {
   return { ok: true, moved, syllabus: await getSyllabus() };
 }));
 
-// clear the question bank so a fresh one can be uploaded (central team only; asks for CLEAR to be typed)
-const clearBanks = v => String(v || "").split(/[|,]/).map(s => s.trim()).filter(b => BANKS.includes(b));
-app.get("/api/bank/clear", auth, central, wrap(async req => BANKTOOLS.clearPreview(db, clearBanks(req.query.banks))));
-app.post("/api/bank/clear", auth, central, wrap(async req => {
-  const b = req.body || {}, banks = clearBanks(Array.isArray(b.banks) ? b.banks.join(",") : b.banks);
-  if (!banks.length) bad("Choose at least one bank to clear.");
-  if (String(b.confirm || "").trim().toUpperCase() !== "CLEAR") bad("Type CLEAR to confirm.");
-  const me = await q1("SELECT pass FROM users WHERE id=?", req.user.id);
-  if (!(await checkPassword(String(b.password || ""), me.pass))) bad("Your password is not correct.");
-  const r = await BANKTOOLS.clearBank(db, banks);
-  IMG_CACHE.clear(); imgCacheBytes = 0;
-  await audit(req, "clear question bank", `${banks.join(", ")}: ${r.deleted} deleted, ${r.kept} kept for old tests and practice, ${r.pictures} pictures deleted`);
-  return r;
-}));
-
-// delete many questions by number (central team only; asks for DELETE to be typed)
-app.get("/api/questions-delete", auth, central, wrap(async req => BANKTOOLS.deleteManyPreview(db, req.query.ids)));
-app.post("/api/questions-delete", auth, central, wrap(async req => {
-  const b = req.body || {};
-  if (String(b.confirm || "").trim().toUpperCase() !== "DELETE") bad("Type DELETE to confirm.");
-  const r = await BANKTOOLS.deleteMany(db, b.ids);
-  IMG_CACHE.clear(); imgCacheBytes = 0;
-  await audit(req, "delete many questions", `${String(b.ids).slice(0, 200)}: ${r.deleted} deleted, ${r.kept} kept for old tests and practice, ${r.pictures} pictures deleted`);
-  return r;
-}));
-
 // ------------------------------------------------------------------ tests
 const layoutOf = t => OMR.getLayout(t.sheet) || bad("Unknown sheet type.");
 async function testRow(t) {
@@ -2128,6 +2102,7 @@ app.delete("/api/templates/:id", auth, central, wrap(async req => {
 app.post("/api/templates/delete", auth, central, wrap(async req => {
   const ids = (Array.isArray((req.body || {}).ids) ? req.body.ids : []).map(Number).filter(Boolean).slice(0, 2000);
   if (!ids.length) bad("Nothing chosen.");
+  if (ids.length > 1) bad("Delete generators one at a time.");
   const r = await deleteTemplates(ids); await audit(req, "Deleted generators", `${r.deleted} generators`); return r;
 }));
 // ---- a generator is one entry in the bank. Its numbers are only kept where a paper or a student's practice uses them

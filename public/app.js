@@ -1207,7 +1207,7 @@
   const BANK_SUBJECTS = { main: ["Physics", "Chemistry", "Mathematics"], adv: ["Physics", "Chemistry", "Mathematics"], eapcet: ["Mathematics", "Physics", "Chemistry"],
     neet: ["Physics", "Chemistry", "Botany", "Zoology"], portal: [] };
   const SUBJ_ORDER = ["physics", "chemistry", "mathematics", "maths", "biology", "botany", "zoology"];
-  const bankView = { bank: "main", pyq: "1", pexam: "JEE Main", subject: "", chapter: "", view: "chapter", ppaper: "" };
+  const bankView = { bank: "main", pyq: "1", pexam: "JEE Main", subject: "", chapter: "", view: "chapter", ppaper: "", pyear: "" };
   let pendingPaper = null;   // a past paper chosen for "Make a test", picked up by the new-test form
   // ---- Word downloads: question bank (filtered questions) and question papers
   async function wordTools() {
@@ -1319,7 +1319,7 @@
       box.hidden = matching <= +size.value;
     }
     const pick = (k, v) => { V[k] = v; if (k === "bank") { V.subject = ""; V.chapter = ""; V.pyq = v === "portal" ? "" : "1"; paper.value = ""; yr.value = ""; V.ppaper = ""; }
-      if (k === "pyq" || k === "pexam") { V.subject = ""; V.chapter = ""; yr.value = ""; V.ppaper = ""; } if (k === "view") { V.ppaper = ""; V.subject = ""; V.chapter = ""; }
+      if (k === "pyq" || k === "pexam") { V.subject = ""; V.chapter = ""; yr.value = ""; V.ppaper = ""; V.pyear = ""; } if (k === "view") { V.ppaper = ""; V.subject = ""; V.chapter = ""; }
       if (k === "ppaper") { V.subject = ""; typ.value = ""; dif.value = ""; q.value = ""; }
       if (k === "subject") V.chapter = ""; topicSel.value = ""; load(false); };
     async function load(keepPage) {
@@ -1356,11 +1356,21 @@
       const years = [...new Set(r.papers.map(p => p.year))];
       const subjLine = p => ["Mathematics", "Physics", "Chemistry"].filter(x => p.subjects[x]).map(x => `${nice(x)} ${p.subjects[x]}`)
         .concat(Object.keys(p.subjects).filter(x => !["Mathematics", "Physics", "Chemistry"].includes(x)).map(x => `${nice(x)} ${p.subjects[x]}`)).join(" · ");
-      show(papersBox, years.length ? years.map(y => h("section", { class: "yp-year" }, h("h3", {}, `${paperExam()} ${y}`, h("span", { class: "muted small" }, ` · ${r.papers.filter(p => p.year === y).length} paper${r.papers.filter(p => p.year === y).length === 1 ? "" : "s"}`)),
-          h("div", { class: "yp-grid" }, r.papers.filter(p => p.year === y).map(p => h("button", { type: "button", class: "yp-card", onclick: () => pick("ppaper", p.key) },
+      // a year dropdown first (newest year by default), then that year's papers as cards
+      years.sort((a, b) => Number(b) - Number(a));
+      if (!years.length) { show(papersBox, h("p", { class: "empty" }, `No ${paperExam()} papers in the bank yet. Questions uploaded with an exam, a year and a paper name (for example "22 Jan Shift 1") show here as whole papers.`)); return; }
+      if (!years.some(y => String(y) === String(V.pyear))) V.pyear = String(years[0]);
+      const y = years.find(x => String(x) === String(V.pyear)), mine = r.papers.filter(p => p.year === y);
+      const ysel = h("select", { id: "yp-year", "aria-label": "Year" }, years.map(x => {
+        const c = r.papers.filter(p => p.year === x).length;
+        return h("option", { value: x, selected: String(x) === String(V.pyear) }, `${x} (${c} paper${c === 1 ? "" : "s"})`);
+      }));
+      ysel.onchange = () => { V.pyear = ysel.value; loadPapers(); };
+      show(papersBox, h("div", { class: "row yp-pick", style: "align-items:center" }, h("label", { for: "yp-year", class: "small" }, "Year"), ysel),
+        h("section", { class: "yp-year" }, h("h3", {}, `${paperExam()} ${y}`, h("span", { class: "muted small" }, ` · ${mine.length} paper${mine.length === 1 ? "" : "s"}`)),
+          h("div", { class: "yp-grid" }, mine.map(p => h("button", { type: "button", class: "yp-card", onclick: () => pick("ppaper", p.key) },
             h("b", {}, p.paper), h("span", { class: "small" }, `${p.n} questions`), h("span", { class: "small muted" }, subjLine(p)),
-            p.fixed ? h("span", { class: "pill warn small" }, `${p.fixed} corrected`) : null)))))
-        : h("p", { class: "empty" }, `No ${paperExam()} papers in the bank yet. Questions uploaded with an exam, a year and a paper name (for example "22 Jan Shift 1") show here as whole papers.`));
+            p.fixed ? h("span", { class: "pill warn small" }, `${p.fixed} corrected`) : null)))));
     }
     function drawPaperHead(F) {
       const k = (V.ppaper || "").split("|"), title = `${k[0]} ${k[1]} · ${k.slice(2).join("|")}`;
@@ -1432,8 +1442,6 @@
     show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Question bank"), h("p", { class: "sub" }, "Choose a bank, then PYQ or Non-PYQ, subject and chapter.")),
       h("div", { class: "row" }, h("a", { class: "btn ghost", href: "#/syllabus" }, "Chapters & subtopics"),
         h("button", { class: "btn ghost", type: "button", onclick: () => findDuplicates(() => load(true)) }, "Find duplicates"),
-        h("button", { class: "btn ghost", type: "button", onclick: () => clearBankBox(V.bank, () => load(false)) }, "Clear bank"),
-        h("button", { class: "btn ghost", type: "button", onclick: () => deleteManyBox(() => load(false)) }, "Delete many"),
         h("button", { class: "btn ghost", type: "button", onclick: () => wordBox(matching, params(), [BANK_TABS.find(b => b[0] === V.bank)[1], V.subject && nice(V.subject), V.chapter && V.chapter !== "__none" ? V.chapter : ""].filter(Boolean).join(" · ")) }, "Download Word"),
         h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
       tabsBox,
@@ -1441,100 +1449,6 @@
         (filterRow.append(chap, topicSel, yr, typ, dif), filterRow), (searchRow.append(q, count, h("span", { class: "shrink" }, size)), searchRow), papersBox, pagerTop, list, pager));
     load(false);
   }, ["central"]);
-
-  // delete chosen questions by number: "6925-7750, 8001". Shows what happens, then asks for DELETE
-  function deleteManyBox(after) {
-    modal((b, close) => {
-      const ids = h("textarea", { id: "del-ids", rows: 3, spellcheck: "false", placeholder: "e.g. 6925-7750, 8001, 8002" });
-      const what = h("div", { class: "small" }, h("p", { class: "muted", style: "margin:0" }, "Type question IDs or ranges, then check what happens."));
-      const nm = h("input", { id: "del-word", autocomplete: "off", spellcheck: "false", placeholder: "DELETE" });
-      const err = h("p", { class: "err small" });
-      const go = h("button", { class: "btn danger-solid", type: "submit", disabled: true }, "Delete questions");
-      let last = null, seq = 0, t;
-      const check = () => (go.disabled = !last || !last.found || nm.value.trim().toUpperCase() !== "DELETE");
-      nm.oninput = check;
-      const n = v => Number(v).toLocaleString("en-IN");
-      async function count() {
-        const my = ++seq; last = null; check();
-        if (!ids.value.trim()) { show(what, h("p", { class: "muted", style: "margin:0" }, "Type question IDs or ranges, then check what happens.")); return; }
-        show(what, h("p", { class: "muted", style: "margin:0" }, "Working out what happens…"));
-        let r; try { r = await GET(`/api/questions-delete?ids=${encodeURIComponent(ids.value)}`); } catch (x) { if (my === seq) show(what, h("p", { class: "err", style: "margin:0" }, x.message)); return; }
-        if (my !== seq) return;
-        last = r; check();
-        const names = Object.fromEntries(STORE_TABS);
-        if (!r.found) { show(what, h("p", { style: "margin:0" }, "None of these IDs is a question in the bank.")); return; }
-        show(what, h("ul", { style: "margin:0;padding-left:18px;display:grid;gap:4px" },
-          h("li", {}, h("b", {}, `${n(r.remove)} question${r.remove === 1 ? "" : "s"}`), " will be deleted (",
-            Object.entries(r.banks).map(([k, v]) => `${names[k] || k}: ${n(v)}`).join(", "), ")."),
-          r.keep ? h("li", {}, h("b", {}, `${n(r.keep)} question${r.keep === 1 ? "" : "s"}`), " that students already had in a test or a practice leave the bank but are kept out of sight, so old results still open.") : null,
-          r.missing ? h("li", {}, `${n(r.missing)} of these IDs are not questions in the bank and are skipped.`) : null,
-          h("li", {}, "Question generators are not touched.")));
-      }
-      ids.oninput = () => { clearTimeout(t); t = setTimeout(count, 400); };
-      b.append(h("form", { class: "danger-box", onsubmit: async e => { e.preventDefault(); go.disabled = true; err.textContent = ""; go.textContent = "Deleting…";
-          try { const r = await POST("/api/questions-delete", { ids: ids.value, confirm: nm.value }); close();
-            toast(`${n(r.deleted)} deleted${r.kept ? `, ${n(r.kept)} kept for old tests and practice` : ""}`); after(); }
-          catch (x) { err.textContent = x.message; go.textContent = "Delete questions"; check(); } } },
-        h("h2", {}, "Delete many questions?"),
-        h("p", { style: "margin:0" }, "Each question's ID is shown on its card. Deleted questions can't be brought back, so download a backup first."),
-        h("div", { class: "row" }, h("a", { class: "btn ghost small", href: "/api/backup", download: "" }, "Download backup")),
-        field("Question IDs", ids, "IDs or ranges, separated by commas: 6925-7750, 8001"), what,
-        field(h("span", {}, "Type ", h("b", { class: "mono" }, "DELETE"), " to confirm"), nm), err,
-        h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
-    });
-  }
-
-  // empty one or more banks before uploading a fresh one: shows what happens, then asks for CLEAR and the admin's password
-  function clearBankBox(current, after) {
-    const ticks = new Set(current ? [storeOf(current)] : []);
-    modal((b, close) => {
-      const list = h("div", { style: "display:grid;gap:6px" }, h("p", { class: "small muted", style: "margin:0" }, "Counting questions…"));
-      const what = h("div", { class: "small" });
-      const nm = h("input", { id: "clear-word", autocomplete: "off", spellcheck: "false", placeholder: "CLEAR" });
-      const pw = h("input", { id: "clear-pass", type: "password", autocomplete: "current-password" });
-      const err = h("p", { class: "err small" });
-      const go = h("button", { class: "btn danger-solid", type: "submit", disabled: true }, "Clear bank");
-      let last = null, seq = 0;
-      const check = () => (go.disabled = !last || !ticks.size || !(last.remove + last.keep) || nm.value.trim().toUpperCase() !== "CLEAR" || !pw.value);
-      nm.oninput = check; pw.oninput = check;
-      async function count() {
-        const my = ++seq; last = null; check();
-        if (!ticks.size) { show(what, h("p", { style: "margin:0" }, "Tick the banks you want to clear.")); return; }
-        show(what, h("p", { class: "muted", style: "margin:0" }, "Working out what happens…"));
-        let r; try { r = await GET(`/api/bank/clear?banks=${[...ticks].join("|")}`); } catch (x) { if (my === seq) show(what, h("p", { class: "err", style: "margin:0" }, x.message)); return; }
-        if (my !== seq) return;
-        last = r; check();
-        const n = v => Number(v).toLocaleString("en-IN");
-        if (!(r.remove + r.keep)) { show(what, h("p", { style: "margin:0" }, "These banks are already empty.")); return; }
-        show(what, h("ul", { style: "margin:0;padding-left:18px;display:grid;gap:4px" },
-          h("li", {}, h("b", {}, `${n(r.remove)} question${r.remove === 1 ? "" : "s"}`), " will be deleted."),
-          r.keep ? h("li", {}, h("b", {}, `${n(r.keep)} question${r.keep === 1 ? "" : "s"}`), " that students already had in a test or a practice leave the bank but are kept out of sight, so old results, saved marks, solutions and practice reviews still open.") : null,
-          h("li", {}, "Tests you already made keep their questions and still work."),
-          h("li", {}, "Question generators are not touched."),
-          r.pictures ? h("li", {}, h("b", {}, `${n(r.pictures)} picture${r.pictures === 1 ? "" : "s"}`), " that no question will use any more are deleted from the database.") : null));
-      }
-      GET("/api/bank/clear").then(r => {
-        show(list, STORE_TABS.map(([k, label]) => {
-          const t = (r.banks || {})[k] || { total: 0 };
-          return h("label", { class: "chk-line" }, h("input", { type: "checkbox", checked: ticks.has(k), disabled: !t.total,
-            onchange: e => { e.target.checked ? ticks.add(k) : ticks.delete(k); count(); } }), `${label} (${Number(t.total).toLocaleString("en-IN")} questions)`);
-        }));
-        [...ticks].forEach(k => { if (!((r.banks || {})[k] || {}).total) ticks.delete(k); });
-        count();
-      }).catch(x => show(list, h("p", { class: "err small", style: "margin:0" }, x.message)));
-      b.append(h("form", { class: "danger-box", onsubmit: async e => { e.preventDefault(); go.disabled = true; err.textContent = ""; go.textContent = "Clearing…";
-          try { const r = await POST("/api/bank/clear", { banks: [...ticks], confirm: nm.value, password: pw.value }); close();
-            toast(`Bank cleared: ${r.deleted} deleted${r.kept ? `, ${r.kept} kept for old tests and practice` : ""}`); after(); }
-          catch (x) { err.textContent = x.message; go.textContent = "Clear bank"; check(); } } },
-        h("h2", {}, "Clear the question bank?"),
-        h("p", { style: "margin:0" }, "Use this to start again with a fresh bank. Deleted questions can't be brought back, so download a backup first."),
-        h("div", { class: "row" }, h("a", { class: "btn ghost small", href: "/api/backup", download: "" }, "Download backup")),
-        list, what,
-        field(h("span", {}, "Type ", h("b", { class: "mono" }, "CLEAR"), " to confirm"), nm),
-        field("Your password", pw, "The password you log in with"), err,
-        h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
-    });
-  }
 
   // groups of identical / nearly identical questions, side by side, with delete
   function findDuplicates(after) {
@@ -2521,7 +2435,7 @@
           box, err, h("div", { class: "row" }, go, xl, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
       });
     }
-    // delete one or many generators (e.g. all Maths ones: choose Mathematics, then Delete all shown)
+    // delete one generator (its own Delete button; there is no delete-all)
     function delBox(ts) {
       modal((b, close) => {
         const ok = h("input", { type: "checkbox", id: "del-ok" }), err = h("p", { class: "err small" });
@@ -2586,8 +2500,7 @@
         h("p", { class: "sub" }, "Each generator is one question that gets new numbers every time. Use them in papers from the test's question picker (“Question generator”).")),
         h("div", { class: "row shrink" }, h("button", { class: "btn ghost", type: "button", onclick: matchAllBox }, "Move to chapters"), h("button", { class: "btn ghost", type: "button", onclick: wordGenBox }, "Upload from Word"), h("button", { class: "btn ghost", type: "button", onclick: bulkGenBox }, "Upload many Word files"), h("a", { class: "btn gold", href: "#/templates/new" }, "New generator"))),
       fixBox, h("div", { class: "row", style: "align-items:center" }, subj, chap, tpc, lvl, vers, countEl, h("span", { style: "flex:1" }),
-        h("button", { class: "btn small ghost", type: "button", onclick: chapterWordBox }, "Download as Word"),
-        h("button", { class: "btn small ghost danger-t", type: "button", onclick: () => all.length ? delBox(all) : toast("Choose a chapter first") }, "Delete all shown")), list);
+        h("button", { class: "btn small ghost", type: "button", onclick: chapterWordBox }, "Download as Word")), list);
     try { const p = JSON.parse(localStorage.getItem("tp-gen-place") || "null"); if (p && p.s) { subj.value = p.s; await loadSummary(); if (p.c && [...chap.options].some(o => o.value === p.c)) chap.value = p.c; } } catch (e) { /* start fresh */ }
     await load();
   }, ["central"]);

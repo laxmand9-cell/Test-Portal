@@ -556,9 +556,21 @@ function cleanQuestion(b) {
     subject, chapter: str(b.chapter, 120), topic: str(b.topic, 120), qtype,
     difficulty: SYL.fixLevel(b.difficulty, qtype, qstyle), exam: str(b.exam, 40),
     text: str(b.text, 60000), image, options: JSON.stringify(options), answer, solution: str(b.solution, 60000),
-    fmt: b.fmt === "html" ? "html" : "", source: str(b.source, 120), bank, qstyle, neet,
+    fmt: b.fmt === "html" ? "html" : "", source: str(b.source, 120), bank, qstyle, neet, ...paperOf(b),
   };
 }
+// a past-paper question: its year, the paper (e.g. "22 Jan Shift 1" or "Paper 1"), its number in that paper and a note on any correction
+function paperOf(b) {
+  const y = Number(b.year), year = Number.isInteger(y) && y >= 1978 && y <= 2100 ? y : null;
+  const paper = year ? str(b.paper, 60) : "";
+  const n = Number(b.pqno), pqno = paper && Number.isInteger(n) && n > 0 && n < 1000 ? n : null;
+  if (paper && !pqno) bad("A past-paper question needs its question number in the paper.");
+  if (paper && !str(b.exam, 40)) bad("A past-paper question needs its exam (JEE Main or JEE Advanced).");
+  return { year, paper, pqno, pnote: str(b.pnote, 4000) };
+}
+// columns written when a question is added or changed
+const QCOLS = ["subject", "chapter", "topic", "qtype", "difficulty", "text", "image", "options", "answer", "solution", "fmt", "source", "exam", "bank", "qstyle", "neet", "year", "paper", "pqno", "pnote"];
+const insertQuestion = (q, userId) => insert(`INSERT INTO questions (${QCOLS.join(", ")}, created_by) VALUES (${QCOLS.map(() => "?").join(",")},?)`, ...QCOLS.map(c => q[c]), userId);
 // where a question is stored: Botany/Zoology/Biology in the NEET bank; the JEE Advanced and NEET tabs are filters over the JEE Main bank
 function bankFor(bank, subject) {
   if (isBio(subject)) return "neet";
@@ -572,7 +584,7 @@ const BANKS = ["main", "adv", "eapcet", "neet", "portal"];
 const STORE_BANKS = ["main", "eapcet", "neet", "portal"];
 // the SQL condition for one tab
 function bankWhere(bank) {
-  if (bank === "adv") return { w: "bank='main' AND difficulty IN ('L4','L5')", a: [] };
+  if (bank === "adv") return { w: "bank='main' AND (difficulty IN ('L4','L5') OR exam='JEE Advanced')", a: [] };
   if (bank === "neet") return { w: "(bank='neet' OR (bank='main' AND COALESCE(neet,0)=1))", a: [] };
   if (STORE_BANKS.includes(bank)) return { w: "bank=?", a: [bank] };
   return null;
@@ -600,6 +612,10 @@ function questionFilter(qy) {
   if (Number(qy.tpl)) { where.push("tpl_id=?"); args.push(Number(qy.tpl)); } else if (qy.tplv !== "1") where.push("tpl_id IS NULL");
   if (qy.chapter === "__none") { where.push("COALESCE(chapter,'')=''"); qy = { ...qy, chapter: "" }; }
   if (qy.paper) { where.push("source=? AND ref LIKE 'imp:%'"); args.push(str(qy.paper, 60)); }
+  // one past paper: "JEE Main|2026|22 Jan Shift 1"
+  const pp = pastPaperKey(qy.pyqpaper);
+  if (pp) { where.push("exam=? AND year=? AND paper=?"); args.push(pp.exam, pp.year, pp.paper); }
+  if (qy.papers === "1") where.push("COALESCE(paper,'') != ''");
   many("subject", "lower(subject)"); many("chapter"); many("topic"); many("qtype"); many("difficulty"); many("exam"); many("year", "year", true); many("ids", "id", true);
   const ex = String(qy.exclude || "").split(",").map(Number).filter(Boolean).slice(0, 500);
   if (ex.length) { where.push(`id NOT IN (${ex.map(() => "?").join(",")})`); args.push(...ex); }
@@ -611,6 +627,10 @@ function questionFilter(qy) {
       (SELECT tb2.test_id FROM test_batches tb2 WHERE tb2.batch_id IN (SELECT batch_id FROM test_batches WHERE test_id=?)))`); args.push(uf, uf); }
   if (qy.q) { where.push("(text LIKE ? OR topic LIKE ? OR chapter LIKE ? OR source LIKE ?)"); const l = `%${str(qy.q, 60)}%`; args.push(l, l, l, l); }
   return { w: where.join(" AND "), args };
+}
+function pastPaperKey(v) {
+  const [exam, year, ...rest] = String(v || "").split("|"), paper = rest.join("|");
+  return exam && Number(year) && paper ? { exam: str(exam, 40), year: Number(year), paper: str(paper, 60) } : null;
 }
 // one-or-more-correct and paragraph questions never sit below level 4
 async function keepAdvancedLevels() {
@@ -626,7 +646,7 @@ async function bankCounts() {
 // They sit in the JEE Main bank (and under JEE Advanced when level 4 or 5); never with past-year papers.
 async function bankGenerators(qy) {
   const bank = qy.bank || "";
-  if (!["", "main", "adv"].includes(bank) || qy.pyq === "1" || qy.paper || qy.exam || qy.year || qy.ids || qy.tpl || qy.qstyle || qy.chapter === "__none" || qy.hidden === "1") return null;
+  if (!["", "main", "adv"].includes(bank) || qy.pyq === "1" || qy.paper || qy.pyqpaper || qy.papers || qy.exam || qy.year || qy.ids || qy.tpl || qy.qstyle || qy.chapter === "__none" || qy.hidden === "1") return null;
   const where = ["COALESCE(hidden,0)=0"], args = [];
   const many = (k, col = k) => { const vals = String(qy[k] || "").split("|").map(v => v.trim()).filter(Boolean).slice(0, 200);
     if (vals.length) { where.push(`${col} IN (${vals.map(() => "?").join(",")})`); args.push(...vals.map(v => (col.startsWith("lower(") ? str(v, 120).toLowerCase() : str(v, 120)))); } };
@@ -642,8 +662,8 @@ app.get("/api/questions", auth, admin, wrap(async req => {
   const full = req.query.full === "1";
   const limit = Math.min(Math.max(1, Number(req.query.limit) || 100), full ? 50 : 300), offset = Math.max(0, Number(req.query.offset) || 0);
   const cols = full ? "text, solution, image, options" : "substr(text,1,400) AS text, CASE WHEN image != '' THEN 1 ELSE 0 END AS has_image";
-  const rows = await qa(`SELECT id, subject, chapter, topic, qtype, qstyle, difficulty, ${cols}, answer, fmt, source, year, exam, COALESCE(neet,0) AS neet
-                   FROM questions WHERE ${w} ORDER BY ${req.query.order === "random" ? "RANDOM()" : "subject, chapter, year DESC, id"} LIMIT ${limit} OFFSET ${offset}`, ...args);
+  const rows = await qa(`SELECT id, subject, chapter, topic, qtype, qstyle, difficulty, ${cols}, answer, fmt, source, year, exam, paper, pqno, pnote, COALESCE(neet,0) AS neet
+                   FROM questions WHERE ${w} ORDER BY ${req.query.order === "random" ? "RANDOM()" : pastPaperKey(req.query.pyqpaper) ? "pqno, id" : "subject, chapter, year DESC, id"} LIMIT ${limit} OFFSET ${offset}`, ...args);
   if (full) rows.forEach(r => (r.options = JSON.parse(r.options || "[]")));
   // lists for the filters, limited to the chosen bank (and past-year / practice) so every choice has questions behind it
   const bw = ["COALESCE(hidden,0)=0", "tpl_id IS NULL"], ba = [];
@@ -665,6 +685,64 @@ app.get("/api/questions", auth, admin, wrap(async req => {
   const gens = req.query.gens === "1" && offset === 0 ? await bankGenerators(req.query) : null;
   return { rows, facets, gens, offset, limit, matching: (await q1(`SELECT COUNT(*) AS n FROM questions WHERE ${w}`, ...args)).n, total: (await q1("SELECT COUNT(*) AS n FROM questions WHERE COALESCE(hidden,0)<>2")).n };   // not counting questions a bank clear kept only for old tests
 }));
+// ---- past papers: JEE Main and JEE Advanced papers year by year. Each question sits in its chapter, subtopic and level like any
+// other, and also keeps its paper and question number, so the whole paper can be opened or used as a test in the original order.
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+function paperSortKey(p) {   // "22 Jan Shift 1" -> 0122.1 ; "Paper 2" -> 2
+  const m = /(\d{1,2})\s*([a-z]{3})[a-z]*/i.exec(p), sh = /(?:shift|paper)\s*(\d)/i.exec(p);
+  const md = m ? (MONTHS.indexOf(m[2].toLowerCase()) + 1) * 100 + Number(m[1]) : 0;
+  return md * 10 + (sh ? Number(sh[1]) : 0);
+}
+// the OMR / online sheet a whole paper fits: JEE Main (75 questions) or that year's JEE Advanced paper
+function paperSheet(exam, year, paper) {
+  if (exam === "JEE Main") return "JM";
+  const n = (/paper\s*(\d)/i.exec(paper) || [])[1];
+  const id = n ? `A${String(year).slice(2)}P${n}` : "";
+  return id && OMR.getLayout(id) ? id : "";
+}
+app.get("/api/past-papers", auth, admin, wrap(async req => {
+  const exam = ["JEE Main", "JEE Advanced"].includes(req.query.exam) ? req.query.exam : null;
+  const rows = await qa(`SELECT exam, year, paper, subject, COUNT(*) AS n, MAX(pqno) AS last, SUM(CASE WHEN COALESCE(pnote,'') != '' THEN 1 ELSE 0 END) AS fixed
+                         FROM questions WHERE COALESCE(paper,'') != '' AND COALESCE(hidden,0)=0 AND tpl_id IS NULL ${exam ? "AND exam=?" : ""}
+                         GROUP BY exam, year, paper, subject`, ...(exam ? [exam] : []));
+  const map = new Map();
+  for (const r of rows) {
+    const k = `${r.exam}|${r.year}|${r.paper}`;
+    const p = map.get(k) || { key: k, exam: r.exam, year: r.year, paper: r.paper, n: 0, last: 0, fixed: 0, subjects: {} };
+    p.n += Number(r.n); p.last = Math.max(p.last, Number(r.last) || 0); p.fixed += Number(r.fixed) || 0; p.subjects[r.subject] = Number(r.n);
+    map.set(k, p);
+  }
+  const papers = [...map.values()].map(p => Object.assign(p, { sheet: paperSheet(p.exam, p.year, p.paper) }))
+    .sort((a, b) => b.year - a.year || paperSortKey(a.paper) - paperSortKey(b.paper) || a.paper.localeCompare(b.paper));
+  return { papers };
+}));
+// a past paper's questions -> question numbers on a sheet: each subject's questions, in paper order, fill that subject's
+// places on the sheet in order (the paper may run Maths, Physics, Chemistry while the sheet runs Physics, Chemistry, Maths)
+async function paperLinks(pp, layout) {
+  const qs = await qa("SELECT id, subject, qtype, pqno FROM questions WHERE exam=? AND year=? AND paper=? AND COALESCE(hidden,0)=0 AND tpl_id IS NULL ORDER BY pqno, id", pp.exam, pp.year, pp.paper);
+  if (!qs.length) bad("This paper has no questions in the bank.");
+  const subj = x => (/^math/i.test(x) ? "MATHEMATICS" : String(x || "").toUpperCase());
+  const slots = {};
+  for (const x of OMR.questionIndex(layout)) (slots[subj(x.sec.subject)] = slots[subj(x.sec.subject)] || []).push(x);
+  const links = {}, used = {};
+  const num = t => t === "integer" || t === "decimal";
+  for (const q of qs) {
+    const free = slots[subj(q.subject)] || bad(`This sheet has no ${q.subject} section.`);
+    const i = used[subj(q.subject)] || 0, slot = free[i];
+    if (!slot) bad(`${q.subject} has more questions in the paper than places on this sheet.`);
+    if (num(slot.sec.qtype) !== num(q.qtype)) bad(`Paper question ${q.pqno} (${q.subject}) doesn't fit sheet question ${slot.qno}: one is numerical and the other has options.`);
+    links[slot.qno] = q.id; used[subj(q.subject)] = i + 1;
+  }
+  return { links, count: qs.length };
+}
+// fill an existing test with a whole past paper (its sheet must have room for each subject)
+app.put("/api/tests/:id/past-paper", auth, central, wrap(async req => {
+  const t = await visibleTest(req.user, req.params.id);
+  const pp = pastPaperKey((req.body || {}).paper) || bad("Choose a paper.");
+  const { links, count } = await paperLinks(pp, layoutOf(t));
+  await tx(() => saveLinks(t, links)); pruneSoon();
+  return { linked: count };
+}));
 // change level (or exam) for many questions at once: either the ticked ids, or everything matching the filters
 app.post("/api/questions/bulk", auth, central, wrap(async req => {
   const set = req.body.set || {}, cols = [], vals = [];
@@ -683,7 +761,7 @@ app.post("/api/questions/bulk", auth, central, wrap(async req => {
     return { changed: changes };
   }
   const f = req.body.filter || {};
-  const NARROW = ["bank", "qstyle", "tpl", "chapter", "paper", "subject", "topic", "qtype", "difficulty", "exam", "year", "ids", "pyq", "unused_for", "q"];
+  const NARROW = ["bank", "qstyle", "tpl", "chapter", "paper", "pyqpaper", "subject", "topic", "qtype", "difficulty", "exam", "year", "ids", "pyq", "unused_for", "q"];
   if (!NARROW.some(k => f[k] != null && String(f[k]).trim() !== "")) bad("Choose a filter first, so the whole bank isn't changed by mistake.");
   const { w, args } = questionFilter(f);
   const changed = (await run(`UPDATE questions SET ${cols.join(", ")} WHERE ${w}`, ...vals, ...args)).changes;
@@ -739,8 +817,7 @@ async function storeQuestionImage(q) { if (/^data:image\/(png|jpeg|webp);base64,
 app.post("/api/questions", auth, central, wrap(async req => {
   const q = await storeQuestionImage(cleanQuestion(req.body || {}));
   await placeInList([q]);
-  return { id: await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, neet)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, q.subject, q.chapter, q.topic, q.qtype, q.difficulty, q.text, q.image, q.options, q.answer, q.solution, req.user.id, q.fmt, q.source, q.exam, q.bank, q.qstyle, q.neet) };
+  return { id: await insertQuestion(q, req.user.id) };
 }));
 // a picture for a question (Word upload): kept once, answered with its short link
 app.post("/api/images", auth, central, wrap(async req => ({ url: await saveImage((req.body || {}).data) })));
@@ -755,8 +832,7 @@ app.post("/api/questions/upload", auth, central, wrap(async req => {
   for (const q of clean) await storeQuestionImage(q);
   const ids = await tx(async () => {
     const out = [];
-    for (const q of clean) out.push(await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, neet)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, q.subject, q.chapter, q.topic, q.qtype, q.difficulty, q.text, q.image, q.options, q.answer, q.solution, req.user.id, q.fmt, q.source, q.exam, q.bank, q.qstyle, q.neet));
+    for (const q of clean) out.push(await insertQuestion(q, req.user.id));
     return out;
   });
   return { ok: true, ids };
@@ -764,8 +840,10 @@ app.post("/api/questions/upload", auth, central, wrap(async req => {
 app.put("/api/questions/:id", auth, central, wrap(async req => {
   const q = await storeQuestionImage(cleanQuestion(req.body || {}));
   await placeInList([q]);
-  await run(`UPDATE questions SET subject=?, chapter=?, topic=?, qtype=?, difficulty=?, text=?, image=?, options=?, answer=?, solution=?, fmt=?, source=?, exam=?, bank=?, qstyle=?, neet=? WHERE id=?`,
-    q.subject, q.chapter, q.topic, q.qtype, q.difficulty, q.text, q.image, q.options, q.answer, q.solution, q.fmt, q.source, q.exam, q.bank, q.qstyle, q.neet, req.params.id);
+  // an edit from a form that doesn't know about past papers keeps the question's paper details
+  const keep = req.body && "paper" in req.body ? null : await q1("SELECT year, paper, pqno, pnote FROM questions WHERE id=?", req.params.id);
+  if (keep) Object.assign(q, { year: keep.year, paper: keep.paper || "", pqno: keep.pqno, pnote: keep.pnote || "" });
+  await run(`UPDATE questions SET ${QCOLS.map(c => c + "=?").join(", ")} WHERE id=?`, ...QCOLS.map(c => q[c]), req.params.id);
   return { ok: true };
 }));
 app.delete("/api/questions/:id", auth, central, wrap(async req => {

@@ -1381,3 +1381,16 @@ button.pl-c { cursor: pointer } button.pl-c:hover { border-color: var(--navy) }
 .pl-dd-btn { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; color: inherit; font: inherit; text-decoration: underline dotted; text-underline-offset: 3px }
 .pl-dd-btn:hover { color: var(--navy, #1b2a4a) }
 .pl-miss { margin: 4px 0 8px; color: var(--muted, #666) }
+
+/* question bank: year-wise past papers (JEE Main / Advanced) */
+.yp-list { display: grid; gap: 18px; margin-top: 12px }
+.yp-year h3 { margin: 0 0 8px; font-size: 16px; color: var(--navy) }
+.yp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px }
+.yp-card { display: grid; gap: 3px; text-align: left; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--gold); border-radius: 8px; padding: 10px 12px; cursor: pointer; font: inherit; color: inherit }
+.yp-card:hover { background: var(--gold-soft) }
+.yp-card b { color: var(--navy); font-size: 15px }
+.yp-card .pill { justify-self: start; margin-top: 3px }
+.yp-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 }
+.yp-head h2 { margin: 0; font-size: 18px }
+.yp-fix { margin: 6px 0 0; padding: 6px 9px; border-radius: 6px; background: var(--warn-soft); color: var(--text, inherit) }
+.yp-note { border-left: 4px solid var(--gold); margin-bottom: 12px }

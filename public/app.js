@@ -1205,7 +1205,8 @@
   const BANK_SUBJECTS = { main: ["Physics", "Chemistry", "Mathematics"], adv: ["Physics", "Chemistry", "Mathematics"], eapcet: ["Mathematics", "Physics", "Chemistry"],
     neet: ["Physics", "Chemistry", "Botany", "Zoology"], portal: [] };
   const SUBJ_ORDER = ["physics", "chemistry", "mathematics", "maths", "biology", "botany", "zoology"];
-  const bankView = { bank: "main", pyq: "1", subject: "", chapter: "" };
+  const bankView = { bank: "main", pyq: "1", subject: "", chapter: "", view: "chapter", ppaper: "" };
+  let pendingPaper = null;   // a past paper chosen for "Make a test", picked up by the new-test form
   // ---- Word downloads: question bank (filtered questions) and question papers
   async function wordTools() {
     if (!katexCss) { katexCss = h("link", { rel: "stylesheet", href: "/vendor/katex/katex.min.css" }); document.head.append(katexCss); }
@@ -1289,6 +1290,12 @@
     const size = h("select", { id: "qb-size", "aria-label": "Questions per page" }, [10, 15, 20].map(n => h("option", { value: n }, `${n} per page`)));
     const q = h("input", { id: "qb-q", placeholder: "Search words, chapter or exam", "aria-label": "Search" });
     const tabsBox = h("div", { class: "bank-tabs", role: "tablist" }), pyqBox = h("div", { class: "seg" }), subjBox = h("div", { class: "subj-pills" });
+    const viewSeg = h("div", { class: "seg", role: "group", "aria-label": "Past-year questions by chapter or by paper" });
+    const papersBox = h("div", { class: "yp-list", hidden: true }), paperHead = h("div", { class: "yp-head", hidden: true });
+    const filterRow = h("div", { class: "row" }), searchRow = h("div", { class: "row", style: "align-items:center" });
+    // year-wise papers: only for JEE Main and JEE Advanced past-year questions
+    const paperMode = () => (V.bank === "main" || V.bank === "adv") && V.pyq === "1" && V.view === "paper";
+    const paperExam = () => (V.bank === "adv" ? "JEE Advanced" : "JEE Main");
     const list = h("div", { class: "qlist" }), count = h("span", { class: "muted small" });
     const pager = h("div", { class: "pager" }), pagerTop = h("div", { class: "pager" });
     const ids = [];
@@ -1305,11 +1312,14 @@
         h("button", { class: "btn ghost small", type: "button", disabled: page >= pages - 1, onclick: () => go(page + 1) }, "Next ›"));
       box.hidden = matching <= +size.value;
     }
-    const pick = (k, v) => { V[k] = v; if (k === "bank") { V.subject = ""; V.chapter = ""; V.pyq = v === "portal" ? "" : "1"; paper.value = ""; yr.value = ""; }
-      if (k === "pyq") { V.subject = ""; V.chapter = ""; yr.value = ""; } if (k === "subject") V.chapter = ""; topicSel.value = ""; load(false); };
+    const pick = (k, v) => { V[k] = v; if (k === "bank") { V.subject = ""; V.chapter = ""; V.pyq = v === "portal" ? "" : "1"; paper.value = ""; yr.value = ""; V.ppaper = ""; }
+      if (k === "pyq") { V.subject = ""; V.chapter = ""; yr.value = ""; V.ppaper = ""; } if (k === "view") { V.ppaper = ""; V.subject = ""; V.chapter = ""; }
+      if (k === "ppaper") { V.subject = ""; typ.value = ""; dif.value = ""; q.value = ""; }
+      if (k === "subject") V.chapter = ""; topicSel.value = ""; load(false); };
     async function load(keepPage) {
       if (!keepPage) page = 0;
       fillTypes();
+      if (paperMode() && !V.ppaper) return loadPapers();
       const n = +size.value, jee = V.bank !== "portal";
       const p = params();
       p.set("limit", n); p.set("offset", page * n); p.set("full", "1"); p.set("gens", "1");
@@ -1320,17 +1330,59 @@
     function params() {
       const jee = V.bank !== "portal";
       return new URLSearchParams(Object.entries({ bank: V.bank, pyq: jee ? V.pyq : "", subject: V.subject, chapter: V.chapter, topic: V.chapter && V.chapter !== "__none" ? topicSel.value : "", qtype: typ.value.startsWith("style:") ? "" : typ.value, qstyle: typ.value.startsWith("style:") ? typ.value.slice(6) : "", difficulty: dif.value,
-        year: jee && V.pyq === "1" ? yr.value : "", paper: jee ? "" : paper.value, q: q.value.trim() }).filter(([, v]) => v));
+        year: jee && V.pyq === "1" && !paperMode() ? yr.value : "", paper: jee ? "" : paper.value, q: q.value.trim(), pyqpaper: paperMode() ? V.ppaper : "" }).filter(([, v]) => v));
     }
-    function drawLoaded(r, F, n, keepPage) {
-      const jee = V.bank !== "portal";
+    function drawViewSeg() {
+      viewSeg.hidden = !((V.bank === "main" || V.bank === "adv") && V.pyq === "1");
+      viewSeg.replaceChildren(...[["chapter", "By chapter"], ["paper", "By paper (year-wise)"]].map(([v, t]) =>
+        h("button", { type: "button", class: V.view === v ? "on" : "", "aria-pressed": String(V.view === v), onclick: () => pick("view", v) }, t)));
+    }
+    // ---- the list of papers, year by year
+    async function loadPapers() {
+      let r; try { r = await GET("/api/past-papers?exam=" + encodeURIComponent(paperExam())); } catch (x) { toast(x.message); return; }
+      const F = (await GET("/api/questions?" + new URLSearchParams({ bank: V.bank, pyq: "1", limit: 1 }))).facets;
+      drawTabsAndSeg(F);
+      filterRow.hidden = true; searchRow.hidden = true; subjBox.hidden = true; paperHead.hidden = true; list.hidden = true; pager.hidden = true; pagerTop.hidden = true;
+      papersBox.hidden = false;
+      const years = [...new Set(r.papers.map(p => p.year))];
+      const subjLine = p => ["Mathematics", "Physics", "Chemistry"].filter(x => p.subjects[x]).map(x => `${nice(x)} ${p.subjects[x]}`)
+        .concat(Object.keys(p.subjects).filter(x => !["Mathematics", "Physics", "Chemistry"].includes(x)).map(x => `${nice(x)} ${p.subjects[x]}`)).join(" · ");
+      show(papersBox, years.length ? years.map(y => h("section", { class: "yp-year" }, h("h3", {}, `${paperExam()} ${y}`, h("span", { class: "muted small" }, ` · ${r.papers.filter(p => p.year === y).length} paper${r.papers.filter(p => p.year === y).length === 1 ? "" : "s"}`)),
+          h("div", { class: "yp-grid" }, r.papers.filter(p => p.year === y).map(p => h("button", { type: "button", class: "yp-card", onclick: () => pick("ppaper", p.key) },
+            h("b", {}, p.paper), h("span", { class: "small" }, `${p.n} questions`), h("span", { class: "small muted" }, subjLine(p)),
+            p.fixed ? h("span", { class: "pill warn small" }, `${p.fixed} corrected`) : null)))))
+        : h("p", { class: "empty" }, `No ${paperExam()} papers in the bank yet. Questions uploaded with an exam, a year and a paper name (for example "22 Jan Shift 1") show here as whole papers.`));
+    }
+    function drawPaperHead(F) {
+      const k = (V.ppaper || "").split("|"), title = `${k[0]} ${k[1]} · ${k.slice(2).join("|")}`;
+      paperHead.hidden = false;
+      paperHead.replaceChildren(h("button", { class: "btn ghost small", type: "button", onclick: () => pick("ppaper", "") }, "‹ All papers"),
+        h("h2", {}, title), h("span", { style: "flex:1" }),
+        h("button", { class: "btn ghost small", type: "button", onclick: () => wordBox(matching, (() => { const p = params(); p.set("limit", 300); return p; })(), title) }, "Download Word"),
+        h("button", { class: "btn gold small", type: "button", onclick: async () => {
+          let r; try { r = await GET("/api/past-papers?exam=" + encodeURIComponent(k[0])); } catch (x) { toast(x.message); return; }
+          const p = r.papers.find(x => x.key === V.ppaper);
+          if (!p) { toast("This paper has no questions yet."); return; }
+          if (!p.sheet) { toast("There is no sheet for this paper's pattern yet, so make the test with a custom pattern and add the questions from the bank."); return; }
+          pendingPaper = { key: p.key, title, sheet: p.sheet, n: p.n }; location.hash = "#/tests/new";
+        } }, "Make a test from this paper"));
+      void F;
+    }
+    function drawTabsAndSeg(F) {
       tabsBox.replaceChildren(...BANK_TABS.map(([k, t]) => h("button", { type: "button", role: "tab", class: V.bank === k ? "on" : "", "aria-selected": String(V.bank === k), onclick: () => pick("bank", k) },
         h("b", {}, t), h("span", {}, `${(F.banks || {})[k] || 0} questions${BANK_TAB_NOTE[k] ? " · " + BANK_TAB_NOTE[k] : ""}`))),
         h("button", { type: "button", role: "tab", class: "gen-tab", onclick: () => (location.hash = "#/templates") }, h("b", {}, "Question generator"), h("span", {}, "New numbers every time")));
-      const pc = F.pyq_counts || {};
+      const jee = V.bank !== "portal", pc = F.pyq_counts || {};
       pyqBox.hidden = !jee;
       pyqBox.replaceChildren(...[["1", "PYQ", pc.pyq], ["0", "Non-PYQ", pc.practice], ["", "All", (pc.pyq || 0) + (pc.practice || 0)]].map(([v, t, c]) =>
         h("button", { type: "button", class: V.pyq === v ? "on" : "", "aria-pressed": String(V.pyq === v), onclick: () => pick("pyq", v) }, t, h("small", {}, ` ${c || 0}`))));
+      drawViewSeg();
+    }
+    function drawLoaded(r, F, n, keepPage) {
+      const jee = V.bank !== "portal", pm = paperMode();
+      drawTabsAndSeg(F);
+      papersBox.hidden = true; filterRow.hidden = false; searchRow.hidden = false; subjBox.hidden = false; list.hidden = false;
+      if (pm) drawPaperHead(F); else paperHead.hidden = true;
       const std = BANK_SUBJECTS[V.bank] || [];
       const subs = [...std, ...F.subjects.filter(x => !std.some(y => y.toLowerCase() === x.toLowerCase()))];
       if (!std.length) subs.sort((a, b) => (SUBJ_ORDER.indexOf(a.toLowerCase()) + 1 || 99) - (SUBJ_ORDER.indexOf(b.toLowerCase()) + 1 || 99) || a.localeCompare(b));
@@ -1348,7 +1400,8 @@
       tps.sort((a, b) => tOrder(a) - tOrder(b) || a.topic.localeCompare(b.topic));
       fill(topicSel, "All subtopics", tps.map(x => [x.topic, `${x.topic} (${x.n})`]), topicSel.value); topicSel.hidden = !tps.length;
       fill(paper, "All imported papers", (F.papers || []).map(x => [x, x]), paper.value); paper.hidden = jee || !(F.papers || []).length;
-      fill(yr, "Any year", F.years.map(y => [y, y]), yr.value); yr.hidden = !jee || V.pyq !== "1";
+      fill(yr, "Any year", F.years.map(y => [y, y]), yr.value); yr.hidden = !jee || V.pyq !== "1" || pm;
+      chap.hidden = pm; if (pm) topicSel.hidden = true;
       matching = r.matching;
       ids.length = 0; ids.push(...r.rows.map(x => x.id));
       count.textContent = matching ? `${matching} question${matching === 1 ? "" : "s"} · showing ${page * n + 1}–${page * n + r.rows.length}` : "";
@@ -1360,7 +1413,7 @@
           G.total > G.rows.length ? h("a", { href: "#/templates" }, "Question generator page") : null),
         G.rows.map(t => genCard(t))) : null;
       if (G) count.textContent += `${count.textContent ? " · " : ""}${G.total} generator${G.total === 1 ? "" : "s"}`;
-      show(list, genPart, ...(r.rows.length ? r.rows.map((x, i) => questionCard(x, page * n + i + 1, ids)) : G ? [] : [h("p", { class: "empty" }, emptyMsg)]));
+      show(list, genPart, ...(r.rows.length ? r.rows.map((x, i) => questionCard(x, pm && x.pqno ? x.pqno : page * n + i + 1, ids)) : G ? [] : [h("p", { class: "empty" }, emptyMsg)]));
       drawPager(pager); drawPager(pagerTop);
       if (keepPage === true) list.scrollIntoView({ block: "start", behavior: "smooth" });
     }
@@ -1375,8 +1428,8 @@
         h("button", { class: "btn ghost", type: "button", onclick: () => wordBox(matching, params(), [BANK_TABS.find(b => b[0] === V.bank)[1], V.subject && nice(V.subject), V.chapter && V.chapter !== "__none" ? V.chapter : ""].filter(Boolean).join(" · ")) }, "Download Word"),
         h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
       tabsBox,
-      h("div", { class: "card bank-card" }, h("div", { class: "row", style: "align-items:center" }, pyqBox, paper), subjBox,
-        h("div", { class: "row" }, chap, topicSel, yr, typ, dif), h("div", { class: "row", style: "align-items:center" }, q, count, h("span", { class: "shrink" }, size)), pagerTop, list, pager));
+      h("div", { class: "card bank-card" }, h("div", { class: "row", style: "align-items:center" }, pyqBox, viewSeg, paper), paperHead, subjBox,
+        (filterRow.append(chap, topicSel, yr, typ, dif), filterRow), (searchRow.append(q, count, h("span", { class: "shrink" }, size)), searchRow), papersBox, pagerTop, list, pager));
     load(false);
   }, ["central"]);
 
@@ -1566,13 +1619,15 @@
     return card;
   }
   // one question shown in full in the bank list
+  const paperLabel = x => `${x.exam} ${x.year} · ${x.paper}${x.pqno ? ` · Q${x.pqno}` : ""}`;
   function questionCard(x, no, ids, actions) {
     const sol = x.solution ? h("details", { class: "qc-sol" }, h("summary", {}, "Solution")) : null;
     if (sol) sol.addEventListener("toggle", () => { if (sol.open && sol.children.length === 1) { sol.append(x.fmt === "html" ? richNode(x.solution) : h("div", { style: "white-space:pre-wrap" }, x.solution)); renderMath(sol); } });
     return h("article", { class: "qc" },
       h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `${no}.`),
         h("span", { class: "small muted qc-meta" }, [x.chapter, x.topic, x.qstyle === "paragraph" ? "Paragraph" : x.qstyle === "matrix" ? "Match the column" : "", QT[x.qtype]].filter(Boolean).join(" · ")),
-        lvPill(x.difficulty), x.neet ? h("span", { class: "pill neet" }, "NEET") : null, x.source ? h("span", { class: "pill navy" }, x.source) : x.exam ? h("span", { class: "pill" }, x.exam) : null),
+        lvPill(x.difficulty), x.neet ? h("span", { class: "pill neet" }, "NEET") : null, x.paper ? h("span", { class: "pill navy" }, paperLabel(x)) : x.source ? h("span", { class: "pill navy" }, x.source) : x.exam ? h("span", { class: "pill" }, x.exam) : null),
+      x.pnote ? h("p", { class: "yp-fix small" }, h("b", {}, "Corrected: "), x.pnote) : null,
       x.fmt === "html" ? richNode(splitOptions(x).stem) : x.text ? h("div", { style: "white-space:pre-wrap" }, x.text) : null,
       x.image ? h("img", { src: x.image, alt: `Question ${x.id}`, style: "max-width:100%;border-radius:4px" }) : null,
       tryIt(x),
@@ -1602,8 +1657,9 @@
         h("div", { class: "qv-head" }, h("b", {}, `Question ${q.id}`),
           h("span", { class: "small muted" }, i >= 0 ? `${i + 1} of ${ids.length}` : ""),
           h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: () => closeFn() }, "✕")),
-        h("div", { class: "chips" }, [q.exam, q.chapter, q.topic, QT[q.qtype]].filter(Boolean).map(t => h("span", { class: "chip" }, t)),
-          lvPill(q.difficulty), q.neet ? h("span", { class: "pill neet" }, "NEET") : null, q.source ? h("span", { class: "pill navy" }, q.source) : null),
+        h("div", { class: "chips" }, [q.paper ? "" : q.exam, q.chapter, q.topic, QT[q.qtype]].filter(Boolean).map(t => h("span", { class: "chip" }, t)),
+          lvPill(q.difficulty), q.neet ? h("span", { class: "pill neet" }, "NEET") : null, q.paper ? h("span", { class: "pill navy" }, paperLabel(q)) : q.source ? h("span", { class: "pill navy" }, q.source) : null),
+        q.pnote ? h("p", { class: "yp-fix small" }, h("b", {}, "Corrected: "), q.pnote) : null,
         q.fmt === "html" ? richNode(splitOptions(q).stem) : q.text ? h("div", { style: "white-space:pre-wrap" }, q.text) : null,
         q.image ? h("img", { src: q.image, alt: `Question ${q.id}`, style: "max-width:100%;border-radius:4px" }) : null,
         tryIt(q),
@@ -1785,6 +1841,13 @@
     if (out.qtype === "single" && !/^[A-D]$/.test(out.answer)) probs.push(out.answer ? `answer "${out.answer}" should be one letter A–D` : "no answer");
     if (out.qtype === "multi" && !/^[A-D]{1,4}$/.test(out.answer)) probs.push("answer should be letters like AC");
     if ((out.qtype === "integer" || out.qtype === "decimal") && !/^-?\d+(\.\d+)?(:-?\d+(\.\d+)?)?$/.test(out.answer)) probs.push(out.answer ? `answer "${out.answer}" should be a number` : "no answer");
+    // a past-paper question: exam, year, paper and its number in the paper
+    if (out.paper) {
+      if (!/^(19|20)\d\d$/.test(String(out.year || "").trim())) probs.push("a paper needs its year, like 2026");
+      if (!/^\d{1,3}$/.test(String(out.pqno || "").trim())) probs.push("a paper needs the question's number in it");
+      if (!out.exam) probs.push("a paper needs its exam (JEE Main or JEE Advanced)");
+    }
+    if (out.qstyle && !["paragraph", "matrix"].includes(out.qstyle)) delete out.qstyle;
     out.problems = probs;
     return out;
   }
@@ -1792,7 +1855,7 @@
   function parseBulkText(src) {
     const lines = String(src || "").replace(/\r/g, "").split("\n");
     const START = /^\s*(?:Q(?:uestion)?\s*\.?\s*(\d+)\s*[.):-]?|(\d+)\s*[.)])\s*(.*)$/i;
-    const FIELD = /^\s*(answer|ans|key|solution|sol|explanation|diagram|image|figure|fig|chapter|subtopic|topic|type|level|difficulty|subject|exam|neet)\s*[:\-–]\s*(.*)$/i;
+    const FIELD = /^\s*(answer|ans|key|solution|sol|explanation|diagram|image|figure|fig|chapter|subtopic|topic|type|level|difficulty|subject|exam|neet|year|paper|note)\s*[:\-–]\s*(.*)$/i;
     const FIELD2 = /^\s*(answer|ans|sol|solution)\s*[.)]?\s+(\S.*)$/i;   // "Ans. (B)", "Sol. Using ..."
     const OPT = /^\s*\(?([A-Da-d])\s*[).]\s*(.*)$/;
     const out = []; let cur = null, where = "text";
@@ -1812,7 +1875,7 @@
         if (/^(answer|ans|key)$/.test(k)) { cur.answer = v; where = "answer"; }
         else if (/^(solution|sol|explanation)$/.test(k)) { cur.solution = v; where = "solution"; }
         else if (/^(diagram|image|figure|fig)$/.test(k)) { cur.diagram = v; where = "meta"; }
-        else { cur[{ level: "difficulty", subtopic: "topic" }[k] || k] = v; where = "meta"; }
+        else { cur[{ level: "difficulty", subtopic: "topic", note: "pnote" }[k] || k] = v; if (k === "paper" && cur.no) cur.pqno = cur.no; where = "meta"; }
         continue;
       }
       if (where === "solution") { cur.solution += (cur.solution ? "\n" : "") + line; continue; }
@@ -1839,7 +1902,8 @@
     const pick = (r, ...names) => { for (const [k, v] of Object.entries(r)) if (names.includes(key(k))) return v == null ? "" : String(v); return ""; };
     return rows.map((r, i) => ({ no: String(i + 2), text: pick(r, "question", "questiontext", "q"), options: ["a", "b", "c", "d"].map(L => pick(r, "option" + L, "opt" + L, L)),
       answer: pick(r, "answer", "ans", "key", "correctanswer"), solution: pick(r, "solution", "sol", "explanation"), diagram: pick(r, "diagram", "image", "figure", "picture"),
-      subject: pick(r, "subject"), chapter: pick(r, "chapter"), topic: pick(r, "topic", "subtopic"), type: pick(r, "type", "questiontype"), difficulty: pick(r, "level", "difficulty"), exam: pick(r, "exam"), neet: pick(r, "neet") }))
+      subject: pick(r, "subject"), chapter: pick(r, "chapter"), topic: pick(r, "topic", "subtopic"), type: pick(r, "type", "questiontype"), difficulty: pick(r, "level", "difficulty"), exam: pick(r, "exam"), neet: pick(r, "neet"),
+      year: pick(r, "year"), paper: pick(r, "paper", "shift"), pqno: pick(r, "paperqno", "qno", "questionno", "papernumber"), pnote: pick(r, "note", "correction", "correctionnote"), qstyle: pick(r, "style") }))
       .filter(q => q.text || q.options.some(Boolean) || q.answer);
   }
   // ================================================================ question templates
@@ -2743,7 +2807,7 @@ Chapter: Newton's Laws of Motion` });
       ", then ", h("code", { class: "no-math" }, "Answer: B"), ". Optional lines: ", h("code", { class: "no-math" }, "Solution:"), ", ", h("code", { class: "no-math" }, "Diagram: file.png"), ", ", h("code", { class: "no-math" }, "Chapter:"), ", ", h("code", { class: "no-math" }, "Subtopic:"), ", ", h("code", { class: "no-math" }, "Level: 1 to 5"), ", ", h("code", { class: "no-math" }, "NEET: yes"),
       ". Numerical questions have no options; their answer is a number. Maths in LaTeX between ", h("code", { class: "no-math" }, "\\( … \\)"), ". You can write in Word in this pattern and paste it all here."),
       texBar(() => pasteBox), pasteBox);
-    const sheetPane = h("div", { hidden: true }, h("p", { class: "small" }, "One question per row. Columns: Subject, Chapter, Subtopic, Type, Level (1 to 5), Exam, NEET (yes or empty), Question, Option A, Option B, Option C, Option D, Answer, Solution, Diagram. Empty cells use the common details above."),
+    const sheetPane = h("div", { hidden: true }, h("p", { class: "small" }, "One question per row. Columns: Subject, Chapter, Subtopic, Type, Level (1 to 5), Exam, NEET (yes or empty), Question, Option A, Option B, Option C, Option D, Answer, Solution, Diagram. Empty cells use the common details above. For a whole past paper add Year, Paper (e.g. 22 Jan Shift 1 or Paper 1), Q no (its number in the paper) and Note (what was corrected, if anything)."),
       h("div", { class: "row" }, h("button", { class: "btn ghost small", type: "button", onclick: async () => {
         try { await need("xlsx"); } catch (x) { toast(x.message); return; }
         const XL = window.XLSX, ws = XL.utils.aoa_to_sheet([["Subject", "Chapter", "Subtopic", "Type", "Level", "Exam", "NEET", "Question", "Option A", "Option B", "Option C", "Option D", "Answer", "Solution", "Diagram"],
@@ -2791,7 +2855,8 @@ Chapter: Newton's Laws of Motion` });
         h("div", { class: "head" }, h("div", {}, h("h2", {}, `${items.length} question${items.length === 1 ? "" : "s"} read`),
           h("p", { class: bad.length ? "err small" : "small muted", style: "margin:0" }, bad.length ? `${bad.length} need fixing (marked red). Fix them in the box above and check again.` : "All look fine. Check the maths and pictures below, then save.")), save),
         h("div", { class: "bk-list" }, items.map((q, i) => h("div", { class: "bk-item" + (q.problems.length ? " bad" : "") },
-          h("div", { class: "bk-meta small" }, h("b", {}, mode === "text" ? `Q${q.no || i + 1}` : mode === "word" ? `Question ${i + 1}` : `Row ${q.no}`), ` · ${QT[q.qtype]} · ${q.subject}${q.chapter ? " · " + q.chapter : ""}${q.topic ? " · " + q.topic : ""} · ${lvLabel(q.difficulty)}${q.neet ? " · NEET" : ""}`),
+          h("div", { class: "bk-meta small" }, h("b", {}, mode === "text" ? `Q${q.no || i + 1}` : mode === "word" ? `Question ${i + 1}` : `Row ${q.no}`), ` · ${QT[q.qtype]} · ${q.subject}${q.chapter ? " · " + q.chapter : ""}${q.topic ? " · " + q.topic : ""} · ${lvLabel(q.difficulty)}${q.neet ? " · NEET" : ""}${q.paper ? ` · ${q.exam} ${q.year} ${q.paper} Q${q.pqno}` : ""}`),
+          q.pnote ? h("p", { class: "yp-fix small" }, h("b", {}, "Corrected: "), q.pnote) : null,
           q.warnings && q.warnings.length ? h("p", { class: "small", style: "margin:4px 0;color:var(--warn,#b7791f)" }, "Note: " + q.warnings.join("; ") + ". It will still be saved; you can add it to the chapter list later.") : null,
           q.problems.length ? h("p", { class: "err small", style: "margin:4px 0" }, "⚠ " + q.problems.join("; ")) : null,
           q.text ? (q.fmt === "html" ? richNode(q.text) : h("div", { style: "white-space:pre-wrap" }, q.text)) : null,
@@ -2810,6 +2875,7 @@ Chapter: Newton's Laws of Motion` });
           for (const q of items.slice(i, i + 25)) {
             const f = q.diagram ? pics.get(String(q.diagram).trim().toLowerCase()) : null;
             chunk.push({ row: q.no, subject: q.subject, chapter: q.chapter, topic: q.topic, qtype: q.qtype, difficulty: q.difficulty, exam: q.exam, bank: q.bank, neet: q.neet ? 1 : 0,
+              year: q.year || null, paper: q.paper || "", pqno: q.pqno || null, pnote: q.pnote || "", qstyle: q.qstyle || "",
               text: q.text, options: q.options, answer: q.answer, solution: q.solution, fmt: q.fmt || "", image: f ? await shrinkImage(f) : "" });
           }
           const r = await POST("/api/questions/upload", { questions: chunk });
@@ -2869,7 +2935,8 @@ Chapter: Newton's Laws of Motion` });
   route(/^\/tests\/(new|\d+)\/edit$|^\/tests\/(new)$/, async (view, a, b) => {
     const id = a || b, isNew = id === "new";
     await structure(true);
-    const t = isNew ? { code: "", name: "", test_date: new Date().toISOString().slice(0, 10), sheet: "JM", batch_ids: [] } : await GET(`/api/tests/${id}`);
+    const fromPaper = isNew ? pendingPaper : null; pendingPaper = null;
+    const t = isNew ? { code: "", name: fromPaper ? fromPaper.title : "", test_date: new Date().toISOString().slice(0, 10), sheet: fromPaper ? fromPaper.sheet : "JM", batch_ids: [] } : await GET(`/api/tests/${id}`);
     const code = h("input", { id: "t-code", value: t.code, maxlength: 16, class: "mono", placeholder: "e.g. WT12" });
     const name = h("input", { id: "t-name", value: t.name, maxlength: 100, placeholder: "e.g. Weekly Test 12" });
     const date = h("input", { id: "t-date", type: "date", value: t.test_date });
@@ -2958,7 +3025,8 @@ Chapter: Newton's Laws of Motion` });
     sheet.addEventListener("change", () => { if (!t.duration) dur.value = DEF_MIN[sheet.value] || 180; });
     mode.onchange = syncMode; syncMode();
     const err = h("p", { class: "err small" });
-    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: isNew ? "#/tests" : `#/tests/${id}` }, "‹ Back"), h("h1", {}, isNew ? "New test" : "Edit test"))),
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: isNew ? "#/tests" : `#/tests/${id}` }, "‹ Back"), h("h1", {}, isNew ? (fromPaper ? "New test from a past paper" : "New test") : "Edit test"))),
+      fromPaper ? h("div", { class: "card yp-note" }, h("b", {}, fromPaper.title), ` · ${fromPaper.n} questions go in, in the paper's order, with the answer key. The paper pattern is set to match; keep it as it is.`) : null,
       h("form", { class: "card", onsubmit: async e => {
         e.preventDefault(); err.textContent = "";
         let sheetId = sheet.value;
@@ -2968,7 +3036,9 @@ Chapter: Newton's Laws of Motion` });
         }
         const body = { code: code.value, name: name.value, test_date: date.value, sheet: sheetId, batch_ids: [...chosen],
           mode: mode.value, duration: +dur.value, max_exits: +exitsSel.value, opens_at: opens.value ? new Date(opens.value).getTime() : null, closes_at: closes.value ? new Date(closes.value).getTime() : null };
-        try { const r = isNew ? await POST("/api/tests", body) : await PUT(`/api/tests/${id}`, body); location.hash = isNew ? `#/tests/${r.id}/questions` : `#/tests/${id}`; }
+        try { const r = isNew ? await POST("/api/tests", body) : await PUT(`/api/tests/${id}`, body);
+          if (isNew && fromPaper) { try { const f = await PUT(`/api/tests/${r.id}/past-paper`, { paper: fromPaper.key }); toast(`${f.linked} questions of ${fromPaper.title} put in`); } catch (x) { toast(`Test made, but the paper's questions couldn't be put in: ${x.message}`); } }
+          location.hash = isNew ? `#/tests/${r.id}/questions` : `#/tests/${id}`; }
         catch (x) { err.textContent = x.message; }
       } }, h("div", { class: "row" }, field("Test code", code, "Short, printed in the QR of every sheet"), field("Test name", name), field("Date", date)),
         field("Paper pattern", sheet, "Sets the sections, question types and marking scheme (also the OMR sheet design)."), patInfo, customBox,

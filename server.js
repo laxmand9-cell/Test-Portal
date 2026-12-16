@@ -571,7 +571,7 @@ function paperOf(b) {
 // columns written when a question is added or changed
 const QCOLS = ["subject", "chapter", "topic", "qtype", "difficulty", "text", "image", "options", "answer", "solution", "fmt", "source", "exam", "bank", "qstyle", "neet", "year", "paper", "pqno", "pnote"];
 const insertQuestion = (q, userId) => insert(`INSERT INTO questions (${QCOLS.join(", ")}, created_by) VALUES (${QCOLS.map(() => "?").join(",")},?)`, ...QCOLS.map(c => q[c]), userId);
-// where a question is stored: Botany/Zoology/Biology in the NEET bank; the JEE Advanced and NEET tabs are filters over the JEE Main bank
+// where a question is stored: Botany/Zoology/Biology in the NEET bank; JEE Advanced questions are in the Main + Adv bank ("main"); the NEET tab is a filter over it
 function bankFor(bank, subject) {
   if (isBio(subject)) return "neet";
   if (bank === "adv" || bank === "neet") return "main";
@@ -670,6 +670,9 @@ app.get("/api/questions", auth, admin, wrap(async req => {
   const bkw = bankWhere(req.query.bank); if (bkw) { bw.push(bkw.w); ba.push(...bkw.a); }
   if (req.query.pyq === "1") bw.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
   if (req.query.pyq === "0") bw.push("(year IS NULL AND COALESCE(exam,'') = '')");
+  // past-year questions of one exam (JEE Main / JEE Advanced): the lists follow that exam; the exam counts do not
+  const BX = bw.join(" AND "), bxa = ba.slice();
+  if (req.query.pyq === "1" && ["JEE Main", "JEE Advanced"].includes(req.query.exam)) { bw.push("exam=?"); ba.push(req.query.exam); }
   const B = bw.join(" AND ");
   const facets = { subjects: (await qa(`SELECT subject, COUNT(*) AS n FROM questions WHERE ${B} GROUP BY subject ORDER BY subject`, ...ba)).map(r => r.subject),
                    subject_counts: Object.fromEntries((await qa(`SELECT subject, COUNT(*) AS n FROM questions WHERE ${B} GROUP BY subject`, ...ba)).map(r => [r.subject, Number(r.n)])),
@@ -680,6 +683,7 @@ app.get("/api/questions", auth, admin, wrap(async req => {
                    years: (await qa(`SELECT DISTINCT year FROM questions WHERE ${B} AND year IS NOT NULL ORDER BY year DESC`, ...ba)).map(r => r.year),
                    exams: (await qa(`SELECT DISTINCT exam FROM questions WHERE ${B} AND exam != '' ORDER BY exam`, ...ba)).map(r => r.exam), levels: QLEVELS, level_names: SYL.LEVEL_NAMES,
                    banks: await bankCounts(),
+                   exam_counts: Object.fromEntries((await qa(`SELECT exam, COUNT(*) AS n FROM questions WHERE ${BX} AND exam != '' GROUP BY exam`, ...bxa)).map(r => [r.exam, Number(r.n)])),
                    pyq_counts: bkw ? await q1(`SELECT SUM(CASE WHEN year IS NOT NULL OR COALESCE(exam,'') != '' THEN 1 ELSE 0 END) AS pyq,
                      SUM(CASE WHEN year IS NULL AND COALESCE(exam,'') = '' THEN 1 ELSE 0 END) AS practice FROM questions WHERE ${bkw.w} AND COALESCE(hidden,0)=0 AND tpl_id IS NULL`, ...bkw.a) : null };
   const gens = req.query.gens === "1" && offset === 0 ? await bankGenerators(req.query) : null;

@@ -1176,12 +1176,14 @@
   // one-or-more-correct and paragraph questions are JEE Advanced: never below level 4
   const lvFix = (l, qtype, qstyle) => ((qtype === "multi" || qstyle === "paragraph") && QLEVELS.indexOf(lvOf(l)) < 3 ? "L4" : lvOf(l));
   const LV_RULE = "One-or-more-correct and paragraph questions are always level 4 or 5.";
-  // ---- question bank: JEE Main bank / JEE Advanced bank (past-year or practice → subject → chapter) and the Portal bank (imported papers, own questions)
-  // tabs: JEE Advanced (level 4-5 of the JEE Main bank) and NEET (NEET-tagged Physics/Chemistry + the Botany/Zoology bank) are views, not separate stores
-  const BANK_TABS = [["main", "JEE Main bank"], ["adv", "JEE Advanced"], ["eapcet", "EAPCET bank"], ["neet", "NEET"], ["portal", "Portal bank"]];
+  // ---- question bank: one JEE Main + Advanced bank (past-year or practice → subject → chapter), EAPCET, NEET and the Portal bank (imported papers, own questions)
+  // Past-year questions of the Main + Adv bank are split by exam (JEE Main / JEE Advanced), each by chapter or paper by paper.
+  // NEET (NEET-tagged Physics/Chemistry + the Botany/Zoology bank) is a view, not a separate store
+  const BANK_TABS = [["main", "JEE Main + Adv bank"], ["eapcet", "EAPCET bank"], ["neet", "NEET"], ["portal", "Portal bank"]];
+  const PYQ_EXAMS = ["JEE Main", "JEE Advanced"];
   const BANK_TAB_NOTE = { adv: "level 4 and 5", neet: "tagged + Biology" };
   // where a question is kept
-  const STORE_TABS = [["main", "JEE Main bank (Physics, Chemistry, Maths)"], ["neet", "NEET bank (Botany, Zoology)"], ["eapcet", "EAPCET bank"], ["portal", "Portal bank"]];
+  const STORE_TABS = [["main", "JEE Main + Adv bank (Physics, Chemistry, Maths)"], ["neet", "NEET bank (Botany, Zoology)"], ["eapcet", "EAPCET bank"], ["portal", "Portal bank"]];
   const storeOf = (bank, subject) => (/^(botany|zoology|biology)$/i.test(subject || "") ? "neet" : bank === "adv" || bank === "neet" ? "main" : bank || "portal");
   const canNeet = subject => /^(physics|chemistry)$/i.test(String(subject || "").trim());
   // the chapter and subtopic list (kept on the server; changed on the Chapters & subtopics page)
@@ -1205,7 +1207,7 @@
   const BANK_SUBJECTS = { main: ["Physics", "Chemistry", "Mathematics"], adv: ["Physics", "Chemistry", "Mathematics"], eapcet: ["Mathematics", "Physics", "Chemistry"],
     neet: ["Physics", "Chemistry", "Botany", "Zoology"], portal: [] };
   const SUBJ_ORDER = ["physics", "chemistry", "mathematics", "maths", "biology", "botany", "zoology"];
-  const bankView = { bank: "main", pyq: "1", subject: "", chapter: "", view: "chapter", ppaper: "" };
+  const bankView = { bank: "main", pyq: "1", pexam: "JEE Main", subject: "", chapter: "", view: "chapter", ppaper: "" };
   let pendingPaper = null;   // a past paper chosen for "Make a test", picked up by the new-test form
   // ---- Word downloads: question bank (filtered questions) and question papers
   async function wordTools() {
@@ -1272,17 +1274,19 @@
 
   route(/^\/bank$/, async view => {
     const V = bankView;
+    if (V.bank === "adv") V.bank = "main";   // the separate JEE Advanced tab is gone: its questions are in the Main + Adv bank
+    if (!PYQ_EXAMS.includes(V.pexam)) V.pexam = "JEE Main";
     const chap = h("select", { id: "qb-chapter", "aria-label": "Chapter" });
     const topicSel = h("select", { id: "qb-topic", "aria-label": "Subtopic", hidden: true });
     const yr = h("select", { id: "qb-year", "aria-label": "Year" });
     const paper = h("select", { id: "qb-paper", "aria-label": "Imported paper" });
     const typ = h("select", { id: "qb-type", "aria-label": "Question type" });
     let typBank = null;
-    const fillTypes = () => { // JEE Main, EAPCET and NEET have no "one or more correct"; JEE Advanced adds paragraph and match the column
+    const fillTypes = () => { // EAPCET and NEET have no "one or more correct"; the Main + Adv bank also has paragraph and match the column
       if (typBank === V.bank) return; typBank = V.bank;
       const keep = typ.value;
-      const list = [["", "All types"], ...Object.entries(QT).filter(([k]) => k !== "multi" || V.bank === "adv" || V.bank === "portal"),
-        ...(V.bank === "adv" ? [["style:paragraph", "Paragraph"], ["style:matrix", "Match the column"]] : [])];
+      const list = [["", "All types"], ...Object.entries(QT).filter(([k]) => k !== "multi" || V.bank === "main" || V.bank === "portal"),
+        ...(V.bank === "main" ? [["style:paragraph", "Paragraph"], ["style:matrix", "Match the column"]] : [])];
       typ.replaceChildren(...list.map(([k, v]) => h("option", { value: k, selected: k === keep }, v)));
       if (typ.value !== keep) typ.value = "";
     };
@@ -1291,11 +1295,13 @@
     const q = h("input", { id: "qb-q", placeholder: "Search words, chapter or exam", "aria-label": "Search" });
     const tabsBox = h("div", { class: "bank-tabs", role: "tablist" }), pyqBox = h("div", { class: "seg" }), subjBox = h("div", { class: "subj-pills" });
     const viewSeg = h("div", { class: "seg", role: "group", "aria-label": "Past-year questions by chapter or by paper" });
+    const examSeg = h("div", { class: "seg", role: "group", "aria-label": "Past-year questions of JEE Main or JEE Advanced" });
     const papersBox = h("div", { class: "yp-list", hidden: true }), paperHead = h("div", { class: "yp-head", hidden: true });
     const filterRow = h("div", { class: "row" }), searchRow = h("div", { class: "row", style: "align-items:center" });
     // year-wise papers: only for JEE Main and JEE Advanced past-year questions
-    const paperMode = () => (V.bank === "main" || V.bank === "adv") && V.pyq === "1" && V.view === "paper";
-    const paperExam = () => (V.bank === "adv" ? "JEE Advanced" : "JEE Main");
+    const jeePyq = () => V.bank === "main" && V.pyq === "1";
+    const paperMode = () => jeePyq() && V.view === "paper";
+    const paperExam = () => V.pexam;
     const list = h("div", { class: "qlist" }), count = h("span", { class: "muted small" });
     const pager = h("div", { class: "pager" }), pagerTop = h("div", { class: "pager" });
     const ids = [];
@@ -1313,7 +1319,7 @@
       box.hidden = matching <= +size.value;
     }
     const pick = (k, v) => { V[k] = v; if (k === "bank") { V.subject = ""; V.chapter = ""; V.pyq = v === "portal" ? "" : "1"; paper.value = ""; yr.value = ""; V.ppaper = ""; }
-      if (k === "pyq") { V.subject = ""; V.chapter = ""; yr.value = ""; V.ppaper = ""; } if (k === "view") { V.ppaper = ""; V.subject = ""; V.chapter = ""; }
+      if (k === "pyq" || k === "pexam") { V.subject = ""; V.chapter = ""; yr.value = ""; V.ppaper = ""; } if (k === "view") { V.ppaper = ""; V.subject = ""; V.chapter = ""; }
       if (k === "ppaper") { V.subject = ""; typ.value = ""; dif.value = ""; q.value = ""; }
       if (k === "subject") V.chapter = ""; topicSel.value = ""; load(false); };
     async function load(keepPage) {
@@ -1329,18 +1335,21 @@
     }
     function params() {
       const jee = V.bank !== "portal";
-      return new URLSearchParams(Object.entries({ bank: V.bank, pyq: jee ? V.pyq : "", subject: V.subject, chapter: V.chapter, topic: V.chapter && V.chapter !== "__none" ? topicSel.value : "", qtype: typ.value.startsWith("style:") ? "" : typ.value, qstyle: typ.value.startsWith("style:") ? typ.value.slice(6) : "", difficulty: dif.value,
+      return new URLSearchParams(Object.entries({ bank: V.bank, pyq: jee ? V.pyq : "", subject: V.subject, chapter: V.chapter, topic: V.chapter && V.chapter !== "__none" ? topicSel.value : "", qtype: typ.value.startsWith("style:") ? "" : typ.value, qstyle: typ.value.startsWith("style:") ? typ.value.slice(6) : "", difficulty: dif.value, exam: jeePyq() ? V.pexam : "",
         year: jee && V.pyq === "1" && !paperMode() ? yr.value : "", paper: jee ? "" : paper.value, q: q.value.trim(), pyqpaper: paperMode() ? V.ppaper : "" }).filter(([, v]) => v));
     }
-    function drawViewSeg() {
-      viewSeg.hidden = !((V.bank === "main" || V.bank === "adv") && V.pyq === "1");
+    function drawViewSeg(F) {
+      const ec = (F && F.exam_counts) || {};
+      examSeg.hidden = !jeePyq();
+      examSeg.replaceChildren(...PYQ_EXAMS.map(x => h("button", { type: "button", class: V.pexam === x ? "on" : "", "aria-pressed": String(V.pexam === x), onclick: () => pick("pexam", x) }, x, h("small", {}, ` ${ec[x] || 0}`))));
+      viewSeg.hidden = !jeePyq();
       viewSeg.replaceChildren(...[["chapter", "By chapter"], ["paper", "By paper (year-wise)"]].map(([v, t]) =>
         h("button", { type: "button", class: V.view === v ? "on" : "", "aria-pressed": String(V.view === v), onclick: () => pick("view", v) }, t)));
     }
     // ---- the list of papers, year by year
     async function loadPapers() {
       let r; try { r = await GET("/api/past-papers?exam=" + encodeURIComponent(paperExam())); } catch (x) { toast(x.message); return; }
-      const F = (await GET("/api/questions?" + new URLSearchParams({ bank: V.bank, pyq: "1", limit: 1 }))).facets;
+      const F = (await GET("/api/questions?" + new URLSearchParams({ bank: V.bank, pyq: "1", exam: V.pexam, limit: 1 }))).facets;
       drawTabsAndSeg(F);
       filterRow.hidden = true; searchRow.hidden = true; subjBox.hidden = true; paperHead.hidden = true; list.hidden = true; pager.hidden = true; pagerTop.hidden = true;
       papersBox.hidden = false;
@@ -1376,7 +1385,7 @@
       pyqBox.hidden = !jee;
       pyqBox.replaceChildren(...[["1", "PYQ", pc.pyq], ["0", "Non-PYQ", pc.practice], ["", "All", (pc.pyq || 0) + (pc.practice || 0)]].map(([v, t, c]) =>
         h("button", { type: "button", class: V.pyq === v ? "on" : "", "aria-pressed": String(V.pyq === v), onclick: () => pick("pyq", v) }, t, h("small", {}, ` ${c || 0}`))));
-      drawViewSeg();
+      drawViewSeg(F);
     }
     function drawLoaded(r, F, n, keepPage) {
       const jee = V.bank !== "portal", pm = paperMode();
@@ -1405,7 +1414,7 @@
       matching = r.matching;
       ids.length = 0; ids.push(...r.rows.map(x => x.id));
       count.textContent = matching ? `${matching} question${matching === 1 ? "" : "s"} · showing ${page * n + 1}–${page * n + r.rows.length}` : "";
-      const emptyMsg = !((F.banks || {})[V.bank]) ? (V.bank === "adv" ? "No level 4 or 5 questions in the JEE Main bank yet." : V.bank === "neet" ? "No NEET questions yet: Physics and Chemistry questions with the NEET tag, and Botany and Zoology questions, show here." : V.bank === "eapcet" ? "The EAPCET bank is empty for now." : V.bank === "portal" ? "No questions here yet. Questions from papers you import (a test's Questions tab → Import from PDF) and questions you add yourself appear here." : "This bank is empty.") : "No questions match these filters.";
+      const emptyMsg = !((F.banks || {})[V.bank]) ? (V.bank === "neet" ? "No NEET questions yet: Physics and Chemistry questions with the NEET tag, and Botany and Zoology questions, show here." : V.bank === "eapcet" ? "The EAPCET bank is empty for now." : V.bank === "portal" ? "No questions here yet. Questions from papers you import (a test's Questions tab → Import from PDF) and questions you add yourself appear here." : "This bank is empty.") : "No questions match these filters.";
       // generators first: each is one entry that makes new numbers every time it is used
       const G = r.gens && r.gens.rows.length ? r.gens : null;
       const genPart = G ? h("section", { class: "gen-list" }, h("h3", { class: "small", style: "margin:0" }, `${G.total} question generator${G.total === 1 ? "" : "s"} here`,
@@ -1428,7 +1437,7 @@
         h("button", { class: "btn ghost", type: "button", onclick: () => wordBox(matching, params(), [BANK_TABS.find(b => b[0] === V.bank)[1], V.subject && nice(V.subject), V.chapter && V.chapter !== "__none" ? V.chapter : ""].filter(Boolean).join(" · ")) }, "Download Word"),
         h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
       tabsBox,
-      h("div", { class: "card bank-card" }, h("div", { class: "row", style: "align-items:center" }, pyqBox, viewSeg, paper), paperHead, subjBox,
+      h("div", { class: "card bank-card" }, h("div", { class: "row", style: "align-items:center" }, pyqBox, examSeg, viewSeg, paper), paperHead, subjBox,
         (filterRow.append(chap, topicSel, yr, typ, dif), filterRow), (searchRow.append(q, count, h("span", { class: "shrink" }, size)), searchRow), papersBox, pagerTop, list, pager));
     load(false);
   }, ["central"]);
@@ -3958,7 +3967,7 @@ Chapter: Newton's Laws of Motion` });
       const share = h("select", { "aria-label": "Generator share", onchange: e => { st.gen_share = Number(e.target.value); } },
         [10, 20, 30, 40, 50, 60, 70, 80, 90].map(v => h("option", { value: v, selected: v === st.gen_share }, `${v}% from generators`)));
       const bankSel = h("select", { "aria-label": "Question bank", onchange: async e => { st.bank = e.target.value; await refetch(); } },
-        [["", "All banks"], ["main", "JEE Main"], ["adv", "JEE Advanced"], ["eapcet", "EAPCET"], ["neet", "NEET"], ["portal", "Portal bank"]].map(([v, l]) => h("option", { value: v, selected: v === st.bank }, l)));
+        [["", "All banks"], ["main", "JEE Main + Adv"], ["adv", "JEE Advanced (level 4 and 5)"], ["eapcet", "EAPCET"], ["neet", "NEET"], ["portal", "Portal bank"]].map(([v, l]) => h("option", { value: v, selected: v === st.bank }, l)));
       const pyqSel = h("select", { "aria-label": "Past-year questions", onchange: async e => { st.pyq = e.target.value; await refetch(); } },
         [["", "Past-year and practice"], ["1", "Past-year only"], ["0", "Practice only"]].map(([v, l]) => h("option", { value: v, selected: v === st.pyq }, l)));
       const skip = h("input", { type: "checkbox", checked: st.skip_used, onchange: e => (st.skip_used = e.target.checked) });

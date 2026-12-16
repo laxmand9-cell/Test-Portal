@@ -2957,7 +2957,7 @@ Chapter: Newton's Laws of Motion` });
     draw();
   }, ["central", "zone", "campus"]);
 
-  const SHEETS = [["JM", "JEE Main · full (75)"], ["JMP", "JEE Main · physics (25)"], ["RJM", "Classic JEE Main (75)"], ["JA", "JEE Advanced · full (51)"], ["JAP", "JEE Advanced · physics (17)"],
+  const SHEETS = [["JM", "JEE Main · full (75)"], ["JM90", "JEE Main 2021-24 · full (90)"], ["JMP", "JEE Main · physics (25)"], ["RJM", "Classic JEE Main (75)"], ["JA", "JEE Advanced · full (51)"], ["JAP", "JEE Advanced · physics (17)"],
     ["NEET", "NEET · full (180)"], ["NEETP", "NEET · physics (45)"], ["R180", "Classic EAPCET (180, options 1–4)"], ["DR30", "Formula drill (30)"]];
   route(/^\/tests\/(new|\d+)\/edit$|^\/tests\/(new)$/, async (view, a, b) => {
     const id = a || b, isNew = id === "new";
@@ -3035,7 +3035,7 @@ Chapter: Newton's Laws of Motion` });
     }
     sheet.addEventListener("change", drawPat); drawPat();
     const chosen = new Set(t.batch_ids);
-    const DEF_MIN = { JM: 180, RJM: 180, JA: 180, NEET: 200, R180: 180, JMP: 60, JAP: 60, NEETP: 60, DR30: 30 };
+    const DEF_MIN = { JM: 180, JM90: 180, RJM: 180, JA: 180, NEET: 200, R180: 180, JMP: 60, JAP: 60, NEETP: 60, DR30: 30 };
     const mode = h("select", { id: "t-mode" }, [["omr", "On OMR sheets (paper)"], ["cbt", "Online (computer-based, NTA style)"], ["both", "Both: online and on OMR sheets"]].map(([v, l]) => h("option", { value: v, selected: (t.mode || "omr") === v }, l)));
     const dur = h("input", { id: "t-duration", type: "number", min: 5, max: 600, value: t.duration || DEF_MIN[t.sheet] || 180, style: "max-width:140px" });
     const localDT = ms => { if (!ms) return ""; const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
@@ -3429,7 +3429,7 @@ Chapter: Newton's Laws of Motion` });
     const hours = T.duration % 60 ? `${T.duration} minutes` : `${T.duration / 60} hour${T.duration === 60 ? "" : "s"}`;
     const nice = s => s.charAt(0) + s.slice(1).toLowerCase();
     const ans = (s, a) => (a == null || a === "" ? "—" : s.options === "1234" && /^[A-D]+$/.test(a) ? [...a].map(c => "ABCD".indexOf(c) + 1).join(", ") : s.qtype === "multi" ? [...a].join(", ") : a);
-    const markLine = s => `${s.qtype === "single" ? "Single correct" : s.qtype === "multi" ? "One or more correct" : s.qtype === "integer" ? "Integer answer" : "Numerical answer"} · +${s.marks.correct} correct${s.marks.wrong ? `, −${Math.abs(s.marks.wrong)} wrong` : ", no negative marks"}`;
+    const markLine = s => `${s.qtype === "single" ? "Single correct" : s.qtype === "multi" ? "One or more correct" : s.qtype === "integer" ? "Integer answer" : "Numerical answer"} · +${s.marks.correct} correct${s.marks.wrong ? `, −${Math.abs(s.marks.wrong)} wrong` : ", no negative marks"}${s.attempt ? ` · answer any ${s.attempt} of ${s.count}` : ""}`;
     // put the four options of a question side by side when they are short
     function tidyOptions(box) {
       const ps = [...box.children];
@@ -4480,7 +4480,7 @@ Chapter: Newton's Laws of Motion` });
   function reportView(view, rep, back) {
     const cap = x => (x ? x[0] + x.slice(1).toLowerCase() : "");
     const pct = rep.max ? Math.round((rep.total / rep.max) * 100) : 0;
-    const RES = { correct: ["Right", "ok"], bonus: ["Bonus", "ok"], partial: ["Partly right", "warn"], wrong: ["Wrong", "bad"], blank: ["Not answered", ""], dropped: ["Dropped", ""], nokey: ["No key", ""], badkey: ["—", ""] };
+    const RES = { correct: ["Right", "ok"], bonus: ["Bonus", "ok"], partial: ["Partly right", "warn"], wrong: ["Wrong", "bad"], blank: ["Not answered", ""], dropped: ["Dropped", ""], extra: ["Not counted (over the limit)", ""], nokey: ["No key", ""], badkey: ["—", ""] };
     const D = rep.detail;
     const isRight = d => d.result === "correct" || d.result === "bonus";
     const missed = d => d.result === "wrong" || d.result === "blank" || d.result === "partial";

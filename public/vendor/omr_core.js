@@ -31,6 +31,11 @@
     return [section(`${s} - Section A (single correct)`, s, "single", 20, { correct: 4, wrong: -1 }),
             section(`${s} - Section B (numerical, integer)`, s, "integer", 5, { correct: 4, wrong: -1 })];
   }
+  // JEE Main 2021-2024: 20 single correct + 10 numerical per subject, of which any 5 are answered (the first 5 marked count)
+  function jeeMain90Subject(s) {
+    return [section(`${s} - Section A (single correct)`, s, "single", 20, { correct: 4, wrong: -1 }),
+            Object.assign(section(`${s} - Section B (numerical, any 5 of 10)`, s, "integer", 10, { correct: 4, wrong: -1 }), { attempt: 5 })];
+  }
   function advSubject(s) {
     return [section(`${s} - Sec 1 (single correct)`, s, "single", 4, { correct: 3, wrong: -1 }),
             section(`${s} - Sec 2 (one or more correct)`, s, "multi", 3, { correct: 4, wrong: -2, partial: true }),
@@ -77,6 +82,7 @@
   }
   const PRESETS = {
     JM: { id: "JM", title: "JEE MAIN TEST", sections: PCM.flatMap(jeeMainSubject) },
+    JM90: { id: "JM90", title: "JEE MAIN (90 QUESTIONS)", sections: PCM.flatMap(jeeMain90Subject) },
     JMP: { id: "JMP", title: "JEE MAIN - PHYSICS TEST", sections: jeeMainSubject("PHYSICS") },
     NEET: { id: "NEET", title: "NEET - FULL TEST", sections: ["PHYSICS", "CHEMISTRY", "BOTANY", "ZOOLOGY"].map(s => section(s, s, "single", 45)) },
     NEETP: { id: "NEETP", title: "NEET - PHYSICS TEST", sections: [section("PHYSICS", "PHYSICS", "single", 45)] },
@@ -707,9 +713,14 @@
       const key = keys[r.paper] || keys["*"] || {};
       const subj = {}, cnt = { correct: 0, partial: 0, wrong: 0, blank: 0 }, detail = [];
       let total = 0;
+      const tried = new Map();   // sections where only some questions may be answered: how many answers counted so far
       for (const { qno, sec } of questionIndex(layout)) {
         const marked = r.answers[qno] || "";
-        const [result, sc] = markOne(sec.qtype, sec.marks, marked, key[qno] || "", sec.options);
+        let [result, sc] = markOne(sec.qtype, sec.marks, marked, key[qno] || "", sec.options);
+        if (sec.attempt && marked) {
+          const n = (tried.get(sec) || 0) + 1; tried.set(sec, n);
+          if (n > sec.attempt) { result = "extra"; sc = 0; }   // answered more than allowed: only the first ones count
+        }
         total += sc; subj[sec.subject] = (subj[sec.subject] || 0) + sc;
         if (result in cnt) cnt[result]++;
         detail.push({ q: qno, subject: sec.subject, type: sec.qtype, marked, key: key[qno] || "", result, marks: sc });

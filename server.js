@@ -698,8 +698,8 @@ function paperSortKey(p) {   // "22 Jan Shift 1" -> 0122.1 ; "Paper 2" -> 2
   return md * 10 + (sh ? Number(sh[1]) : 0);
 }
 // the OMR / online sheet a whole paper fits: JEE Main (75 questions) or that year's JEE Advanced paper
-function paperSheet(exam, year, paper) {
-  if (exam === "JEE Main") return "JM";
+function paperSheet(exam, year, paper, count) {
+  if (exam === "JEE Main") return (count > 75 || (year >= 2021 && year <= 2024)) ? "JM90" : "JM";   // 2021-24 papers: 30 per subject
   const n = (/paper\s*(\d)/i.exec(paper) || [])[1];
   const id = n ? `A${String(year).slice(2)}P${n}` : "";
   return id && OMR.getLayout(id) ? id : "";
@@ -716,7 +716,7 @@ app.get("/api/past-papers", auth, admin, wrap(async req => {
     p.n += Number(r.n); p.last = Math.max(p.last, Number(r.last) || 0); p.fixed += Number(r.fixed) || 0; p.subjects[r.subject] = Number(r.n);
     map.set(k, p);
   }
-  const papers = [...map.values()].map(p => Object.assign(p, { sheet: paperSheet(p.exam, p.year, p.paper) }))
+  const papers = [...map.values()].map(p => Object.assign(p, { sheet: paperSheet(p.exam, p.year, p.paper, p.n) }))
     .sort((a, b) => b.year - a.year || paperSortKey(a.paper) - paperSortKey(b.paper) || a.paper.localeCompare(b.paper));
   return { papers };
 }));
@@ -1055,7 +1055,7 @@ async function saveTest(req, id) {
   });
 }
 // online (CBT) settings: mode omr | cbt | both, duration in minutes, window as epoch ms
-const DEFAULT_MIN = { JM: 180, RJM: 180, JA: 180, NEET: 200, R180: 180, JMP: 60, JAP: 60, NEETP: 60, DR30: 30 };
+const DEFAULT_MIN = { JM: 180, JM90: 180, RJM: 180, JA: 180, NEET: 200, R180: 180, JMP: 60, JAP: 60, NEETP: 60, DR30: 30 };
 async function saveCbt(id, b, sheet) {
   const mode = ["omr", "cbt", "both"].includes(b.mode) ? b.mode : "omr";
   const duration = Math.min(600, Math.max(5, Math.round(Number(b.duration) || DEFAULT_MIN[sheet] || 180)));
@@ -1243,7 +1243,7 @@ app.get("/api/tests/:id/analysis", auth, admin, wrap(async req => {
   };
   const perQ = {};
   for (const s of mine) for (const d of s.detail) {
-    if (d.result === "nokey") continue;
+    if (d.result === "nokey" || d.result === "extra") continue;
     const p = (perQ[d.q] = perQ[d.q] || { q: d.q, subject: d.subject, n: 0, right: 0, blank: 0 });
     p.n++; if (d.result === "correct" || d.result === "bonus") p.right++; if (d.result === "blank") p.blank++;
   }
@@ -2214,7 +2214,7 @@ app.get("/api/tests/:id/repeat", auth, admin, wrap(async req => {
     for (const x of scored) {
       if (!bids.has(x.batch_id) || !inScope(scope, x.campus_id)) continue;
       for (const d of x.detail) {
-        const qid = links.get(d.q); if (!qid || d.result === "nokey") continue;
+        const qid = links.get(d.q); if (!qid || d.result === "nokey" || d.result === "extra") continue;
         const c = stat.get(qid) || { n: 0, right: 0, wrong: 0, blank: 0, partial: 0, papers: new Set(), date: "" };
         c.n++; if (d.result === "wrong") c.wrong++; else if (d.result === "blank") c.blank++; else if (d.result === "partial") c.partial++; else c.right++;
         c.papers.add(`${p.code} Q${d.q}`); c.date = p.test_date || c.date; stat.set(qid, c);
@@ -2557,7 +2557,7 @@ async function myQuestions(studentId) {
     const fullOf = Object.fromEntries(OMR.questionIndex(layoutOf(t)).map(x => [x.qno, x.sec.marks.correct]));
     for (const d of me.detail) {
       const q = linked.get(d.q);
-      if (!q || !q.chapter || ["dropped", "nokey", "badkey"].includes(d.result)) continue;
+      if (!q || !q.chapter || ["dropped", "nokey", "badkey", "extra"].includes(d.result)) continue;
       out.push({ qid: q.id, subject: q.subject, chapter: q.chapter, topic: q.topic || "", result: d.result, marks: d.marks || 0, full: fullOf[d.q] || 0, test_id: t.id, date: t.test_date });
     }
   }
@@ -3025,7 +3025,7 @@ async function genEvents(studentIds, published) {
       const s = { student_id: r.student_id, detail: markOne(t, r.answers).detail };
       for (const d of s.detail) {
         const q = linked.get(d.q);
-        if (!q || ["dropped", "nokey", "badkey"].includes(d.result)) continue;
+        if (!q || ["dropped", "nokey", "badkey", "extra"].includes(d.result)) continue;
         out.push({ student_id: Number(s.student_id), tpl_id: q.tpl_id, ok: okRes(d.result), at, origin: `t${t.id}.${d.q}`, vals: q.tpl_vals || "", form: Number(q.tpl_form) || 0 });
       }
     }

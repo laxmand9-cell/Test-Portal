@@ -1,0 +1,202 @@
+[
+ {
+  "year": 2026,
+  "paper": "23 Jan Shift 1",
+  "pqno": 27,
+  "field": "solution",
+  "find": "\n(In the original paper no option was 800, and NTA dropped the question; option A has been corrected to 800.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "23 Jan Shift 2",
+  "pqno": 30,
+  "field": "solution",
+  "find": "\n(NTA dropped this question because the original options did not contain this value; option D here has been set to the correct value.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "23 Jan Shift 2",
+  "pqno": 42,
+  "field": "solution",
+  "find": "\n(The original question left out 'with constant velocity', and NTA dropped it; the phrase has been added.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "24 Jan Shift 1",
+  "pqno": 46,
+  "field": "solution",
+  "find": "\n(NTA's key gives 210 N, which assumes friction of $20\\ \\text{N}$ between $A$ and $B$; that would need $A$ to slide on $B$, which it does not.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "28 Jan Shift 1",
+  "pqno": 21,
+  "field": "solution",
+  "find": "\n(As printed in the exam, $\\overrightarrow{PS}=\\hat i-7\\hat j+2\\hat k$, which is impossible since the $\\hat k$-component must be $\\tfrac12$; NTA dropped the question.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "28 Jan Shift 1",
+  "pqno": 61,
+  "field": "solution",
+  "find": " (as in the official key)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "28 Jan Shift 2",
+  "pqno": 35,
+  "field": "solution",
+  "find": " (NTA key: Voltage.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "28 Jan Shift 2",
+  "pqno": 71,
+  "field": "solution",
+  "find": "\n(Corrected question: in the exam the first potential was written as $E^\\circ_{HSnO_2^-|Sn(OH)_6^{2-}}=-0.9$ V with a Sn(s) electrode. Taken as the oxidation potential of $HSnO_2^-$ it gives $pOH=-54.4$, which is impossible, so Aakash marked it bonus. NTA kept the question with answer 78, which is what the reduction-potential reading above gives.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "4 Apr Shift 1",
+  "pqno": 36,
+  "field": "solution",
+  "find": "\n(The paper's phrase about attaining the same pressure is not needed; the key uses the stated initial volumes.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "4 Apr Shift 1",
+  "pqno": 45,
+  "field": "solution",
+  "find": " (For a transverse wave along $\\hat i-\\hat k$, the $E_x$ term in option A must be zero; the key accepts A.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "4 Apr Shift 1",
+  "pqno": 50,
+  "field": "solution",
+  "find": "\n(The original paper also gave $L=10$ mH, $C=0.1\\ \\mu$F and $f=70$ Hz, which give reactances that do not match this power factor, so those values are removed.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "4 Apr Shift 1",
+  "pqno": 73,
+  "field": "solution",
+  "find": "\n(The paper printed the molar masses as O: 80 and Cl: 108; they are Br and Ag.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "5 Apr Shift 1",
+  "pqno": 30,
+  "field": "solution",
+  "find": "\n(The original paper pulled a free 10 kg wedge with 24 N. Then the block pushes back on the wedge and the time is about 1.89 s, which matches no option; the key's 2 s needs a wedge acceleration of 2 m/s$^2$, as used here.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "5 Apr Shift 1",
+  "pqno": 72,
+  "field": "solution",
+  "find": "\n[Corrected question: the original gave $\\mathrm{BaSO_4}=231$ g mol$^{-1}$, which gives $41.56$; NTA accepted $41$ or $42$. With the true value $233$ and nearest integer the answer is $41$.]",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "5 Apr Shift 2",
+  "pqno": 26,
+  "field": "solution",
+  "find": "\n(The paper printed item III as $\\sqrt{K^2L^2c^3/Gh}$, which is not a temperature; it is written here as the Planck temperature. The answer is unchanged.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "6 Apr Shift 1",
+  "pqno": 50,
+  "field": "solution",
+  "find": "\n(The original question did not say the gas was ideal or whether the bulk modulus stays constant, and NTA accepted both 600 and 989. It is reworded here so that only 989 is correct.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "6 Apr Shift 1",
+  "pqno": 52,
+  "field": "solution",
+  "find": "\n(The paper printed $\\mathrm{He^-}$; it is written here as $\\mathrm{He^+}$.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "6 Apr Shift 1",
+  "pqno": 58,
+  "field": "solution",
+  "find": "\n(The paper printed an undefined factor $a^2$ in option A's denominator; it is removed here.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "6 Apr Shift 2",
+  "pqno": 29,
+  "field": "solution",
+  "find": "\n(The paper printed work done by the body; the net work done on the body is 1250 J, which is the official answer.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "6 Apr Shift 2",
+  "pqno": 54,
+  "field": "solution",
+  "find": "\n(The paper printed III as $-p_{\\text{ext}}(V_1-V_2)$; the sign is corrected here.)",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "8 Apr Shift 2",
+  "pqno": 26,
+  "field": "solution",
+  "find": "\nCorrection: the printed question called a length unit equal to a speed; it now says the distance light travels in 1 s.",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "8 Apr Shift 2",
+  "pqno": 35,
+  "field": "solution",
+  "find": "\nCorrection: as printed, the question did not say how the work is to be found, and its numbers do not satisfy $PV=nRT$ ($nR\\Delta T=9.96$ J, not 1 J). NTA accepted two options for one Physics question of this shift. The wording now fixes the method; the answer stays 25.9 J.",
+  "repl": ""
+ },
+ {
+  "year": 2026,
+  "paper": "22 Jan Shift 1",
+  "pqno": 47,
+  "field": "solution",
+  "find": "The paper gives no length, so (as NTA's key does) take $10^4$ as the number of turns per metre, $n=10^4\\ \\text{m}^{-1}$.",
+  "repl": "The coil is $1\\ \\text{m}$ long, so the number of turns per metre is $n=10^4\\ \\text{m}^{-1}$."
+ },
+ {
+  "year": 2026,
+  "paper": "22 Jan Shift 1",
+  "pqno": 47,
+  "field": "text",
+  "find": "Inductance of a coil with $10^{4}$ turns",
+  "repl": "Inductance of a $1\\ \\text{m}$ long coil with $10^{4}$ turns"
+ },
+ {
+  "year": 2026,
+  "paper": "6 Apr Shift 2",
+  "pqno": 45,
+  "field": "solution",
+  "find": "As printed, both 2000 and 4000 fit, and NTA accepted two options. With the word minimum, the answer is $2000$ Å.",
+  "repl": "The minimum path difference is $2000$ Å."
+ }
+]

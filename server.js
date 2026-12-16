@@ -3346,6 +3346,15 @@ async function namesFromList() {
     await run("INSERT INTO settings (key, value) VALUES ('migr.chapter-names-1', ?)", String(Date.now()));
   }
   // older questions kept their picture inside the question row; move each into the images table once
+  // past papers: the owner asked for no correction notes; clear them and take the correction remarks out of solutions (one time)
+  if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.pyq-notes-off-1'"))) {
+    await run("UPDATE questions SET pnote='' WHERE COALESCE(pnote,'') != ''");
+    for (const e of require("./pyq-notes-off-1.json")) {
+      const col = e.field === "text" ? "text" : "solution";
+      await run(`UPDATE questions SET ${col}=REPLACE(${col}, ?, ?) WHERE year=? AND paper=? AND pqno=? AND exam='JEE Main' AND tpl_id IS NULL`, e.find, e.repl, e.year, e.paper, e.pqno);
+    }
+    await run("INSERT INTO settings (key, value) VALUES ('migr.pyq-notes-off-1', ?)", String(Date.now()));
+  }
   if (!(await q1("SELECT 1 AS x FROM settings WHERE key='migr.qimg-1'"))) {
     for (const r of await qa("SELECT id, image FROM questions WHERE image LIKE 'data:image/%'")) {
       try { const link = await saveImage(r.image); await run("UPDATE questions SET image=? WHERE id=?", link, r.id); } catch (e) { /* gif or broken: leave as is */ }

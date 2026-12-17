@@ -301,7 +301,7 @@ body.print-mode .view { max-width: 900px; }
 .pp-instr { border: .6pt solid #000; padding: 1.6mm 3mm; font-size: .9em; margin-bottom: 3mm; }
 .pp-instr ol { margin: .6mm 0 0; padding-left: 5mm; } .pp-instr li { margin: .2mm 0; }
 .pp-out.cols2 .pp-cols { column-count: 2; column-gap: 7mm; column-rule: .5pt solid #777; }
-.pp-sec { column-span: all; break-after: avoid; page-break-after: avoid; font: 700 .95em Arial, sans-serif; text-transform: none; letter-spacing: 0; color: #000; background: #eee; border: .6pt solid #000; padding: 1mm 2mm; margin: 2mm 0 2mm; }
+.pp-sec { break-after: avoid; page-break-after: avoid; font: 700 .95em Arial, sans-serif; text-transform: none; letter-spacing: 0; color: #000; background: #eee; border: .6pt solid #000; padding: 1mm 2mm; margin: 2mm 0 2mm; }
 .pp-sec span { font-weight: 400; font-size: .92em; }
 .pp-q { display: grid; grid-template-columns: 7mm minmax(0, 1fr); break-inside: avoid; page-break-inside: avoid; margin: 0 0 2.6mm; }
 .pp-q.missing { color: #666; font-style: italic; }
@@ -310,8 +310,13 @@ body.print-mode .view { max-width: 900px; }
 .pp-body .rich p { margin: 0 0 1.2mm; } .pp-body .rich img.qf { max-width: 100% !important; height: auto; display: block; margin: 1mm 0; }
 .pp-body .katex { font-size: 1.05em; } .pp-body .katex-display { margin: .8mm 0; overflow: visible; }
 .pp-src { font: italic .78em Arial, sans-serif; color: #333; display: block; }
-.pp-opts { display: grid; gap: .6mm 3mm; margin-top: .6mm; } .pp-opts p { margin: 0 !important; }
-.pp-opts.c2 { grid-template-columns: 1fr 1fr; } .pp-opts.c4 { grid-template-columns: repeat(4, 1fr); }
+.pp-opts { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6mm 3mm; margin-top: .6mm; } .pp-opts p { margin: 0 !important; min-width: 0; }
+.pp-opts.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pp-opts.c4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+/* wide tables and structures are shrunk to their column (fitWide in app.js) */
+.pp-body table { max-width: 100%; }
+/* measuring happens at the printed page's size, whatever the screen */
+.pp-out.pp-measure .pp-page { width: 210mm; max-width: none; padding: 12mm 10mm; }
+.pp-out.pp-measure.cols2 .pp-cols { column-count: 2; } .pp-out.pp-measure .katex-mathml { display: none !important; }
 .pp-ans { font: 700 .92em Arial, sans-serif; margin-bottom: .6mm; }
 .pp-key { display: grid; grid-template-columns: repeat(10, 1fr); border-top: .6pt solid #000; border-left: .6pt solid #000; margin-top: 4mm; font-family: Arial, sans-serif; }
 .pp-kc { display: grid; grid-template-columns: 2.2em 1fr; border-right: .6pt solid #000; border-bottom: .6pt solid #000; font-size: .95em; }

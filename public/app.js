@@ -3424,10 +3424,12 @@ function drawPrint(view, papers, S, back) {
             : h("div", { class: "pp-instr" }, h("b", {}, "Instructions"), h("ol", {},
               ...idx.map(([s, a, b]) => h("li", {}, `${qRange(a, b)} (${s.name}): ${markLine(s)}.`)),
               ...extra.map(x => h("li", {}, x)))));
-        const cols = h("div", { class: "pp-cols" });
+        // each section is its own two-column block under its heading (a heading spanning the columns makes Chrome leave whole pages empty)
+        const blocks = [];
         idx.forEach(([s, a, b]) => {
           const ml = markLine(s);
-          if (idx.length > 1 || !mat) cols.append(h("h3", { class: "pp-sec" }, `${s.name}`, h("span", {}, ` · ${qRange(a, b)}${ml && ml !== s.name ? " · " + ml : ""}`)));
+          if (idx.length > 1 || !mat) blocks.push(h("h3", { class: "pp-sec" }, `${s.name}`, h("span", {}, ` · ${qRange(a, b)}${ml && ml !== s.name ? " · " + ml : ""}`)));
+          const cols = h("div", { class: "pp-cols" }); blocks.push(cols);
           for (let n = a; n <= b; n++) {
             const qq = byNo[n];
             if (!qq || qq.missing) { cols.append(h("div", { class: "pp-q missing" }, h("b", { class: "pp-no" }, `${n}.`), mat ? " This question was removed from the bank." : " Question not picked yet.")); continue; }
@@ -3439,7 +3441,7 @@ function drawPrint(view, papers, S, back) {
               (qq.qtype === "single" || qq.qtype === "multi") && (qq.options || []).some(Boolean) ? h("div", { class: "pp-opts c2" }, qq.options.map((o, k) => h("p", {}, `(${s.options === "1234" ? k + 1 : "ABCD"[k]}) ${o}`))) : null)));
           }
         });
-        doc.append(cols, h("p", { class: "pp-end" }, mat ? "— End —" : "— End of question paper —"));
+        doc.append(...blocks, h("p", { class: "pp-end" }, mat ? "— End —" : "— End of question paper —"));
         return doc;
       }
       function keyDoc() {
@@ -3448,16 +3450,17 @@ function drawPrint(view, papers, S, back) {
         return h("section", { class: "pp-page pp-break" }, head("Answer key"), h("div", { class: "pp-key" }, cells));
       }
       function solDoc() {
-        const cols = h("div", { class: "pp-cols" }); let q = 1;
+        const blocks = []; let q = 1;
         P.sections.forEach(s => {
-          if (idx.length > 1 || !mat) cols.append(h("h3", { class: "pp-sec" }, s.name));
+          if (idx.length > 1 || !mat) blocks.push(h("h3", { class: "pp-sec" }, s.name));
+          const cols = h("div", { class: "pp-cols" }); blocks.push(cols);
           for (let i = 0; i < s.count; i++, q++) {
             const qq = byNo[q];
             cols.append(h("div", { class: "pp-q" }, h("b", { class: "pp-no" }, `${q}.`), h("div", { class: "pp-body" }, h("div", { class: "pp-ans" }, `Answer: ${ans(s, T.answer_key[q], q)}`),
               qq && qq.solution ? (qq.fmt === "html" ? richNode(qq.solution) : h("div", { style: "white-space:pre-wrap" }, qq.solution)) : h("p", { class: "muted" }, "No solution in the bank."))));
           }
         });
-        return h("section", { class: "pp-page pp-break" }, head("Solutions"), cols);
+        return h("section", { class: "pp-page pp-break" }, head("Solutions"), ...blocks);
       }
       // the same paper as an editable Word file: what is ticked above (paper, answer key, solutions)
       async function word(btn) {
@@ -3531,8 +3534,47 @@ function drawPrint(view, papers, S, back) {
       out.className = `pp-out cols${opt.cols}`; out.style.fontSize = opt.size + "pt";
       const docs = all.flatMap(x => x.docs());
       if (docs[0]) docs[0].classList.remove("pp-break");
-      show(out, docs.length ? docs : h("p", { class: "empty" }, "Tick what to print above."));
+      out.replaceChildren(...(docs.length ? docs : [h("p", { class: "empty" }, "Tick what to print above.")]));
+      const n = ++draw.n;
+      renderMath(out).then(() => { if (n === draw.n) fitWide(out); });
+      out.querySelectorAll("img").forEach(im => { if (!im.complete) im.addEventListener("load", () => { if (n === draw.n) fitWide(out); }, { once: true }); });
       pageStyle.textContent = `@page { size: A4; margin: 11mm 10mm 13mm; @top-center { content: ""; } @bottom-center { content: "${foot}"; font: 8pt Arial, sans-serif; color: #444; } }`;
+    }
+    draw.n = 0;
+    // Wide tables, structures and long maths would run into the next column: shrink each to its own column's width,
+    // measured at the printed page's size. Options side by side that would get too small go one to a row first.
+    async function fitWide(root) {
+      try { await document.fonts.ready; } catch (e) { /* measure with what is loaded */ }
+      const MIN = 0.66;
+      const natural = el => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect().width; };
+      const WIDE = ".pp-body .katex-display, .pp-body table, .pp-body .katex:not(.katex-display .katex)";
+      const roomOf = el => el.classList.contains("katex-display") || el.parentElement.closest(".pp-opts") === el.parentElement ? el.clientWidth
+        : (el.parentElement.closest("p, li, td, div") || el.parentElement).clientWidth;
+      const targets = () => [...root.querySelectorAll(WIDE + ", .pp-opts > *")];
+      // shrinking is done with the font size (maths and tables are sized in em), which page breaks handle well
+      const isInline = el => el.classList.contains("katex") && !el.parentElement.closest(".katex-display");
+      const setScale = (el, z) => { el.style.fontSize = z == null ? "" : `${(isInline(el) ? 1.05 : 1) * z}em`; el.dataset.fit = z == null ? "" : z; };
+      root.classList.add("pp-measure");
+      try {
+        targets().forEach(el => { if (el.dataset.fit) setScale(el, null); });
+        // options side by side that would get too small go one or two to a row first
+        for (const g of root.querySelectorAll(".pp-opts.c2, .pp-opts.c4")) {
+          const tight = () => [...g.children].some(c => c.clientWidth > 0 && c.clientWidth / natural(c) < MIN);
+          if (g.classList.contains("c4") && tight()) g.className = "pp-opts c2";
+          if (tight()) g.className = "pp-opts c1";
+        }
+        // then shrink what still overflows, innermost first so an option holding a structure is measured after the structure fits
+        for (const sel of [WIDE, ".pp-opts > *"]) {
+          for (const el of root.querySelectorAll(sel)) {
+            let z = 1;
+            for (let i = 0; i < 4; i++) {
+              const room = roomOf(el), w = natural(el);
+              if (!(room > 0 && w > room + 1)) break;
+              z = Math.max(0.5, Math.floor(z * room / w * 1000) / 1000 - 0.005); setScale(el, z);
+            }
+          }
+        }
+      } finally { root.classList.remove("pp-measure"); }
     }
     const sel = (id, label, vals, k) => h("label", { class: "pp-opt" }, label, h("select", { id, onchange: e => { opt[k] = e.target.value; keep(); draw(); } }, vals.map(([v, t]) => h("option", { value: v, selected: opt[k] === v }, t))));
     const chk = (id, label, k) => h("label", { class: "pp-opt" }, h("input", { id, type: "checkbox", checked: !!opt[k], onchange: e => { opt[k] = e.target.checked; keep(); draw(); } }), label);

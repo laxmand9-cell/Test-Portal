@@ -3372,7 +3372,7 @@ Chapter: Newton's Laws of Motion` });
           h("label", { class: "pp-opt" }, "Show", topSel), chk("showQ", "Show questions"), chk("names", "Show student names"),
           h("button", { class: "btn gold", type: "button", onclick: () => window.print() }, "Print / Save as PDF")),
         h("p", { class: "small muted", style: "margin:0" }, "Each subject prints on its own pages. Use it for paper discussion right after the exam.", " ", note)),
-      h("style", {}, `@page { size: A4; margin: 11mm 10mm 13mm; @bottom-center { content: "${t.code.replace(/"/g, "")} · Paper discussion · Page " counter(page) " of " counter(pages); font: 8pt Arial, sans-serif; color: #444; } }`),
+      h("style", {}, `@page { size: A4; margin: 11mm 10mm 13mm; @top-center { content: ""; } @bottom-center { content: "${t.code.replace(/"/g, "")} · Paper discussion · Page " counter(page) " of " counter(pages); font: 8pt Arial, sans-serif; color: #444; } }`),
       out);
     await load();
   }, ["central", "zone", "campus"]);
@@ -3532,7 +3532,7 @@ function drawPrint(view, papers, S, back) {
       const docs = all.flatMap(x => x.docs());
       if (docs[0]) docs[0].classList.remove("pp-break");
       show(out, docs.length ? docs : h("p", { class: "empty" }, "Tick what to print above."));
-      pageStyle.textContent = `@page { size: A4; margin: 11mm 10mm 13mm; @bottom-center { content: "${foot}"; font: 8pt Arial, sans-serif; color: #444; } }`;
+      pageStyle.textContent = `@page { size: A4; margin: 11mm 10mm 13mm; @top-center { content: ""; } @bottom-center { content: "${foot}"; font: 8pt Arial, sans-serif; color: #444; } }`;
     }
     const sel = (id, label, vals, k) => h("label", { class: "pp-opt" }, label, h("select", { id, onchange: e => { opt[k] = e.target.value; keep(); draw(); } }, vals.map(([v, t]) => h("option", { value: v, selected: opt[k] === v }, t))));
     const chk = (id, label, k) => h("label", { class: "pp-opt" }, h("input", { id, type: "checkbox", checked: !!opt[k], onchange: e => { opt[k] = e.target.checked; keep(); draw(); } }), label);
@@ -3551,7 +3551,10 @@ function drawPrint(view, papers, S, back) {
         "In the print window choose A4, print on both sides, and turn off “Headers and footers”. ",
         state.me.role === "central" ? h("a", { href: "#/settings/paper" }, S.institute || S.logo ? "Change logo and heading" : "Add your logo and institute name") : null));
     document.body.classList.add("print-mode");
-    const leave = () => { document.body.classList.remove("print-mode"); window.removeEventListener("hashchange", leave); };
+    // the saved PDF is named after the sheet, not the portal
+    const oldTitle = document.title;
+    document.title = single ? `${single.T.code} ${single.T.name}`.trim() : `${papers.length} sheets`;
+    const leave = () => { document.body.classList.remove("print-mode"); document.title = oldTitle; window.removeEventListener("hashchange", leave); };
     window.addEventListener("hashchange", leave);
     show(view, pageStyle, bar, out);
     draw();

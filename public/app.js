@@ -543,6 +543,7 @@
     practice: '<path d="M14 4l6 6L9 21H3v-6z"/><path d="M12 6l6 6"/>',
     attendance: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/><path d="m8.5 14.5 2.5 2.5 4.5-5"/>',
     plan: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M7 13h4M7 17h7M14 13h3"/>',
+    material: '<path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6"/><path d="M9 13h7M9 17h5"/>',
     enquiry: '<path d="M4 4h16v12H8l-4 4z"/><path d="M8 9h8M8 12h5"/>',
     retry: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
     concepts: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5l2.2 2.2 4.3-4.4"/>',
@@ -588,7 +589,7 @@
     setMenu(false);
     loadBrand();
     const items = student ? [["#/my", "Results", "results"], ["#/practice", "Practice", "practice"], ["#/account", "Account", "account"]]
-      : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/attendance", "Attendance", "attendance"], ["#/plan", "Year plan", "plan"], ["#/students", "Students", "students"], ["#/enquiries", "Enquiries", "enquiry"],
+      : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/attendance", "Attendance", "attendance"], ["#/plan", "Year plan", "plan"], ["#/material", "Material & DPP", "material"], ["#/students", "Students", "students"], ["#/enquiries", "Enquiries", "enquiry"],
         ...(me.role === "central" ? [["#/bank", "Question bank", "bank"], ["#/structure", "Zones & batches", "structure"], ["#/admins", "Admins", "admins"]] : [["#/structure", "Campuses & batches", "structure"]]),
         ["#/account", "Account", "account"]];
     const isOn = href => "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href)) || (href === "#/dashboard" && (hash.startsWith("/readiness") || hash.startsWith("/practice-analysis"))) || (href === "#/practice" && hash.startsWith("/mistakes"));
@@ -3376,19 +3377,13 @@ Chapter: Newton's Laws of Motion` });
     await load();
   }, ["central", "zone", "campus"]);
 
-  route(/^\/print\/(\d+)$/, async (view, id) => {
-    const P = await GET(`/api/tests/${id}/paper`);
-    const S = P.settings, T = P.test;
+  // the printed paper: a test, one sheet of material (DPP, revision DPP, PYQ booklet) or several sheets printed together
+  const qRange = (a, b) => a === b ? `Q${a}` : `Q${a}–Q${b}`;
+function drawPrint(view, papers, S, back) {
     const pref = (() => { try { return JSON.parse(localStorage.getItem("tp-print") || "{}"); } catch (e) { return {}; } })();
     const opt = Object.assign({ cols: "2", size: "10.5", paper: true, key: false, sol: false, tags: false }, pref);
     const keep = () => { try { localStorage.setItem("tp-print", JSON.stringify(opt)); } catch (e) { /* off */ } };
-    const byNo = Object.fromEntries(P.questions.map(q => [q.qno, q]));
-    const total = P.sections.reduce((n, s) => n + s.count, 0), maxMarks = P.sections.reduce((n, s) => n + s.count * s.marks.correct, 0);
-    const missing = total - P.questions.length;
-    const hours = T.duration % 60 ? `${T.duration} minutes` : `${T.duration / 60} hour${T.duration === 60 ? "" : "s"}`;
-    const nice = s => s.charAt(0) + s.slice(1).toLowerCase();
-    const ans = (s, a) => (a == null || a === "" ? "—" : s.options === "1234" && /^[A-D]+$/.test(a) ? [...a].map(c => "ABCD".indexOf(c) + 1).join(", ") : s.qtype === "multi" ? [...a].join(", ") : a);
-    const markLine = s => `${s.qtype === "single" ? "Single correct" : s.qtype === "multi" ? "One or more correct" : s.qtype === "integer" ? "Integer answer" : "Numerical answer"} · +${s.marks.correct} correct${s.marks.wrong ? `, −${Math.abs(s.marks.wrong)} wrong` : ", no negative marks"}${s.attempt ? ` · answer any ${s.attempt} of ${s.count}` : ""}`;
+    const TYPE = { single: "Single correct", multi: "One or more correct", integer: "Integer answer", decimal: "Numerical answer" };
     // put the four options of a question side by side when they are short
     function tidyOptions(box) {
       const ps = [...box.children];
@@ -3402,132 +3397,157 @@ Chapter: Newton's Laws of Motion` });
         break;
       }
     }
-    function head(title) {
-      return h("header", { class: "pp-head" },
+    // everything one paper needs: its pages and its Word file
+    function one(P) {
+      const T = P.test, mat = !!P.kind, pyq = P.kind === "pyq";
+      const byNo = Object.fromEntries(P.questions.map(q => [q.qno, q]));
+      const total = P.sections.reduce((n, s) => n + s.count, 0);
+      const maxMarks = mat ? 0 : P.sections.reduce((n, s) => n + s.count * s.marks.correct, 0);
+      const missing = total - P.questions.filter(q => !q.missing).length;
+      const hours = !T.duration ? "" : T.duration % 60 ? `${T.duration} minutes` : `${T.duration / 60} hour${T.duration === 60 ? "" : "s"}`;
+      const qtOf = (s, n) => (byNo[n] && byNo[n].qtype) || s.qtype;
+      const ans = (s, a, n) => { const qt = qtOf(s, n); return a == null || a === "" ? "—" : s.options === "1234" && /^[A-D]+$/.test(a) ? [...a].map(c => "ABCD".indexOf(c) + 1).join(", ") : qt === "multi" ? [...a].join(", ") : String(a).replace(":", " to "); };
+      const markLine = s => mat ? (TYPE[s.qtype] || "") : `${TYPE[s.qtype] || "Numerical answer"} · +${s.marks.correct} correct${s.marks.wrong ? `, −${Math.abs(s.marks.wrong)} wrong` : ", no negative marks"}${s.attempt ? ` · answer any ${s.attempt} of ${s.count}` : ""}`;
+      const sub = T.date_label || (T.test_date ? fmtDate(T.test_date) : "");
+      const head = title => h("header", { class: "pp-head" },
         S.logo ? h("img", { class: "pp-logo", src: S.logo, alt: "" }) : null,
         h("div", { class: "pp-inst-name" }, h("div", { class: "pp-org" }, S.institute || "Your institute name"), S.tagline ? h("div", { class: "pp-tag" }, S.tagline) : null),
-        h("div", { class: "pp-test" }, h("b", {}, T.name), h("div", {}, `${T.code}${T.test_date ? " · " + fmtDate(T.test_date) : ""}`), title ? h("div", { class: "pp-doc" }, title) : null));
-    }
-    function paperDoc() {
-      const idx = []; let q = 1; P.sections.forEach(s => { idx.push([s, q, q + s.count - 1]); q += s.count; });
-      const extra = (S.instructions || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-      const doc = h("section", { class: "pp-page" }, head(""),
-        h("div", { class: "pp-meta" }, h("span", {}, h("b", {}, "Time: "), hours), h("span", {}, h("b", {}, "Maximum marks: "), maxMarks), h("span", {}, h("b", {}, "Questions: "), total)),
-        h("div", { class: "pp-cand" }, h("span", {}, "Name: ", h("i", {})), h("span", {}, "Roll No.: ", h("i", { class: "short" }))),
-        h("div", { class: "pp-instr" }, h("b", {}, "Instructions"), h("ol", {},
-          ...idx.map(([s, a, b]) => h("li", {}, `Q${a}–Q${b} (${s.name}): ${markLine(s)}.`)),
-          ...extra.map(x => h("li", {}, x)))));
-      const cols = h("div", { class: "pp-cols" });
-      idx.forEach(([s, a, b]) => {
-        cols.append(h("h3", { class: "pp-sec" }, `${s.name}`, h("span", {}, ` · Q${a}–Q${b} · ${markLine(s)}`)));
-        for (let n = a; n <= b; n++) {
-          const qq = byNo[n];
-          if (!qq) { cols.append(h("div", { class: "pp-q missing" }, h("b", { class: "pp-no" }, `${n}.`), " Question not picked yet.")); continue; }
-          const body = qq.fmt === "html" ? richNode(qq.text) : h("div", { style: "white-space:pre-wrap" }, qq.text || "");
-          if (qq.fmt === "html") tidyOptions(body);
-          cols.append(h("div", { class: "pp-q" }, h("b", { class: "pp-no" }, `${n}.`), h("div", { class: "pp-body" },
-            opt.tags && qq.source ? h("span", { class: "pp-src" }, `[${qq.source}]`) : null, body,
-            qq.image ? h("img", { src: qq.image, alt: "", class: "pp-img" }) : null,
-            (qq.qtype === "single" || qq.qtype === "multi") && qq.options.some(Boolean) ? h("div", { class: "pp-opts c2" }, qq.options.map((o, k) => h("p", {}, `(${s.options === "1234" ? k + 1 : "ABCD"[k]}) ${o}`))) : null)));
-        }
-      });
-      doc.append(cols, h("p", { class: "pp-end" }, "— End of question paper —"));
-      return doc;
-    }
-    function keyDoc() {
-      const cells = []; let q = 1;
-      P.sections.forEach(s => { for (let i = 0; i < s.count; i++, q++) cells.push(h("div", { class: "pp-kc" }, h("b", {}, q), h("span", {}, ans(s, T.answer_key[q])))); });
-      return h("section", { class: "pp-page pp-break" }, head("Answer key"), h("div", { class: "pp-key" }, cells));
-    }
-    function solDoc() {
-      const cols = h("div", { class: "pp-cols" }); let q = 1;
-      P.sections.forEach(s => {
-        cols.append(h("h3", { class: "pp-sec" }, s.name));
-        for (let i = 0; i < s.count; i++, q++) {
-          const qq = byNo[q];
-          cols.append(h("div", { class: "pp-q" }, h("b", { class: "pp-no" }, `${q}.`), h("div", { class: "pp-body" }, h("div", { class: "pp-ans" }, `Answer: ${ans(s, T.answer_key[q])}`),
-            qq && qq.solution ? (qq.fmt === "html" ? richNode(qq.solution) : h("div", { style: "white-space:pre-wrap" }, qq.solution)) : h("p", { class: "muted" }, "No solution in the bank."))));
-        }
-      });
-      return h("section", { class: "pp-page pp-break" }, head("Solutions"), cols);
-    }
-    // the same paper as an editable Word file: what is ticked above (paper, answer key, solutions)
-    async function paperWord(btn) {
-      if (!opt.paper && !opt.key && !opt.sol) { toast("Tick what to include first"); return; }
-      const label = btn.textContent; btn.disabled = true; btn.textContent = "Making Word file…";
-      try {
-        const W = await wordTools();
-        const top = () => { W.heading(S.institute || "Question paper", 30, true); if (S.tagline) W.line(S.tagline, { color: "555555" }, '<w:jc w:val="center"/>');
-          W.line(`${T.name}  ·  ${T.code}${T.test_date ? "  ·  " + fmtDate(T.test_date) : ""}`, { b: true }, '<w:jc w:val="center"/>'); };
-        const idx = []; let qn = 1; P.sections.forEach(s => { idx.push([s, qn, qn + s.count - 1]); qn += s.count; });
-        let started = false;
-        if (opt.paper) {
-          top(); started = true;
-          W.line(`Time: ${hours}     Maximum marks: ${maxMarks}     Questions: ${total}`, {}, '<w:jc w:val="center"/>');
-          W.line("Name: ______________________________     Roll No.: ______________", {}, '<w:spacing w:before="160" w:after="160"/>');
-          W.line("Instructions", { b: true });
-          idx.forEach(([s, a, b], i) => W.line(`${i + 1}. Q${a}–Q${b} (${s.name}): ${markLine(s)}.`, { sz: 20 }));
-          (S.instructions || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean).forEach((x, i) => W.line(`${idx.length + i + 1}. ${x}`, { sz: 20 }));
-          W.rule();
-          for (const [s, a, b] of idx) {
-            W.line(`${s.name}  ·  Q${a}–Q${b}  ·  ${markLine(s)}`, { b: true, sz: 24 }, '<w:shd w:val="clear" w:color="auto" w:fill="EEF1F6"/><w:spacing w:before="200" w:after="120"/>');
-            for (let n = a; n <= b; n++) {
-              btn.textContent = `Writing question ${n} of ${total}…`;
-              const qq = byNo[n];
-              if (!qq) { W.line(`${n}. Question not picked yet.`, { i: true, color: "999999" }); continue; }
-              await writeQuestion(W, qq, String(n), { letters: s.options === "1234" ? "1234" : "ABCD" });
+        h("div", { class: "pp-test" }, h("b", {}, T.name), h("div", {}, `${T.code}${sub ? " · " + sub : ""}`), title ? h("div", { class: "pp-doc" }, title) : null));
+      const idx = []; let q0 = 1; P.sections.forEach(s => { idx.push([s, q0, q0 + s.count - 1]); q0 += s.count; });
+      const tagOf = qq => (opt.tags || pyq) && qq.source ? h("span", { class: "pp-src" }, `[${qq.source}]`) : null;
+      function paperDoc() {
+        const extra = mat ? [] : (S.instructions || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+        const doc = h("section", { class: "pp-page pp-break" }, head(""),
+          h("div", { class: "pp-meta" }, hours ? h("span", {}, h("b", {}, "Time: "), hours) : null, mat ? null : h("span", {}, h("b", {}, "Maximum marks: "), maxMarks), h("span", {}, h("b", {}, "Questions: "), total)),
+          h("div", { class: "pp-cand" }, h("span", {}, "Name: ", h("i", {})), h("span", {}, mat ? "Batch: " : "Roll No.: ", h("i", { class: "short" }))),
+          mat ? (P.topics ? h("div", { class: "pp-topics" }, h("b", {}, "Topics: "), P.topics) : null)
+            : h("div", { class: "pp-instr" }, h("b", {}, "Instructions"), h("ol", {},
+              ...idx.map(([s, a, b]) => h("li", {}, `${qRange(a, b)} (${s.name}): ${markLine(s)}.`)),
+              ...extra.map(x => h("li", {}, x)))));
+        const cols = h("div", { class: "pp-cols" });
+        idx.forEach(([s, a, b]) => {
+          const ml = markLine(s);
+          if (idx.length > 1 || !mat) cols.append(h("h3", { class: "pp-sec" }, `${s.name}`, h("span", {}, ` · ${qRange(a, b)}${ml && ml !== s.name ? " · " + ml : ""}`)));
+          for (let n = a; n <= b; n++) {
+            const qq = byNo[n];
+            if (!qq || qq.missing) { cols.append(h("div", { class: "pp-q missing" }, h("b", { class: "pp-no" }, `${n}.`), mat ? " This question was removed from the bank." : " Question not picked yet.")); continue; }
+            const body = qq.fmt === "html" ? richNode(qq.text) : h("div", { style: "white-space:pre-wrap" }, qq.text || "");
+            if (qq.fmt === "html") tidyOptions(body);
+            cols.append(h("div", { class: "pp-q" }, h("b", { class: "pp-no" }, `${n}.`), h("div", { class: "pp-body" },
+              tagOf(qq), body,
+              qq.image ? h("img", { src: qq.image, alt: "", class: "pp-img" }) : null,
+              (qq.qtype === "single" || qq.qtype === "multi") && (qq.options || []).some(Boolean) ? h("div", { class: "pp-opts c2" }, qq.options.map((o, k) => h("p", {}, `(${s.options === "1234" ? k + 1 : "ABCD"[k]}) ${o}`))) : null)));
+          }
+        });
+        doc.append(cols, h("p", { class: "pp-end" }, mat ? "— End —" : "— End of question paper —"));
+        return doc;
+      }
+      function keyDoc() {
+        const cells = []; let q = 1;
+        P.sections.forEach(s => { for (let i = 0; i < s.count; i++, q++) cells.push(h("div", { class: "pp-kc" }, h("b", {}, q), h("span", {}, String(ans(s, T.answer_key[q], q)).replace(" to ", "–\u200b")))); });
+        return h("section", { class: "pp-page pp-break" }, head("Answer key"), h("div", { class: "pp-key" }, cells));
+      }
+      function solDoc() {
+        const cols = h("div", { class: "pp-cols" }); let q = 1;
+        P.sections.forEach(s => {
+          if (idx.length > 1 || !mat) cols.append(h("h3", { class: "pp-sec" }, s.name));
+          for (let i = 0; i < s.count; i++, q++) {
+            const qq = byNo[q];
+            cols.append(h("div", { class: "pp-q" }, h("b", { class: "pp-no" }, `${q}.`), h("div", { class: "pp-body" }, h("div", { class: "pp-ans" }, `Answer: ${ans(s, T.answer_key[q], q)}`),
+              qq && qq.solution ? (qq.fmt === "html" ? richNode(qq.solution) : h("div", { style: "white-space:pre-wrap" }, qq.solution)) : h("p", { class: "muted" }, "No solution in the bank."))));
+          }
+        });
+        return h("section", { class: "pp-page pp-break" }, head("Solutions"), cols);
+      }
+      // the same paper as an editable Word file: what is ticked above (paper, answer key, solutions)
+      async function word(btn) {
+        if (!opt.paper && !opt.key && !opt.sol) { toast("Tick what to include first"); return; }
+        const label = btn.textContent; btn.disabled = true; btn.textContent = "Making Word file…";
+        try {
+          const W = await wordTools();
+          const top = () => { W.heading(S.institute || "Question paper", 30, true); if (S.tagline) W.line(S.tagline, { color: "555555" }, '<w:jc w:val="center"/>');
+            W.line(`${T.name}  ·  ${T.code}${sub ? "  ·  " + sub : ""}`, { b: true }, '<w:jc w:val="center"/>'); };
+          let started = false;
+          if (opt.paper) {
+            top(); started = true;
+            W.line([hours ? `Time: ${hours}` : "", mat ? "" : `Maximum marks: ${maxMarks}`, `Questions: ${total}`].filter(Boolean).join("     "), {}, '<w:jc w:val="center"/>');
+            W.line(`Name: ______________________________     ${mat ? "Batch" : "Roll No."}: ______________`, {}, '<w:spacing w:before="160" w:after="160"/>');
+            if (mat) { if (P.topics) W.line(`Topics: ${P.topics}`, { sz: 20 }); }
+            else {
+              W.line("Instructions", { b: true });
+              idx.forEach(([s, a, b], i) => W.line(`${i + 1}. ${qRange(a, b)} (${s.name}): ${markLine(s)}.`, { sz: 20 }));
+              (S.instructions || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean).forEach((x, i) => W.line(`${idx.length + i + 1}. ${x}`, { sz: 20 }));
+            }
+            W.rule();
+            for (const [s, a, b] of idx) {
+              const ml = markLine(s);
+              if (idx.length > 1 || !mat) W.line(`${s.name}  ·  ${qRange(a, b)}${ml && ml !== s.name ? "  ·  " + ml : ""}`, { b: true, sz: 24 }, '<w:shd w:val="clear" w:color="auto" w:fill="EEF1F6"/><w:spacing w:before="200" w:after="120"/>');
+              for (let n = a; n <= b; n++) {
+                btn.textContent = `Writing question ${n} of ${total}…`;
+                const qq = byNo[n];
+                if (!qq || qq.missing) { W.line(`${n}. Question not available.`, { i: true, color: "999999" }); continue; }
+                if ((opt.tags || pyq) && qq.source) W.line(`[${qq.source}]`, { i: true, sz: 18, color: "444444" });
+                await writeQuestion(W, qq, String(n), { letters: s.options === "1234" ? "1234" : "ABCD" });
+              }
+            }
+            W.line(mat ? "— End —" : "— End of question paper —", { i: true, color: "666666" }, '<w:jc w:val="center"/>');
+          }
+          if (opt.key) {
+            if (started) W.pageBreak(); top(); started = true; W.heading("Answer key", 28, true);
+            const cells = []; let q = 1;
+            P.sections.forEach(s => { for (let i = 0; i < s.count; i++, q++) cells.push({ t: String(q), b: true }, ans(s, T.answer_key[q], q)); });
+            const rows = []; for (let i = 0; i < cells.length; i += 10) rows.push(cells.slice(i, i + 10));
+            W.table(rows);
+          }
+          if (opt.sol) {
+            if (started) W.pageBreak(); top(); W.heading("Solutions", 28, true);
+            let q = 1;
+            for (const s of P.sections) {
+              if (idx.length > 1 || !mat) W.line(s.name, { b: true, sz: 24 }, '<w:spacing w:before="200"/>');
+              for (let i = 0; i < s.count; i++, q++) {
+                btn.textContent = `Writing solution ${q} of ${total}…`;
+                const qq = byNo[q];
+                W.runs(`<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">${q}.  Answer: ${String(ans(s, T.answer_key[q], q)).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</w:t></w:r>`);
+                if (qq && qq.solution) await W.content(qq.solution, qq.fmt); else W.line("No solution in the bank.", { i: true, color: "999999" });
+                W.gap();
+              }
             }
           }
-          W.line("— End of question paper —", { i: true, color: "666666" }, '<w:jc w:val="center"/>');
-        }
-        if (opt.key) {
-          if (started) W.pageBreak(); top(); started = true; W.heading("Answer key", 28, true);
-          const cells = []; let q = 1;
-          P.sections.forEach(s => { for (let i = 0; i < s.count; i++, q++) cells.push({ t: String(q), b: true }, ans(s, T.answer_key[q])); });
-          const rows = []; for (let i = 0; i < cells.length; i += 10) rows.push(cells.slice(i, i + 10));
-          W.table(rows);
-        }
-        if (opt.sol) {
-          if (started) W.pageBreak(); top(); W.heading("Solutions", 28, true);
-          let q = 1;
-          for (const s of P.sections) {
-            W.line(s.name, { b: true, sz: 24 }, '<w:spacing w:before="200"/>');
-            for (let i = 0; i < s.count; i++, q++) {
-              btn.textContent = `Writing solution ${q} of ${total}…`;
-              const qq = byNo[q];
-              W.runs(`<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">${q}.  Answer: ${String(ans(s, T.answer_key[q])).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</w:t></w:r>`);
-              if (qq && qq.solution) await W.content(qq.solution, qq.fmt); else W.line("No solution in the bank.", { i: true, color: "999999" });
-              W.gap();
-            }
-          }
-        }
-        btn.textContent = "Saving…";
-        download(`${fileSafe(T.code + " " + T.name)}.docx`, await W.save(`${T.code}`));
-        toast("Word file downloaded");
-      } catch (x) { toast(x.message || "The Word file could not be made."); }
-      btn.disabled = false; btn.textContent = label;
+          btn.textContent = "Saving…";
+          download(`${fileSafe(T.code + " " + T.name)}.docx`, await W.save(`${T.code}`));
+          toast("Word file downloaded");
+        } catch (x) { toast(x.message || "The Word file could not be made."); }
+        btn.disabled = false; btn.textContent = label;
+      }
+      return { P, T, missing, word, docs: () => [opt.paper ? paperDoc() : null, opt.key ? keyDoc() : null, opt.sol ? solDoc() : null].filter(Boolean) };
     }
+    const all = papers.map(one);
+    const single = all.length === 1 ? all[0] : null;
+    const missing = all.reduce((n, x) => n + x.missing, 0);
     const out = h("div", { class: "pp-out" });
     const pageStyle = h("style", {});
+    const foot = single ? single.T.code.replace(/["\\]/g, "") + "  ·  Page \" counter(page) \" of \" counter(pages) \"" : "Page \" counter(page) \"";
     function draw() {
       out.className = `pp-out cols${opt.cols}`; out.style.fontSize = opt.size + "pt";
-      const docs = [opt.paper ? paperDoc() : null, opt.key ? keyDoc() : null, opt.sol ? solDoc() : null].filter(Boolean);
+      const docs = all.flatMap(x => x.docs());
       if (docs[0]) docs[0].classList.remove("pp-break");
       show(out, docs.length ? docs : h("p", { class: "empty" }, "Tick what to print above."));
-      pageStyle.textContent = `@page { size: A4; margin: 11mm 10mm 13mm; @bottom-center { content: "${T.code.replace(/"/g, "")}  ·  Page " counter(page) " of " counter(pages); font: 8pt Arial, sans-serif; color: #444; } }`;
+      pageStyle.textContent = `@page { size: A4; margin: 11mm 10mm 13mm; @bottom-center { content: "${foot}"; font: 8pt Arial, sans-serif; color: #444; } }`;
     }
     const sel = (id, label, vals, k) => h("label", { class: "pp-opt" }, label, h("select", { id, onchange: e => { opt[k] = e.target.value; keep(); draw(); } }, vals.map(([v, t]) => h("option", { value: v, selected: opt[k] === v }, t))));
     const chk = (id, label, k) => h("label", { class: "pp-opt" }, h("input", { id, type: "checkbox", checked: !!opt[k], onchange: e => { opt[k] = e.target.checked; keep(); draw(); } }), label);
+    const mat = papers.some(p => p.kind), allPyq = papers.every(p => p.kind === "pyq");
     const bar = h("div", { class: "pp-toolbar no-print" },
-      h("a", { href: `#/tests/${id}` }, "‹ Back to test"),
+      h("a", { href: back[0] }, "‹ " + back[1]),
       h("div", { class: "pp-tools" },
-        chk("pp-paper", "Question paper", "paper"), chk("pp-key", "Answer key", "key"), chk("pp-sol", "Solutions", "sol"),
+        chk("pp-paper", mat ? "Questions" : "Question paper", "paper"), chk("pp-key", "Answer key", "key"), chk("pp-sol", "Solutions", "sol"),
         sel("pp-cols", "Layout", [["2", "2 columns (saves paper)"], ["1", "1 column"]], "cols"),
         sel("pp-size", "Text size", [["10", "Small"], ["10.5", "Medium"], ["11.5", "Large"]], "size"),
-        chk("pp-tags", "Show exam & year with questions", "tags"),
+        allPyq ? null : chk("pp-tags", "Show exam & year with questions", "tags"),
         h("button", { class: "btn gold", type: "button", onclick: () => window.print() }, "Print / Save as PDF"),
-        h("button", { class: "btn", type: "button", onclick: e => paperWord(e.currentTarget) }, "Download Word")),
-      h("p", { class: "small muted", style: "margin:0" }, missing ? h("span", { class: "err" }, `${missing} question${missing === 1 ? " is" : "s are"} not picked yet. `) : null,
+        single ? h("button", { class: "btn", type: "button", onclick: e => single.word(e.currentTarget) }, "Download Word") : null),
+      h("p", { class: "small muted", style: "margin:0" }, missing ? h("span", { class: "err" }, mat ? `${missing} question${missing === 1 ? " was" : "s were"} removed from the bank since this was made. ` : `${missing} question${missing === 1 ? " is" : "s are"} not picked yet. `) : null,
+        papers.length > 1 ? `${papers.length} sheets, each on new pages. ` : "",
         "In the print window choose A4, print on both sides, and turn off “Headers and footers”. ",
         state.me.role === "central" ? h("a", { href: "#/settings/paper" }, S.institute || S.logo ? "Change logo and heading" : "Add your logo and institute name") : null));
     document.body.classList.add("print-mode");
@@ -3535,7 +3555,549 @@ Chapter: Newton's Laws of Motion` });
     window.addEventListener("hashchange", leave);
     show(view, pageStyle, bar, out);
     draw();
+  }
+  route(/^\/print\/(\d+)$/, async (view, id) => {
+    const P = await GET(`/api/tests/${id}/paper`);
+    drawPrint(view, [P], P.settings, [`#/tests/${id}`, "Back to test"]);
   }, ["central", "zone", "campus"]);
+
+  // ================================================================ material & DPP: print-ready DPPs, revision DPPs and past-year booklets
+  // Every sheet is saved, so any campus can print it again. Bank questions are kept by their id (a correction in the bank shows on
+  // the next print); generator questions are kept whole with their numbers.
+  const MT_KIND = { dpp: "DPP", revision: "Revision DPP", pyq: "PYQ booklet" };
+  const MT_TYPES = [["single", "Single correct"], ["multi", "One or more correct"], ["numerical", "Numerical answer"], ["paragraph", "Paragraph (whole passages)"]];
+  const MT_MIXES = [["foundation", "Foundation (mostly L1–L3)"], ["main", "JEE Main"], ["mainadv", "JEE Main + Advanced"], ["adv", "JEE Advanced (mostly L4–L5)"]];
+  const mtKindPill = k => h("span", { class: "pill " + (k === "pyq" ? "navy" : k === "revision" ? "gold-p" : "ok") }, MT_KIND[k] || k);
+  const mtQuery = s => new URLSearchParams(s || "");
+  const mtNum = (v, max) => h("input", { type: "number", min: 0, max, step: 1, value: v, inputmode: "numeric", class: "mt-num" });
+  // ---- the Year plan's day-by-day subtopics (the same rules as the Year plan page) for picking a day's DPP topics
+  function mtDayMap(P, syl) {
+    const PRACTICE = "Practice and doubts";
+    const hol = new Set(); (P.events || []).filter(e => e.kind === "holiday").forEach(e => { for (let d = e.from; d <= e.to; d = plAdd(d, 1)) hol.add(d); });
+    const isOff = d => (P.off_days || []).includes(plDay(d).getDay());
+    const topicsOf = c => ((syl[c.s] || []).find(x => x.chapter === c.c) || {}).topics || [];
+    function autoDays(c, m) {
+      const t = topicsOf(c), n = t.length, out = [];
+      if (!m) return out;
+      if (!n) { for (let j = 0; j < m; j++) out.push(j ? `${c.c} (continued)` : c.c); return out; }
+      if (m >= n) {
+        const k = m >= n + 2 ? m - 1 : m;
+        for (let j = 0; j < k; j++) { const i = Math.floor(j * n / k); out.push(j && Math.floor((j - 1) * n / k) === i ? `${t[i]} (continued)` : t[i]); }
+        if (k < m) out.push(PRACTICE);
+      } else for (let j = 0; j < m; j++) out.push(t.slice(Math.floor(j * n / m), Math.floor((j + 1) * n / m)).join(", "));
+      return out;
+    }
+    const m = new Map();
+    for (const c of P.chapters || []) {
+      const ds = []; for (let d = c.from; d <= c.to; d = plAdd(d, 1)) if (!isOff(d) && !hol.has(d)) ds.push(d);
+      const auto = autoDays(c, ds.length), own = c.days;
+      ds.forEach((d, j) => {
+        const t = own ? (j === ds.length - 1 && own.length > ds.length ? own.slice(j).filter(Boolean).join(", ") : own[j] || PRACTICE) : auto[j];
+        if (!m.has(d)) m.set(d, []); m.get(d).push({ c, t, j });
+      });
+    }
+    // the subtopics a day's text names (names can hold commas, so known names are matched whole)
+    const named = (c, text) => {
+      const parts = []; let rest = String(text || "");
+      const names = topicsOf(c).slice().sort((x, y) => y.length - x.length);
+      while (rest) {
+        const hit = names.find(x => rest === x || rest.startsWith(x + ", ") || rest.startsWith(x + " (continued)"));
+        if (hit) { parts.push(hit); rest = rest.slice(hit.length); if (rest.startsWith(" (continued)")) rest = rest.slice(12); }
+        else { const k = rest.indexOf(", "); rest = k < 0 ? "" : rest.slice(k); }
+        if (rest.startsWith(", ")) rest = rest.slice(2);
+      }
+      return [...new Set(parts)];
+    };
+    // one day of one chapter: the subtopics it covers; a practice day covers what the chapter has taught so far
+    function dayTopics(row) {
+      const own = named(row.c, row.t);
+      if (own.length) return { topics: own, practice: false };
+      if (topicsOf(row.c).length) {
+        const sofar = new Set();
+        for (const [d, rows] of m) if (d >= row.c.from && rows) rows.forEach(r => { if (r.c === row.c && r.j < row.j) named(r.c, r.t).forEach(x => sofar.add(x)); });
+        return { topics: [...sofar], practice: true };
+      }
+      return { topics: [], practice: !row.t.startsWith(row.c.c) };
+    }
+    return { m, dayTopics, topicsOf };
+  }
+  const mtWeekStart = d => { const x = plDay(d), k = (x.getDay() + 6) % 7; return plAdd(d, -k); };   // Monday
+
+  // ---- the list
+  route(/^\/material$/, async view => {
+    const D = await GET("/api/materials"), central = D.can_edit;
+    const keepF = (() => { try { return JSON.parse(sessionStorage.getItem("mt-filter") || "{}"); } catch (e) { return {}; } })();
+    const picked = new Set();
+    const opt = (pairs, v) => pairs.map(([k, t]) => h("option", { value: k, selected: k === v }, t));
+    const kindSel = h("select", { "aria-label": "Kind" }, opt([["", "All kinds"], ["dpp", "DPPs"], ["revision", "Revision DPPs"], ["pyq", "PYQ booklets"]], keepF.kind || ""));
+    const planSel = h("select", { "aria-label": "Batch" }, opt([["", "All batches"], ...D.plans.filter(p => D.rows.some(r => r.plan_key === p.key)).map(p => [p.key, p.code]), ["-", "Not for a batch"]], keepF.plan || ""));
+    const subs = [...new Set(D.rows.map(r => r.subject).filter(Boolean))].sort();
+    const subjSel = h("select", { "aria-label": "Subject" }, opt([["", "All subjects"], ...subs.map(s => [s, s])], keepF.subj || ""));
+    const q = h("input", { type: "search", placeholder: "Search title, code or topic", "aria-label": "Search material", value: keepF.q || "" });
+    const box = h("div"), count = h("span", { class: "small muted" });
+    const printBtn = h("a", { class: "btn gold", href: "#/material" });
+    const list = () => {
+      const w = q.value.trim().toLowerCase();
+      return D.rows.filter(r => (!kindSel.value || r.kind === kindSel.value) && (!planSel.value || (planSel.value === "-" ? !r.plan_key : r.plan_key === planSel.value))
+        && (!subjSel.value || r.subject === subjSel.value) && (!w || `${r.title} ${r.code} ${r.topics}`.toLowerCase().includes(w)));
+    };
+    function syncPrint() {
+      printBtn.textContent = picked.size ? `Print ${picked.size} ticked` : "Tick sheets to print together";
+      printBtn.classList.toggle("off", !picked.size);
+      printBtn.href = picked.size ? `#/material/print?ids=${[...picked].join(",")}` : "#/material";
+      printBtn.onclick = e => { if (!picked.size) { e.preventDefault(); toast("Tick the sheets to print first"); } };
+    }
+    function draw() {
+      try { sessionStorage.setItem("mt-filter", JSON.stringify({ kind: kindSel.value, plan: planSel.value, subj: subjSel.value, q: q.value })); } catch (e) { /* off */ }
+      const rows = list();
+      count.textContent = `${rows.length} of ${D.rows.length} sheets`;
+      const all = h("input", { type: "checkbox", "aria-label": "Tick all shown", checked: rows.length > 0 && rows.every(r => picked.has(r.id)),
+        onchange: e => { rows.forEach(r => (e.target.checked ? picked.add(r.id) : picked.delete(r.id))); draw(); } });
+      show(box, !D.rows.length ? h("p", { class: "empty" }, central ? "No material yet. Make your first DPP above." : "No material yet. The central team makes DPPs and booklets here.")
+        : !rows.length ? h("p", { class: "empty" }, "Nothing matches.")
+        : h("div", { class: "tablebox" }, h("table", { class: "mt-table" }, h("thead", {}, h("tr", {}, h("th", {}, all), ...["Code", "Title", "Batch", "Date", "Qs", ""].map(t => h("th", {}, t)))),
+          h("tbody", {}, rows.map(r => {
+            const tick = h("input", { type: "checkbox", "aria-label": `Tick ${r.title}`, checked: picked.has(r.id), onclick: e => e.stopPropagation(),
+              onchange: e => { e.target.checked ? picked.add(r.id) : picked.delete(r.id); all.checked = rows.every(x => picked.has(x.id)); syncPrint(); } });
+            const open = () => (location.hash = `#/material/${r.id}`);
+            return h("tr", { tabindex: 0, onclick: open, onkeydown: e => e.key === "Enter" && open() },
+              h("td", { onclick: e => e.stopPropagation() }, tick), h("td", { class: "mono" }, r.code),
+              h("td", { class: "wrap" }, h("div", { class: "mt-title" }, h("b", {}, r.title), mtKindPill(r.kind)), r.topics ? h("div", { class: "small muted mt-tops" }, r.topics) : null),
+              h("td", {}, r.plan || "—"), h("td", {}, r.for_date ? fmtDate(r.for_date) : "—"), h("td", { class: "num" }, r.count),
+              h("td", { onclick: e => e.stopPropagation() }, h("a", { class: "btn ghost small", href: `#/material/${r.id}/print` }, "Print")));
+          })))));
+      syncPrint();
+    }
+    [kindSel, planSel, subjSel].forEach(s => (s.onchange = draw)); q.oninput = draw;
+    const act = (href, title, note) => h("a", { class: "mt-act", href }, h("b", {}, title), h("span", { class: "small muted" }, note));
+    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Material & DPP"),
+        h("p", { class: "sub" }, "Print-ready DPPs, revision DPPs and past-year booklets with your institute's name and logo, answer key and solutions."))),
+      central ? h("div", { class: "mt-acts" },
+        act("#/material/new?kind=dpp", "New DPP", "Pick chapters or subtopics, how many questions and the level mix."),
+        act("#/material/plan", "DPPs from the Year plan", "One DPP for each teaching day of a week, plus a weekly revision DPP."),
+        act("#/material/new?kind=revision", "Revision DPP", "Mixed questions from the chapters taught so far."),
+        act("#/material/pyq", "PYQ booklet", "A chapter's JEE past-year questions, by year or by subtopic.")) : null,
+      h("div", { class: "card" }, h("div", { class: "ec-bar" }, kindSel, planSel, subs.length > 1 ? subjSel : null, q, count, h("span", { style: "flex:1" }), printBtn), box));
+    draw();
+  }, ["central", "zone", "campus"]);
+
+  // ---- a new DPP or revision DPP: chapters, counts, level mix, where questions come from, batch and date
+  route(/^\/material\/new(?:\?(.*))?$/, async (view, qs) => {
+    const Q = mtQuery(qs);
+    const [pool, list] = await Promise.all([GET("/api/materials/pool"), GET("/api/materials")]);
+    const st = { kind: Q.get("kind") === "revision" ? "revision" : "dpp", plan_key: Q.get("key") || "", for_date: Q.get("date") || "", title: "", minutes: "",
+      counts: Q.get("kind") === "revision" ? { single: 15, multi: 0, numerical: 5, paragraph: 0 } : { single: 10, multi: 0, numerical: 5, paragraph: 0 },
+      mix: Q.get("kind") === "revision" ? "mainadv" : "main", source: "mix", gen_share: 30, bank: "", pyq: "" };
+    const chosen = new Map(), opened = new Set(), ck = (s, c) => `${s}\u0001${c}`;
+    let plan = null;
+    // the chapters that have questions, per subject, with counts per subtopic
+    const subjOrder = Object.keys(pool.syllabus);
+    function groups() {
+      const by = new Map();
+      const add = (r, k) => {
+        const s = subjOrder.find(x => x.toLowerCase() === String(r.subject).toLowerCase()) || r.subject;
+        if (!by.has(s)) by.set(s, new Map());
+        const ch = by.get(s);
+        const c = ch.get(r.chapter) || { chapter: r.chapter, b: 0, g: 0, p: 0, topics: new Map() }; ch.set(r.chapter, c);
+        c[k] += r.n;
+        if (r.topic) { const t = c.topics.get(r.topic) || { topic: r.topic, b: 0, g: 0, p: 0 }; t[k] += r.n; c.topics.set(r.topic, t); }
+      };
+      pool.bank.forEach(r => add(r, r.qstyle === "paragraph" ? "p" : "b"));
+      if (st.source !== "bank") pool.gen.forEach(r => add(r, "g"));
+      const order = s => { const i = subjOrder.indexOf(s); return i < 0 ? 99 : i; };
+      return [...by.entries()].sort((a, b) => order(a[0]) - order(b[0])).map(([s, ch]) => {
+        const syl = pool.syllabus[s] || [], pos = c => { const i = syl.findIndex(x => x.chapter === c); return i < 0 ? 999 : i; };
+        return { name: s, chapters: [...ch.values()].sort((a, b) => pos(a.chapter) - pos(b.chapter) || a.chapter.localeCompare(b.chapter)) };
+      });
+    }
+    let G = groups();
+    const cnt = x => h("span", { class: "mt-cnt small muted" }, `${x.b + x.p} in bank${x.g ? ` · ${x.g} generators` : ""}`);
+    const chapCard = h("div", { class: "card" }), setCard = h("div", { class: "card" }), planCard = h("div", { class: "card" }), foot = h("div", { class: "card ap-foot" });
+    function scopes() {
+      const out = [];
+      for (const g of G) for (const c of g.chapters) {
+        const v = chosen.get(ck(g.name, c.chapter)); if (!v) continue;
+        if (v === "all") out.push({ subject: g.name, chapter: c.chapter, topic: "" }); else v.forEach(t => out.push({ subject: g.name, chapter: c.chapter, topic: t }));
+      }
+      return out;
+    }
+    const finds = {};
+    function drawChapters() {
+      const y = window.scrollY, scrolls = [...chapCard.querySelectorAll(".ap-chaps")].map(x => x.scrollTop);
+      const nOn = scopes().length;
+      show(chapCard, h("div", { class: "head" }, h("div", {}, h("h2", {}, st.kind === "revision" ? "2. Chapters to revise" : "2. Chapters and subtopics"),
+          h("p", { class: "small muted", style: "margin:0" }, "Tick a chapter for all of it, or open it and tick only the subtopics taught.")),
+        nOn ? h("button", { class: "btn ghost small", type: "button", onclick: () => { chosen.clear(); drawChapters(); drawFoot(); } }, "Clear all") : null),
+        G.length ? G.map(subjectBox) : h("p", { class: "empty" }, "The question bank has no chapters yet."));
+      chapCard.querySelectorAll(".ap-chaps").forEach((x, i) => (x.scrollTop = scrolls[i] || 0));
+      if (scrolls.length) window.scrollTo(0, y);
+    }
+    function subjectBox(g) {
+      const list = h("div", { class: "ap-chaps" });
+      const find = h("input", { type: "search", placeholder: `Find a ${g.name} chapter`, "aria-label": `Find a ${g.name} chapter`, value: finds[g.name] || "" });
+      const draw = () => { const f = (finds[g.name] = find.value.trim().toLowerCase());
+        show(list, g.chapters.filter(c => !f || c.chapter.toLowerCase().includes(f) || [...c.topics.keys()].some(x => x.toLowerCase().includes(f))).map(c => chapterRow(g, c))); };
+      find.oninput = draw; draw();
+      const nOn = g.chapters.filter(c => chosen.has(ck(g.name, c.chapter))).length;
+      return h("div", { class: "ap-subj" }, h("div", { class: "row", style: "align-items:center" }, h("b", {}, g.name),
+        h("span", { class: "pill " + (nOn ? "ok" : "") }, nOn ? `${nOn} chapter${nOn === 1 ? "" : "s"} chosen` : "none chosen"), h("span", { style: "flex:1" }), find), list);
+    }
+    function chapterRow(g, c) {
+      const k = ck(g.name, c.chapter), v = chosen.get(k), tops = [...c.topics.values()];
+      const syl = ((pool.syllabus[g.name] || []).find(x => x.chapter === c.chapter) || {}).topics || [];
+      tops.sort((a, b) => { const i = syl.indexOf(a.topic), j = syl.indexOf(b.topic); return (i < 0 ? 999 : i) - (j < 0 ? 999 : j) || a.topic.localeCompare(b.topic); });
+      const box = h("input", { type: "checkbox", checked: v === "all", "aria-label": c.chapter });
+      box.indeterminate = v instanceof Set;
+      box.onclick = e => e.stopPropagation();
+      box.onchange = () => { if (box.checked) chosen.set(k, "all"); else chosen.delete(k); drawChapters(); drawFoot(); };
+      const det = h("details", { class: "ap-chap" + (v ? " on" : ""), open: opened.has(k) || v instanceof Set || undefined, ontoggle: () => (det.open ? opened.add(k) : opened.delete(k)) },
+        h("summary", {}, box, h("span", { class: "ap-name" }, c.chapter), v instanceof Set ? h("span", { class: "pill navy" }, `${v.size} of ${tops.length} subtopics`) : null, cnt(c)),
+        tops.length ? h("div", { class: "ap-tops" }, tops.map(tp => {
+          const tb = h("input", { type: "checkbox", checked: v === "all" || (v instanceof Set && v.has(tp.topic)), onchange: () => {
+            let s = chosen.get(k); s = s === "all" ? new Set(tops.map(x => x.topic)) : s instanceof Set ? s : new Set();
+            if (tb.checked) s.add(tp.topic); else s.delete(tp.topic);
+            if (!s.size) chosen.delete(k); else if (s.size === tops.length) chosen.set(k, "all"); else chosen.set(k, s);
+            drawChapters(); drawFoot(); } });
+          return h("label", { class: "ap-top" }, tb, h("span", { class: "ap-name" }, tp.topic), cnt(tp));
+        })) : h("p", { class: "small muted", style: "margin:4px 0 0 28px" }, "No subtopics recorded for this chapter."));
+      return det;
+    }
+    // tick what the Year plan has: a day's subtopics (DPP) or every chapter started up to a date (revision)
+    function tickFromPlan() {
+      if (!plan || !plan.plan) return toast("This batch has no Year plan yet");
+      const day = st.for_date || attDay(new Date());
+      chosen.clear();
+      if (st.kind === "revision") {
+        for (const c of plan.plan.chapters) if (c.from <= day) chosen.set(ck(c.s, c.c), "all");
+      } else {
+        const DM = mtDayMap(plan.plan, plan.syllabus), rows = DM.m.get(day) || [];
+        if (!rows.length) { drawChapters(); drawFoot(); return toast(`Nothing is planned on ${plLong(day)}`); }
+        for (const r of rows) { const x = DM.dayTopics(r); chosen.set(ck(r.c.s, r.c.c), x.topics.length ? new Set(x.topics) : "all"); }
+      }
+      // names in the plan match the bank's list; a chapter with no questions can't be shown, so it is left out
+      for (const k of [...chosen.keys()]) { const [s, c] = k.split("\u0001"); if (!G.some(g => g.name === s && g.chapters.some(x => x.chapter === c))) chosen.delete(k); }
+      for (const [k, v] of chosen) if (v instanceof Set) { const [s, c] = k.split("\u0001"); const ch = G.find(g => g.name === s).chapters.find(x => x.chapter === c);
+        const have = new Set([...v].filter(t => ch.topics.has(t))); if (!have.size) chosen.set(k, "all"); else chosen.set(k, have); }
+      drawChapters(); drawFoot();
+      toast(chosen.size ? "Ticked from the Year plan. Check, then make it." : "The plan's chapters have no questions in the bank yet");
+    }
+    function drawPlan() {
+      const plans = list.plans.filter(p => p.has_plan);
+      const sel = h("select", { "aria-label": "Batch", onchange: async e => { st.plan_key = e.target.value; await loadPlan(); drawPlan(); } },
+        h("option", { value: "" }, "Not for one batch"), plans.map(p => h("option", { value: p.key, selected: p.key === st.plan_key }, `${p.code}${p.name ? " · " + p.name : ""}`)));
+      const date = h("input", { type: "date", value: st.for_date, "aria-label": "Date", onchange: e => { st.for_date = e.target.value; drawPlan(); } });
+      show(planCard, h("h2", {}, "1. Batch and date"),
+        h("div", { class: "row" }, field("Batch (optional)", sel, "Questions it already had in other DPPs are left out"), field(st.kind === "revision" ? "Revision up to" : "Date", date)),
+        st.plan_key && plan && plan.plan ? h("div", { class: "row", style: "align-items:center" },
+          h("button", { class: "btn small", type: "button", onclick: tickFromPlan }, st.kind === "revision" ? "Tick chapters taught up to this date" : "Tick this day's subtopics from the Year plan"),
+          h("span", { class: "small muted" }, st.for_date ? plLong(st.for_date) : "today")) : st.plan_key ? h("p", { class: "small muted", style: "margin:0" }, "This batch has no Year plan yet.") : null);
+    }
+    async function loadPlan() { plan = null; if (st.plan_key) { try { plan = await GET(`/api/plans/${st.plan_key}`); } catch (e) { toast(e.message); } } }
+    function drawSettings() {
+      const seg = (items, val, set) => h("div", { class: "seg", role: "group" }, items.map(([k, l]) => h("button", { type: "button", class: val === k ? "on" : "", "aria-pressed": String(val === k), onclick: () => set(k) }, l)));
+      const nums = MT_TYPES.map(([k, l]) => { const n = mtNum(st.counts[k], 60); n.oninput = () => { st.counts[k] = Math.max(0, Math.min(60, Math.round(Number(n.value) || 0))); drawFoot(); }; return h("label", { class: "mt-type" }, h("span", {}, l), n); });
+      const mix = h("select", { "aria-label": "Level mix", onchange: e => { st.mix = e.target.value; drawMix(); } }, MT_MIXES.map(([k, l]) => h("option", { value: k, selected: k === st.mix }, l)));
+      const mixLine = h("div", { class: "mt-mix" });
+      const drawMix = () => show(mixLine, (pool.mixes[st.mix] || []).map((p, i) => p ? h("span", { class: "pill lv" + (i + 1) }, `L${i + 1} ${p}%`) : null));
+      drawMix();
+      const share = h("select", { "aria-label": "Generator share", onchange: e => (st.gen_share = Number(e.target.value)) }, [10, 20, 30, 40, 50, 60, 70].map(v => h("option", { value: v, selected: v === st.gen_share }, `${v}% from generators`)));
+      const bankSel = h("select", { "aria-label": "Question bank", onchange: e => (st.bank = e.target.value) },
+        [["", "All banks"], ["main", "JEE Main + Adv"], ["eapcet", "EAPCET"], ["neet", "NEET"], ["portal", "Portal bank"]].map(([v, l]) => h("option", { value: v, selected: v === st.bank }, l)));
+      const pyqSel = h("select", { "aria-label": "Past-year questions", onchange: e => (st.pyq = e.target.value) },
+        [["", "Past-year and practice"], ["1", "Past-year only"], ["0", "Practice only"]].map(([v, l]) => h("option", { value: v, selected: v === st.pyq }, l)));
+      show(setCard, h("h2", {}, "3. Questions"),
+        h("div", { class: "mt-types" }, nums),
+        h("div", { class: "row", style: "align-items:center" }, field("Level mix", mix), mixLine),
+        h("div", { class: "row", style: "align-items:center" }, seg([["mix", "Bank + generators"], ["bank", "Bank only"], ["gen", "Generators first"]], st.source, k => { st.source = k; G = groups(); drawSettings(); drawChapters(); }),
+          st.source === "mix" ? share : null),
+        h("div", { class: "row" }, bankSel, pyqSel),
+        h("p", { class: "small muted", style: "margin:0" }, "Generator questions get fresh numbers. Paragraph questions come with their whole passage. Where the chosen chapters run short, a nearby level is used and you're told."));
+    }
+    const title = h("input", { placeholder: "Leave empty for “Physics DPP 4”", maxlength: 150, "aria-label": "Title" });
+    const mins = h("input", { type: "number", min: 0, max: 600, placeholder: "about 3 per question", "aria-label": "Time in minutes", class: "mt-num" });
+    const goErr = h("span", { class: "err small" }), goBtn = h("button", { class: "btn gold", type: "button" });
+    function drawFoot() {
+      const n = MT_TYPES.reduce((a, [k]) => a + st.counts[k], 0), sc = scopes();
+      goBtn.textContent = `Make ${MT_KIND[st.kind]} (${n} questions)`;
+      goBtn.disabled = !sc.length || !n;
+      goErr.textContent = !sc.length ? "Tick at least one chapter." : !n ? "Ask for at least one question." : n > 120 ? "At most 120 questions in one sheet." : "";
+    }
+    goBtn.onclick = async () => {
+      goBtn.disabled = true; goBtn.textContent = "Picking questions…";
+      try {
+        const r = await POST("/api/materials", { kind: st.kind, plan_key: st.plan_key, for_date: st.for_date, title: title.value.trim(), minutes: mins.value,
+          opts: { scopes: scopes(), counts: st.counts, mix: st.mix, source: st.source, gen_share: st.gen_share, bank: st.bank, pyq: st.pyq } });
+        if (r.notes && r.notes.length) sessionStorage.setItem("mt-notes-" + r.id, JSON.stringify(r.notes));
+        toast(`${r.code} made with ${r.count} questions`);
+        location.hash = `#/material/${r.id}`;
+      } catch (e) { goErr.textContent = e.message; toast(e.message); drawFoot(); }
+    };
+    await loadPlan();
+    drawPlan(); drawSettings(); drawChapters(); drawFoot();
+    show(foot, h("div", { class: "row", style: "align-items:flex-end" }, field("Title", title), field("Time (minutes)", mins), h("span", { style: "flex:1" }), h("div", { class: "mt-go" }, goErr, goBtn)));
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/material", class: "small" }, "‹ Material & DPP"), h("h1", {}, st.kind === "revision" ? "New revision DPP" : "New DPP"),
+        h("p", { class: "sub" }, st.kind === "revision" ? "Mixed questions from the chapters taught so far, harder on average than a daily DPP." : "A practice sheet on what was taught. You can swap any question afterwards."))),
+      h("div", { style: "display:grid;gap:16px" }, planCard, chapCard, setCard, foot));
+  }, ["central"]);
+
+  // ---- one sheet: its questions, Swap, rename and delete
+  route(/^\/material\/(\d+)$/, async (view, id) => {
+    let M = await GET(`/api/materials/${id}`);
+    const notes = (() => { try { return JSON.parse(sessionStorage.getItem("mt-notes-" + id) || "[]"); } catch (e) { return []; } })();
+    sessionStorage.removeItem("mt-notes-" + id);
+    const QTN = { single: "Single correct", multi: "One or more correct", integer: "Integer", decimal: "Numerical" };
+    const body = h("div", { class: "mt-qs" });
+    function itemCard(it, n, prev) {
+      const x = it.q;
+      if (!x) return h("article", { class: "qc ap-q" }, h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `Q${n}`), h("span", { class: "err small" }, "This question was removed from the bank.")),
+        M.can_edit && M.kind !== "pyq" ? h("div", { class: "qc-foot" }, swapBtn(it)) : null);
+      const sp = x.fmt === "html" ? splitOptions(x) : { stem: x.text, options: [] };
+      const opts = sp.options.length ? sp.options : x.options || [];
+      const sameP = x.passage && prev && prev.passage && prev.passage.id === x.passage.id;
+      const ansTxt = x.qtype === "single" || x.qtype === "multi" ? null : String(x.answer || "").replace(":", " to ");
+      const sol = x.solution ? h("details", { class: "qc-sol" }, h("summary", {}, "Solution")) : null;
+      if (sol) sol.addEventListener("toggle", () => { if (sol.open && sol.children.length === 1) { sol.append(x.fmt === "html" ? richNode(x.solution) : h("div", { style: "white-space:pre-wrap" }, x.solution)); renderMath(sol); } });
+      return h("article", { class: "qc ap-q" },
+        h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `Q${n}`), h("span", { class: "small muted qc-meta" }, [x.chapter, x.topic, QTN[x.qtype]].filter(Boolean).join(" · ")),
+          lvPill(x.difficulty || it.lv), it.k === "g" ? h("span", { class: "pill gold-p", title: it.title }, "Generator") : h("span", { class: "pill navy" }, x.exam ? `${x.exam}${x.year ? " " + x.year : ""}${M.kind === "pyq" && x.paper ? " · " + x.paper : ""}` : "Bank"),
+          M.can_edit && M.kind !== "pyq" ? swapBtn(it) : null),
+        x.passage ? psgBox(x.passage, !sameP, sameP ? " · same as the question above" : "") : null,
+        x.fmt === "html" ? richNode(sp.stem) : h("div", { style: "white-space:pre-wrap" }, x.text || ""),
+        x.image ? h("img", { src: x.image, alt: `Question ${n} figure`, class: "qprev-img" }) : null,
+        opts.length && (x.qtype === "single" || x.qtype === "multi") ? h("div", { class: "qprev-opts" }, opts.map((o, i) => h("div", { class: "tpl-opt" + (String(x.answer).includes("ABCD"[i]) ? " right" : "") }, h("b", {}, `(${"ABCD"[i]}) `), x.fmt === "html" ? richNode(o) : o))) : null,
+        ansTxt ? h("p", { class: "small" }, h("b", {}, "Answer: "), ansTxt) : null,
+        sol ? h("div", { class: "qc-foot" }, sol) : null);
+    }
+    function swapBtn(it) {
+      const b = h("button", { class: "btn ghost small", type: "button", title: "Put another question of the same chapter and level here" }, "Swap");
+      b.onclick = async () => {
+        b.disabled = true; b.textContent = "Finding…";
+        try { await POST(`/api/materials/${id}/swap`, { index: it.i }); const y = window.scrollY; M = await GET(`/api/materials/${id}`); drawQs(); window.scrollTo(0, y); toast("Swapped"); }
+        catch (e) { toast(e.message); b.disabled = false; b.textContent = "Swap"; }
+      };
+      return b;
+    }
+    function drawQs() {
+      const out = []; let n = 0, prev = null;
+      const bySec = new Map(); M.items.forEach(it => { if (!bySec.has(it.si)) bySec.set(it.si, []); bySec.get(it.si).push(it); });
+      for (const [si, items] of [...bySec.entries()].sort((a, b) => a[0] - b[0])) {
+        if (M.sections.length > 1) out.push(h("h3", { class: "mt-sec" }, `${M.sections[si] || "Questions"} · ${items.length}`));
+        for (const it of items) { n++; out.push(itemCard(it, n, prev)); prev = it.q; }
+      }
+      show(body, out.length ? out : h("p", { class: "empty" }, "No questions in this sheet."));
+    }
+    function editBox() {
+      modal((b, close) => {
+        const t = h("input", { value: M.title, maxlength: 150 }), d = h("input", { type: "date", value: M.for_date || "" });
+        const m = h("input", { type: "number", min: 0, max: 600, value: M.minutes || "" }), tp = h("textarea", { rows: 3, maxlength: 2000 }, M.topics || "");
+        const err = h("p", { class: "err small" });
+        b.append(h("h2", {}, "Sheet details"), field("Title", t), h("div", { class: "row" }, field("Date", d), field("Time (minutes)", m)), field("Topics line", tp, "Printed under the heading"), err,
+          h("div", { class: "row" }, h("button", { class: "btn gold", type: "button", onclick: async () => {
+            try { await PUT(`/api/materials/${id}`, { title: t.value.trim(), for_date: d.value, minutes: m.value === "" ? 0 : Number(m.value), topics: tp.value.trim() }); close(); M = await GET(`/api/materials/${id}`); draw(); toast("Saved"); }
+            catch (e) { err.textContent = e.message; } } }, "Save"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel")));
+      });
+    }
+    function draw() {
+      const facts = [M.code, M.plan ? `Batch ${M.plan}` : "", M.for_date ? fmtDate(M.for_date) : "", `${M.items.length} questions`, M.minutes ? `${M.minutes} minutes` : ""].filter(Boolean).join(" · ");
+      show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/material", class: "small" }, "‹ Material & DPP"),
+          h("h1", {}, M.title, " ", mtKindPill(M.kind)), h("p", { class: "sub" }, facts)),
+        h("div", { class: "row shrink" }, h("a", { class: "btn gold", href: `#/material/${id}/print` }, "Print"),
+          M.can_edit ? h("button", { class: "btn ghost", type: "button", onclick: editBox }, "Edit details") : null)),
+        notes.length ? h("div", { class: "card mt-notes" }, notes.map(x => h("p", { class: "small", style: "margin:0" }, x))) : null,
+        M.topics ? h("p", { class: "small" }, h("b", {}, "Topics: "), M.topics) : null,
+        body,
+        M.can_edit ? h("div", { class: "row", style: "margin-top:12px" }, h("button", { class: "link danger-link small", type: "button",
+          onclick: () => confirmBox(`Delete ${M.code} “${M.title}”? Printed copies are not affected; it just leaves this list.`, "Delete", async () => {
+            try { await DEL(`/api/materials/${id}`); toast("Deleted"); location.hash = "#/material"; } catch (e) { toast(e.message); } }) }, "Delete this sheet")) : null);
+      drawQs();
+    }
+    draw();
+  }, ["central", "zone", "campus"]);
+
+  // ---- printing: one sheet, or several ticked sheets together
+  route(/^\/material\/(\d+)\/print$/, async (view, id) => {
+    const P = await GET(`/api/materials/${id}/paper`);
+    drawPrint(view, [P], P.settings, [`#/material/${id}`, "Back to the sheet"]);
+  }, ["central", "zone", "campus"]);
+  route(/^\/material\/print\?ids=([\d,]+)$/, async (view, ids) => {
+    const R = await GET(`/api/material-print?ids=${ids}`);
+    if (!R.papers.length) throw new Error("None of these sheets can be found.");
+    drawPrint(view, R.papers, R.settings, ["#/material", "Back to Material & DPP"]);
+  }, ["central", "zone", "campus"]);
+
+  // ---- a chapter's past-year questions as one booklet
+  route(/^\/material\/pyq$/, async view => {
+    const chs = await GET("/api/materials/pyq-chapters");
+    const subjects = [...new Set(chs.map(c => c.subject))];
+    const st = { subject: subjects[0] || "", chapter: "", exam: "", y1: "", y2: "", order: "year", topics: null };
+    let info = null;
+    const card = h("div", { class: "card" }), pick = h("div", { class: "card" });
+    const goErr = h("span", { class: "err small" }), goBtn = h("button", { class: "btn gold", type: "button" });
+    const title = h("input", { maxlength: 150, placeholder: "Leave empty for “Chapter: JEE past-year questions”", "aria-label": "Title" });
+    function drawChoose() {
+      const sSel = h("select", { "aria-label": "Subject", onchange: e => { st.subject = e.target.value; st.chapter = ""; info = null; drawChoose(); drawPick(); } }, subjects.map(s => h("option", { value: s, selected: s === st.subject }, s)));
+      const cSel = h("select", { "aria-label": "Chapter", onchange: async e => { st.chapter = e.target.value; await loadInfo(); drawPick(); } },
+        h("option", { value: "" }, "Choose a chapter…"), chs.filter(c => c.subject === st.subject).map(c => h("option", { value: c.chapter, selected: c.chapter === st.chapter }, `${c.chapter} (${c.n})`)));
+      show(card, h("h2", {}, "1. Chapter"), h("div", { class: "row" }, field("Subject", sSel), field("Chapter", cSel)));
+    }
+    async function loadInfo() {
+      info = null; st.topics = null; st.y1 = st.y2 = ""; st.exam = "";
+      if (st.chapter) { try { info = await GET(`/api/materials/pyq-info?${new URLSearchParams({ subject: st.subject, chapter: st.chapter })}`); } catch (e) { toast(e.message); } }
+    }
+    const rowsNow = () => (info ? info.rows.filter(r => (!st.exam || r.exam === st.exam) && (!st.y1 || (r.year || 0) >= Number(st.y1)) && (!st.y2 || (r.year || 0) <= Number(st.y2))) : []);
+    function drawPick() {
+      if (!info) { show(pick, h("p", { class: "empty" }, st.chapter ? "Loading…" : "Choose a chapter to see its past-year questions.")); drawGo(); return; }
+      const exams = [...new Set(info.rows.map(r => r.exam).filter(Boolean))].sort();
+      const years = [...new Set(info.rows.map(r => r.year).filter(Boolean))].sort((a, b) => b - a);
+      const rows = rowsNow();
+      const tops = new Map(); rows.forEach(r => tops.set(r.topic || "", (tops.get(r.topic || "") || 0) + r.n));
+      const syl = ((pool.syllabus[st.subject] || []).find(c => c.chapter === st.chapter) || {}).topics || [];
+      const tList = [...tops.entries()].sort((a, b) => { const i = syl.indexOf(a[0]), j = syl.indexOf(b[0]); return (i < 0 ? 999 : i) - (j < 0 ? 999 : j) || a[0].localeCompare(b[0]); });
+      const on = t => !st.topics || st.topics.has(t);
+      const eSel = h("select", { "aria-label": "Exam", onchange: e => { st.exam = e.target.value; drawPick(); } }, h("option", { value: "" }, "JEE Main and Advanced"), exams.map(x => h("option", { value: x, selected: x === st.exam }, x)));
+      const yr = (v, k, lbl) => h("select", { "aria-label": lbl, onchange: e => { st[k] = e.target.value; drawPick(); } }, h("option", { value: "" }, k === "y1" ? "Oldest" : "Newest"), years.map(y => h("option", { value: y, selected: String(y) === String(v) }, y)));
+      const seg = h("div", { class: "seg", role: "group" }, [["year", "By year, newest first"], ["topic", "By subtopic"]].map(([k, l]) => h("button", { type: "button", class: st.order === k ? "on" : "", "aria-pressed": String(st.order === k), onclick: () => { st.order = k; drawPick(); } }, l)));
+      show(pick, h("h2", {}, "2. Which questions"),
+        h("div", { class: "row" }, field("Exam", eSel), field("From year", yr(st.y1, "y1", "From year")), field("To year", yr(st.y2, "y2", "To year"))),
+        field("Order", seg),
+        h("div", { class: "row", style: "align-items:center" }, h("b", { class: "small" }, "Subtopics"), h("span", { style: "flex:1" }),
+          h("button", { class: "btn ghost small", type: "button", onclick: () => { st.topics = null; drawPick(); } }, "All"),
+          h("button", { class: "btn ghost small", type: "button", onclick: () => { st.topics = new Set(); drawPick(); } }, "None")),
+        h("div", { class: "ap-tops mt-ptops" }, tList.map(([t, n]) => h("label", { class: "ap-top" }, h("input", { type: "checkbox", checked: on(t), onchange: e => {
+          if (!st.topics) st.topics = new Set(tList.map(x => x[0]));
+          e.target.checked ? st.topics.add(t) : st.topics.delete(t); drawPick(); } }), h("span", { class: "ap-name" }, t || "No subtopic"), h("span", { class: "small muted" }, n)))));
+      drawGo();
+    }
+    function drawGo() {
+      const n = rowsNow().filter(r => !st.topics || st.topics.has(r.topic || "")).reduce((a, r) => a + r.n, 0);
+      goBtn.textContent = n ? `Make booklet (${n} questions)` : "Make booklet"; goBtn.disabled = !n || n > 600;
+      goErr.textContent = !st.chapter ? "Choose a chapter." : !n ? "No questions match." : n > 600 ? "At most 600 questions in one booklet." : "";
+    }
+    goBtn.onclick = async () => {
+      goBtn.disabled = true; goBtn.textContent = "Making…";
+      try {
+        const r = await POST("/api/materials", { kind: "pyq", subject: st.subject, chapter: st.chapter, exam: st.exam, year_from: st.y1, year_to: st.y2, order: st.order,
+          topics: st.topics ? [...st.topics] : [], title: title.value.trim() });
+        toast(`Booklet made with ${r.count} questions`); location.hash = `#/material/${r.id}`;
+      } catch (e) { goErr.textContent = e.message; toast(e.message); drawGo(); }
+    };
+    const pool = await GET("/api/materials/pool").catch(() => ({ syllabus: {} }));
+    drawChoose(); drawPick();
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/material", class: "small" }, "‹ Material & DPP"), h("h1", {}, "PYQ booklet"),
+        h("p", { class: "sub" }, "Every JEE past-year question of a chapter, with the exam and year printed beside each one."))),
+      chs.length ? h("div", { style: "display:grid;gap:16px" }, card, pick, h("div", { class: "card ap-foot" }, h("div", { class: "row", style: "align-items:flex-end" }, field("Title", title), h("span", { style: "flex:1" }), h("div", { class: "mt-go" }, goErr, goBtn))))
+        : h("p", { class: "empty" }, "The bank has no past-year questions yet."));
+  }, ["central"]);
+
+  // ---- a week of DPPs from a batch's Year plan: one per teaching day and subject, plus a revision DPP per subject
+  route(/^\/material\/plan(?:\?(.*))?$/, async (view, qs) => {
+    const Q = mtQuery(qs);
+    const L = await GET("/api/materials");
+    const plans = L.plans.filter(p => p.has_plan);
+    let key = Q.get("key") && plans.some(p => p.key === Q.get("key")) ? Q.get("key") : (plans[0] || {}).key || "";
+    let week = mtWeekStart(/^\d{4}-\d{2}-\d{2}$/.test(Q.get("week") || "") ? Q.get("week") : attDay(new Date()));
+    const st = { daily: { single: 10, multi: 0, numerical: 5, paragraph: 0 }, rev: { single: 15, multi: 0, numerical: 5, paragraph: 0 }, mix: "main", revMix: "mainadv", source: "mix", withRev: true };
+    let D = null, rows = [], made = null;
+    const card = h("div", { class: "card" }), listCard = h("div", { class: "card" }), setCard = h("div", { class: "card" }), foot = h("div", { class: "card ap-foot" });
+    async function load() {
+      D = null; rows = []; made = null;
+      if (!key) return;
+      try { D = await GET(`/api/plans/${key}`); } catch (e) { toast(e.message); return; }
+      if (!D.plan) return;
+      const DM = mtDayMap(D.plan, D.syllabus), end = plAdd(week, 6);
+      const have = L.rows.filter(r => r.plan_key === key);
+      for (let d = week; d <= end; d = plAdd(d, 1)) for (const r of DM.m.get(d) || []) {
+        const x = DM.dayTopics(r), dup = have.find(m => m.kind === "dpp" && m.for_date === d && m.subject.toLowerCase() === r.c.s.toLowerCase() && m.topics.startsWith(r.c.c));
+        rows.push({ kind: "dpp", d, s: r.c.s, c: r.c.c, t: r.t, topics: x.topics, practice: x.practice, on: !dup, dup });
+      }
+      // a revision DPP per subject over the chapters started by the week's last teaching day
+      const last = rows.length ? rows[rows.length - 1].d : end;
+      for (const s of [...new Set(rows.map(r => r.s))]) {
+        const chs = D.plan.chapters.filter(c => c.s === s && c.from <= last);
+        const dup = have.find(m => m.kind === "revision" && m.for_date === last && m.subject.toLowerCase() === s.toLowerCase());
+        rows.push({ kind: "revision", d: last, s, chapters: chs.map(c => c.c), on: !dup, dup });
+      }
+    }
+    function drawTop() {
+      const sel = h("select", { "aria-label": "Batch", onchange: async e => { key = e.target.value; await load(); drawAll(); } },
+        plans.map(p => h("option", { value: p.key, selected: p.key === key }, `${p.code}${p.name ? " · " + p.name : ""}`)));
+      const step = async n => { week = plAdd(week, n * 7); await load(); drawAll(); };
+      show(card, h("h2", {}, "1. Batch and week"), plans.length ? h("div", { class: "row", style: "align-items:flex-end" }, field("Batch", sel),
+        h("div", { class: "row shrink mt-week" }, h("button", { class: "btn ghost small", type: "button", "aria-label": "Week before", onclick: () => step(-1) }, "‹"),
+          h("b", {}, `${plNice(week)} – ${plNice(plAdd(week, 6), { day: "numeric", month: "short", year: "numeric" })}`),
+          h("button", { class: "btn ghost small", type: "button", "aria-label": "Next week", onclick: () => step(1) }, "›"),
+          h("button", { class: "btn ghost small", type: "button", onclick: async () => { week = mtWeekStart(attDay(new Date())); await load(); drawAll(); } }, "This week")))
+        : h("p", { class: "empty" }, "No batch has a Year plan yet. Make one on the Year plan page first."));
+    }
+    const scopeOf = r => r.kind === "revision" ? r.chapters.map(c => ({ subject: r.s, chapter: c, topic: "" }))
+      : r.topics.length ? r.topics.map(t => ({ subject: r.s, chapter: r.c, topic: t })) : [{ subject: r.s, chapter: r.c, topic: "" }];
+    function drawList() {
+      if (!key) { show(listCard); return; }
+      if (!D || !D.plan) { show(listCard, h("p", { class: "empty" }, "This batch has no Year plan yet.")); return; }
+      if (!rows.length) { show(listCard, h("h2", {}, "2. Sheets"), h("p", { class: "empty" }, "Nothing is taught this week (holidays, revision weeks or outside the plan).")); return; }
+      const line = r => {
+        const box = h("input", { type: "checkbox", checked: r.on, "aria-label": "Make this sheet", onchange: e => { r.on = e.target.checked; drawFoot(); } });
+        const what = r.kind === "revision" ? h("span", {}, h("b", {}, `${r.s} revision DPP`), h("span", { class: "small muted" }, ` · ${r.chapters.length} chapter${r.chapters.length === 1 ? "" : "s"} taught so far: ${r.chapters.join(", ")}`))
+          : h("span", {}, h("b", {}, `${r.s}`), ` · ${r.c}: `, r.practice ? h("i", {}, r.topics.length ? `practice on ${r.topics.join(", ")}` : "practice on the whole chapter") : r.topics.length ? r.topics.join(", ") : r.t);
+        return h("label", { class: "mt-row" + (r.kind === "revision" ? " rev" : "") }, box, h("span", { class: "mt-day" }, plNice(r.d, { weekday: "short", day: "numeric", month: "short" })), what,
+          r.dup ? h("span", { class: "pill warn", title: r.dup.title }, `already made: ${r.dup.code}`) : null);
+      };
+      const daily = rows.filter(r => r.kind === "dpp"), revs = rows.filter(r => r.kind === "revision");
+      show(listCard, h("div", { class: "head" }, h("h2", {}, "2. Sheets for this week"),
+          h("div", { class: "row shrink" }, h("button", { class: "btn ghost small", type: "button", onclick: () => { rows.forEach(r => (r.on = true)); drawList(); drawFoot(); } }, "All"),
+            h("button", { class: "btn ghost small", type: "button", onclick: () => { rows.forEach(r => (r.on = false)); drawList(); drawFoot(); } }, "None"))),
+        h("p", { class: "small muted", style: "margin:0" }, "Subtopics come from the Year plan's day-by-day list. On a practice day the DPP covers the chapter's subtopics taught so far."),
+        h("div", { class: "mt-rows" }, daily.map(line)),
+        revs.length ? h("div", { class: "mt-rows" }, revs.map(line)) : null);
+    }
+    function drawSettings() {
+      const nums = (o, k2) => h("div", { class: "mt-types" }, MT_TYPES.map(([k, l]) => { const n = mtNum(o[k], 60); n.oninput = () => { o[k] = Math.max(0, Math.min(60, Math.round(Number(n.value) || 0))); drawFoot(); }; return h("label", { class: "mt-type" }, h("span", {}, l), n); }));
+      const mixSel = k => h("select", { "aria-label": "Level mix", onchange: e => (st[k] = e.target.value) }, MT_MIXES.map(([v, l]) => h("option", { value: v, selected: v === st[k] }, l)));
+      const src = h("select", { "aria-label": "Where questions come from", onchange: e => (st.source = e.target.value) }, [["mix", "Bank + generators"], ["bank", "Bank only"], ["gen", "Generators first"]].map(([v, l]) => h("option", { value: v, selected: v === st.source }, l)));
+      show(setCard, h("h2", {}, "3. Questions in each sheet"),
+        h("b", { class: "small" }, "Daily DPP"), nums(st.daily), h("div", { class: "row" }, field("Level mix", mixSel("mix")), field("Questions from", src)),
+        h("b", { class: "small" }, "Revision DPP"), nums(st.rev), h("div", { class: "row" }, field("Level mix", mixSel("revMix"))),
+        h("p", { class: "small muted", style: "margin:0" }, "Questions this batch already had in its other DPPs are left out, so no question repeats across the year."));
+    }
+    const goErr = h("span", { class: "err small" }), goBtn = h("button", { class: "btn gold", type: "button" }), result = h("div");
+    function drawFoot() {
+      const n = rows.filter(r => r.on).length;
+      const nd = MT_TYPES.reduce((a, [k]) => a + st.daily[k], 0), nr = MT_TYPES.reduce((a, [k]) => a + st.rev[k], 0);
+      goBtn.textContent = n ? `Make ${n} sheet${n === 1 ? "" : "s"}` : "Make sheets"; goBtn.disabled = !n || !nd && rows.some(r => r.on && r.kind === "dpp") || !nr && rows.some(r => r.on && r.kind === "revision");
+      goErr.textContent = !n ? "Tick at least one sheet." : n > 60 ? "At most 60 sheets at a time." : "";
+    }
+    goBtn.onclick = async () => {
+      const pick = rows.filter(r => r.on);
+      goBtn.disabled = true; goBtn.textContent = `Making ${pick.length} sheets…`;
+      try {
+        const R = await POST("/api/materials/many", { list: pick.map(r => ({ kind: r.kind, plan_key: key, for_date: r.d, widen: r.kind === "dpp",
+          opts: { scopes: scopeOf(r), counts: r.kind === "revision" ? st.rev : st.daily, mix: r.kind === "revision" ? st.revMix : st.mix, source: st.source, gen_share: 30 } })) });
+        made = R.made.map((m, i) => ({ ...m, row: pick[i] }));
+        const ok = made.filter(m => m.ok);
+        ok.forEach(m => { m.row.on = false; m.row.dup = { code: m.code, title: m.title }; });
+        drawList(); drawResult();
+        toast(`${ok.length} sheet${ok.length === 1 ? "" : "s"} made`);
+      } catch (e) { goErr.textContent = e.message; toast(e.message); }
+      drawFoot();
+    };
+    function drawResult() {
+      if (!made) { show(result); return; }
+      const ok = made.filter(m => m.ok), bad = made.filter(m => !m.ok);
+      show(result, h("div", { class: "card mt-done" }, h("div", { class: "head" }, h("h2", {}, `${ok.length} sheet${ok.length === 1 ? "" : "s"} made`),
+          ok.length ? h("a", { class: "btn gold", href: `#/material/print?ids=${ok.map(m => m.id).join(",")}` }, `Print all ${ok.length}`) : null),
+        h("div", { class: "mt-rows" }, ok.map(m => h("a", { class: "mt-row", href: `#/material/${m.id}` }, h("span", { class: "mono" }, m.code), h("span", {}, m.title, " · ", h("span", { class: "small muted" }, `${plNice(m.row.d, { weekday: "short", day: "numeric", month: "short" })} · ${m.count} questions`)),
+          m.notes && m.notes.length ? h("span", { class: "pill warn", title: m.notes.join(" ") }, "some levels nearby") : null))),
+        bad.length ? h("div", {}, h("b", { class: "small err" }, `${bad.length} could not be made:`), bad.map(m => h("p", { class: "small", style: "margin:2px 0" }, `${m.row.s} ${plNice(m.row.d)}: ${m.error}`))) : null));
+      result.scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" });
+    }
+    function drawAll() { drawTop(); drawList(); drawSettings(); drawFoot(); show(result); }
+    await load();
+    show(foot, h("div", { class: "row", style: "align-items:center" }, h("span", { style: "flex:1" }), h("div", { class: "mt-go" }, goErr, goBtn)));
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/material", class: "small" }, "‹ Material & DPP"), h("h1", {}, "DPPs from the Year plan"),
+        h("p", { class: "sub" }, "One DPP for each subject on each teaching day of the week, and a revision DPP per subject at the week's end. Each is saved, numbered and ready to print."))),
+      h("div", { style: "display:grid;gap:16px" }, card, listCard, setCard, foot, result));
+    drawAll();
+  }, ["central"]);
 
 
   // ---- toppers: institute / zone / campus rank lists, best zone & campus, presence in top N
@@ -5143,6 +5705,7 @@ Chapter: Newton's Laws of Motion` });
         h("div", { class: "row shrink" }, h("button", { class: "btn gold", type: "button", onclick: () => save(P, "") }, "Save plan"), h("button", { class: "btn ghost", type: "button", onclick: () => { P = null; draft = false; draw(); } }, "Start again"), D.plan ? h("button", { class: "btn ghost", type: "button", onclick: () => { P = D.plan; draft = false; draw(); } }, "Keep the saved plan") : null)) : null;
       const foot = h("div", { class: "row pl-tools" },
         h("button", { class: "btn ghost small", type: "button", onclick: excel }, "Download Excel"),
+        D.can_edit && !draft ? h("a", { class: "btn small gold", href: `#/material/plan?key=${key}` }, "Make this week's DPPs") : null,
         D.can_edit && !draft ? h("button", { class: "btn ghost small", type: "button", onclick: shiftBox }, "Move dates") : null,
         D.can_edit && !draft ? h("button", { class: "btn ghost small", type: "button", onclick: () => confirmBox(`Make a new plan for ${t.code}? This plan is replaced when you save the new one.`, "Make a new plan", async () => { P = null; draw(); }) }, "Make a new plan") : null,
         D.can_edit && !draft ? h("button", { class: "link danger-link small", type: "button", onclick: () => confirmBox(`Remove the year plan for ${t.code}? Chapter ticks for its batches stay.`, "Remove plan", async () => {

@@ -2350,7 +2350,7 @@ app.get("/api/tests/:id/autopaper", auth, central, wrap(async req => {
 async function apPlanner(t, opts) {
   const subjects = await apBankSubjects();
   const skipUsed = opts.skip_used !== false;
-  const batchUsed = skipUsed ? await apUsedByBatches(t) : new Set();
+  const batchUsed = opts.usedIds || (skipUsed ? await apUsedByBatches(t) : new Set());
   const inPaper = new Set(), genUse = new Map(), pools = new Map(), notes = [];
   // only the generators of the chosen chapters are read
   const chaps = [...new Set(opts.scopes.map(c => c.chapter))];
@@ -2363,6 +2363,8 @@ async function apPlanner(t, opts) {
     // numbers these batches already had are not given again (in any form); a form already made for a set is not made again
     const avoid = new Set(skipUsed ? (await qa(`SELECT DISTINCT q.tpl_vals FROM questions q JOIN test_questions tq ON tq.question_id=q.id WHERE q.tpl_id=? AND tq.test_id IN
          (SELECT tb2.test_id FROM test_batches tb2 WHERE tb2.batch_id IN (SELECT batch_id FROM test_batches WHERE test_id=?))`, tp.id, t.id)).map(r => r.tpl_vals) : []);
+    // numbers a batch already had in its printed material (DPPs) are not given again either
+    if (opts.genAvoid && opts.genAvoid.has(tp.id)) for (const k of opts.genAvoid.get(tp.id)) avoid.add(k);
     const formSeen = {};
     for (const r of await qa("SELECT tpl_vals, COALESCE(tpl_form,0) AS f FROM questions WHERE tpl_id=?", tp.id)) { avoid.add(`${r.tpl_vals}#f${r.f}`); formSeen[r.f] = (formSeen[r.f] || 0) + 1; }
     const a = { avoid, formSeen }; tplAvoid.set(tp.id, a); return a;
@@ -2568,6 +2570,363 @@ app.post("/api/tests/:id/autopaper/save", auth, central, wrap(async req => {
   AP_DRAFTS.delete(d.token); pruneSoon();
   await audit(req, "Generated a paper", `${t.code}: ${r.linked} questions, ${r.generated} new generator versions`);
   return r;
+}));
+// ================================================================ Material and DPP: print-ready DPPs, revision DPPs and chapter-wise PYQ booklets
+// A sheet is built from chosen chapters / subtopics with the paper creator's picker (bank questions and generator versions mixed).
+// Bank questions are kept by id, so a correction in the bank shows on the next print; generator versions are kept whole in the sheet
+// (they never go into the bank). A sheet made for a batch's Year plan does not repeat what that batch's other sheets had.
+const MT_KINDS = ["dpp", "revision", "pyq"];
+const MT_SECS = {
+  single: { name: "Single correct", qtype: "single", style: "" },
+  multi: { name: "One or more correct", qtype: "multi", style: "" },
+  numerical: { name: "Numerical answer", qtype: "decimal", style: "" },
+  paragraph: { name: "Paragraph based", qtype: "single", style: "paragraph" },
+};
+const MT_SEC_KEYS = Object.keys(MT_SECS);
+// how the questions are spread over the five levels, in percent
+const MT_MIX = { foundation: [40, 40, 20, 0, 0], main: [20, 40, 30, 10, 0], mainadv: [10, 25, 30, 25, 10], adv: [0, 10, 30, 40, 20] };
+const mtSplit = (n, p) => {
+  const o = Object.fromEntries(QLEVELS.map(l => [l, 0]));
+  QLEVELS.forEach((l, i) => (o[l] = Math.floor(n * p[i] / 100)));
+  let left = n - QLEVELS.reduce((a, l) => a + o[l], 0);
+  const order = QLEVELS.map((l, i) => [l, n * p[i] / 100 - o[l], p[i]]).sort((a, b) => b[1] - a[1] || b[2] - a[2]);
+  for (let i = 0; left > 0 && order.some(x => x[2] > 0); i = (i + 1) % order.length) if (order[i][2] > 0) { o[order[i][0]]++; left--; }
+  return o;
+};
+function mtClean(b) {
+  b = b || {};
+  const base = apClean({ scopes: b.scopes, source: b.source, gen_share: b.gen_share, bank: b.bank, pyq: b.pyq, order: b.order });
+  const counts = {};
+  for (const k of MT_SEC_KEYS) counts[k] = Math.max(0, Math.min(60, Math.round(Number(b.counts && b.counts[k]) || 0)));
+  let mix = Array.isArray(b.mix) && b.mix.length === 5 ? b.mix.map(x => Math.max(0, Math.min(100, Math.round(Number(x) || 0)))) : MT_MIX[b.mix] || MT_MIX.main;
+  if (!mix.some(x => x > 0)) mix = MT_MIX.main;
+  return { scopes: base.scopes, source: base.source, gen_share: b.gen_share == null || b.gen_share === "" ? 30 : base.gen_share, bank: base.bank, pyq: base.pyq,
+    order: base.order, counts, mix, mix_name: typeof b.mix === "string" && MT_MIX[b.mix] ? b.mix : "custom", skip_used: b.skip_used !== false };
+}
+const mtSecList = o => MT_SEC_KEYS.filter(k => o.counts[k] > 0);
+// what the batch's other sheets already had: bank ids, and generator numbers per generator
+async function mtUsed(planKey, exceptId) {
+  const usedIds = new Set(), genAvoid = new Map();
+  if (!planKey) return { usedIds, genAvoid };
+  for (const r of await qa("SELECT items FROM materials WHERE plan_key=? AND id<>?", planKey, exceptId || 0)) {
+    let items = []; try { items = JSON.parse(r.items || "[]"); } catch (e) { /* skip */ }
+    for (const it of items) {
+      if (it.k === "b") usedIds.add(Number(it.id));
+      else if (it.k === "g" && it.q && it.q.key) { if (!genAvoid.has(it.tpl)) genAvoid.set(it.tpl, new Set()); genAvoid.get(it.tpl).add(it.q.key); }
+    }
+  }
+  return { usedIds, genAvoid };
+}
+// a whole paragraph and its questions, picked at random from the chosen chapters
+async function mtParagraphs(o, want, skip) {
+  if (!want || !o.scopes.length) return [];
+  const w = ["COALESCE(hidden,0)=0", "tpl_id IS NULL", "passage_id IS NOT NULL"], a = [];
+  const sc = o.scopes.map(c => { a.push(c.subject.toLowerCase(), c.chapter); if (c.topic) a.push(c.topic); return `(lower(subject)=? AND chapter=?${c.topic ? " AND COALESCE(topic,'')=?" : ""})`; });
+  w.push(`(${sc.join(" OR ")})`);
+  const bkw = bankWhere(o.bank); if (bkw) { w.push(bkw.w); a.push(...bkw.a); }
+  if (o.pyq === "1") w.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
+  if (o.pyq === "0") w.push("(year IS NULL AND COALESCE(exam,'') = '')");
+  const pids = (await qa(`SELECT DISTINCT passage_id AS p FROM questions WHERE ${w.join(" AND ")}`, ...a)).map(r => Number(r.p));
+  apShuffle(pids);
+  const out = [];
+  for (const p of pids) {
+    if (out.length >= want) break;
+    const qs = await qa("SELECT id, subject, chapter, COALESCE(topic,'') AS topic, difficulty FROM questions WHERE passage_id=? AND COALESCE(hidden,0)=0 ORDER BY pqno, id", p);
+    if (!qs.length || qs.some(q => skip.has(Number(q.id)))) continue;
+    if (out.length && out.length + qs.length > want + 1) continue;   // one more than asked is fine, a much bigger paragraph is not
+    for (const q of qs) out.push({ kind: "bank", id: Number(q.id), level: levelOf(q.difficulty), scope: { subject: q.subject, chapter: q.chapter, topic: q.topic }, pid: p });
+  }
+  return out;
+}
+// the questions of one sheet: each section's count spread over the levels, chapters taking turns
+async function mtBuild(o, planKey, exceptId) {
+  if (!o.scopes.length) bad("Choose at least one chapter or subtopic.");
+  const secs = mtSecList(o);
+  if (!secs.length) bad("Give how many questions of at least one type.");
+  if (secs.reduce((n, k) => n + o.counts[k], 0) > 120) bad("One sheet can have at most 120 questions.");
+  const used = o.skip_used ? await mtUsed(planKey, exceptId) : { usedIds: new Set(), genAvoid: new Map() };
+  const P = await apPlanner({ id: 0 }, { scopes: o.scopes, source: o.source, bank: o.bank, pyq: o.pyq, skip_used: true, usedIds: used.usedIds, genAvoid: used.genAvoid });
+  const items = [], notes = [];
+  for (const [si, key] of secs.entries()) {
+    const def = MT_SECS[key], n = o.counts[key];
+    if (def.style === "paragraph") {
+      const got = await mtParagraphs(o, n, new Set([...used.usedIds, ...P.inPaper]));
+      got.forEach(g => { P.inPaper.add(g.id); items.push({ k: "b", id: g.id, si, lv: g.level, sc: g.scope }); });
+      if (got.length < n) notes.push(`${def.name}: ${got.length ? `only ${got.length} of ${n} questions` : "no paragraph"} found in the chosen chapters.`);
+      continue;
+    }
+    const sec = { qtype: def.qtype, style: "", subject: "" };
+    const want = mtSplit(n, o.mix);
+    const levels = QLEVELS.flatMap(l => Array(want[l]).fill(l));
+    if (o.order !== "easyfirst") apShuffle(levels); else levels.sort();
+    const nGen = o.source === "gen" ? n : o.source === "bank" ? 0 : Math.round(n * o.gen_share / 100);
+    const genAt = new Set(apShuffle(levels.map((_, i) => i)).slice(0, nGen));
+    const order = apShuffle(o.scopes.slice());
+    let missing = 0, moved = 0, wider = 0;
+    for (let i = 0; i < levels.length; i++) {
+      const first = order[i % order.length], slot = { level: levels[i], gen: genAt.has(i), scopes: [first, ...apShuffle(order.filter(c => c !== first))] };
+      // a generator gives at most two questions of a sheet while anything else fits
+      const twice = new Set([...P.genUse].filter(([, c]) => c >= 2).map(([id]) => "t" + id));
+      let got = await P.pick(sec, slot, twice);
+      // the day's subtopics have nothing left: the rest of the chapter
+      if (!got && o.wide && o.wide.length) { got = await P.pick(sec, { ...slot, scopes: apShuffle(o.wide.slice()) }, twice); if (got) wider++; }
+      if (!got && twice.size) got = await P.pick(sec, slot);
+      if (!got) { missing++; continue; }
+      if (got.level !== levels[i]) moved++;
+      items.push(mtItem(got, si));
+    }
+    const reps = new Map(); items.filter(it => it.si === si && it.k === "g").forEach(it => reps.set(it.tpl, (reps.get(it.tpl) || 0) + 1));
+    const rep = [...reps.values()].filter(c => c > 2).length;
+    if (rep) notes.push(`${def.name}: ${rep} generator${rep === 1 ? " gives" : "s give"} more than two questions, each with different numbers, because few questions fit.`);
+    if (wider) notes.push(`${def.name}: ${wider} question${wider === 1 ? "" : "s"} came from other subtopics of the chapter, because the day's subtopics ran short.`);
+    if (moved) notes.push(`${def.name}: ${moved} question${moved === 1 ? "" : "s"} came from a nearby level, because the chosen chapters ran short.`);
+    if (missing) notes.push(`${def.name}: ${missing} question${missing === 1 ? "" : "s"} could not be found in the chosen chapters${o.skip_used && planKey ? " that this batch hasn't had" : ""}.`);
+  }
+  if (!items.length) bad("The chosen chapters have no questions of these types yet. Choose more chapters or other question types.");
+  return { items, notes, secs };
+}
+// one picked question as it is kept in the sheet
+function mtItem(got, si) {
+  const sc = { subject: got.scope.subject, chapter: got.scope.chapter, topic: got.scope.topic || "" };
+  if (got.kind === "bank") return { k: "b", id: Number(got.id), si, lv: got.level, sc };
+  const tp = got.tpl, v = got.v;
+  return { k: "g", tpl: tp.id, title: tp.title, si, lv: got.level, sc,
+    q: { subject: tp.subject, chapter: tp.chapter, topic: tp.topic || "", qtype: tp.qtype, image: tp.image || "", text: v.text, options: v.options || [], answer: v.answer, solution: v.solution, key: v.key, form: v.form || 0 } };
+}
+// the sheet's questions with their text, in order: bank ones read now from the bank (also when hidden since), with their paragraph
+async function mtQuestions(items) {
+  const ids = [...new Set(items.filter(x => x.k === "b").map(x => Number(x.id)))];
+  const rows = ids.length ? await withPassages(await qa(`SELECT id, subject, chapter, COALESCE(topic,'') AS topic, qtype, COALESCE(qstyle,'') AS qstyle, difficulty, text, solution, image, options, answer, fmt, source, year, exam, paper, passage_id
+      FROM questions WHERE ${inList("id", ids)}`)) : [];
+  const byId = new Map(rows.map(r => { r.options = JSON.parse(r.options || "[]"); return [Number(r.id), r]; }));
+  return items.map(it => {
+    if (it.k === "g") return { ...it.q, difficulty: it.lv, fmt: "", source: "Generator: " + it.title, gen: true };
+    const q = byId.get(Number(it.id));
+    return q ? { ...q, passage: q.passage ? { ...q.passage } : null } : null;
+  });
+}
+const mtSubjectOf = scopes => { const s = [...new Set(scopes.map(c => { const k = apSubj(c.subject); return k.charAt(0).toUpperCase() + k.slice(1); }))]; return s.length === 1 ? s[0] : s.length ? "Mixed" : ""; };
+// "Kinematics (Relative motion, Projectile) · Friction"
+function mtTopics(scopes) {
+  const by = new Map();
+  for (const c of scopes) { if (!by.has(c.chapter)) by.set(c.chapter, new Set()); if (c.topic) by.get(c.chapter).add(c.topic); else by.get(c.chapter).add("*"); }
+  return [...by.entries()].map(([ch, t]) => (t.has("*") || !t.size ? ch : `${ch} (${[...t].join(", ")})`)).join(" · ").slice(0, 2000);
+}
+// the next number in a series (one per kind, subject and batch); a deleted sheet's number is not given again
+async function mtNextNo(kind, subject, planKey) {
+  const rows = await qa("SELECT code FROM materials WHERE kind=? AND subject=? AND plan_key=?", kind, subject, planKey || "");
+  return rows.reduce((n, r) => Math.max(n, Number((/(\d+)$/.exec(r.code || "") || [])[1]) || 0), 0) + 1;
+}
+// short subject mark in a sheet's code: Phy-DPP-03, Chem-RDPP-02
+const MT_ABBR = { physics: "Phy", chemistry: "Chem", mathematics: "Math", maths: "Math", biology: "Bio", botany: "Bot", zoology: "Zoo", mixed: "Mix" };
+const mtAbbr = s => MT_ABBR[String(s || "").toLowerCase()] || String(s || "").replace(/[^A-Za-z]/g, "").slice(0, 4);
+const MT_KIND_NAME = { dpp: "DPP", revision: "Revision DPP", pyq: "PYQ booklet" };
+// one DPP or revision DPP, made and saved
+async function mtMake(b, user) {
+  const kind = ["dpp", "revision"].includes(b.kind) ? b.kind : "dpp";
+  const o = mtClean(b.opts || b);
+  const planKey = /^[tb]\d+$/.test(String(b.plan_key || "")) ? String(b.plan_key) : "";
+  if (planKey) await planTarget(user, planKey);
+  // from the Year plan: when the day's subtopics run short, the rest of the chapter fills the sheet
+  if (b.widen) o.wide = apClean({ scopes: o.scopes.filter(c => c.topic).map(c => ({ subject: c.subject, chapter: c.chapter, topic: "" })) }).scopes;
+  const built = await mtBuild(o, planKey, 0);
+  const subject = mtSubjectOf(o.scopes);
+  const no = await mtNextNo(kind, subject, planKey);
+  const code = `${subject ? mtAbbr(subject) + "-" : ""}${kind === "revision" ? "RDPP" : "DPP"}-${String(no).padStart(2, "0")}`;
+  const title = str(b.title, 150) || (subject && subject !== "Mixed" ? `${subject} ${MT_KIND_NAME[kind]} ${no}` : `${MT_KIND_NAME[kind]} ${no}`);
+  const date = PLAN.isDate(b.for_date) ? b.for_date : "";
+  const n = built.items.length;
+  const minutes = Math.max(0, Math.min(600, Math.round(Number(b.minutes) || 0))) || Math.max(10, Math.round(n * 3 / 5) * 5);
+  const now = Date.now();
+  const id = await insert(`INSERT INTO materials (kind, title, code, subject, for_date, plan_key, minutes, topics, opts, items, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    kind, title, code, subject, date, planKey, minutes, str(b.topics, 2000) || mtTopics(o.scopes), JSON.stringify({ ...o, secs: built.secs }), JSON.stringify(built.items), user.id, now, now);
+  return { id, title, code, count: n, notes: built.notes };
+}
+// a chapter's past-year questions, whole, as a booklet: by year (newest first) or by subtopic
+async function mtPyq(b, user) {
+  const subject = str(b.subject, 40), chapter = str(b.chapter, 120);
+  if (!subject || !chapter) bad("Choose a chapter.");
+  const topics = (Array.isArray(b.topics) ? b.topics : []).map(t => str(t, 120)).filter(Boolean).slice(0, 200);
+  const exam = ["JEE Main", "JEE Advanced"].includes(b.exam) ? b.exam : "";
+  const y1 = Math.round(Number(b.year_from) || 0), y2 = Math.round(Number(b.year_to) || 0);
+  const w = ["COALESCE(hidden,0)=0", "tpl_id IS NULL", "lower(subject)=?", "chapter=?", "(year IS NOT NULL OR COALESCE(exam,'') != '')"], a = [subject.toLowerCase(), chapter];
+  if (topics.length) { w.push(`COALESCE(topic,'') IN (${topics.map(() => "?").join(",")})`); a.push(...topics); }
+  if (exam) { w.push("exam=?"); a.push(exam); }
+  if (y1) { w.push("year>=?"); a.push(y1); }
+  if (y2) { w.push("year<=?"); a.push(y2); }
+  const byTopic = b.order === "topic";
+  const rows = await qa(`SELECT id, COALESCE(topic,'') AS topic, difficulty, year, exam, paper, pqno, passage_id FROM questions WHERE ${w.join(" AND ")}`, ...a);
+  if (!rows.length) bad("This chapter has no past-year questions with these choices.");
+  if (rows.length > 600) bad(`That is ${rows.length} questions, too many for one booklet. Choose fewer years or subtopics.`);
+  const yr = r => Number(r.year) || 0;
+  rows.sort((x, y) => (byTopic ? x.topic.localeCompare(y.topic) : 0) || yr(y) - yr(x) || String(x.exam || "").localeCompare(String(y.exam || "")) || String(x.paper || "").localeCompare(String(y.paper || "")) || (x.pqno || 0) - (y.pqno || 0) || x.id - y.id);
+  // sections: one per year (or subtopic); a paragraph's questions stay together
+  const secs = [], items = [];
+  for (const r of rows) {
+    const name = byTopic ? r.topic || "Other questions" : `${r.exam || "Past year"}${r.year ? " " + r.year : ""}`;
+    let si = secs.indexOf(name); if (si < 0) { secs.push(name); si = secs.length - 1; }
+    items.push({ k: "b", id: Number(r.id), si, lv: levelOf(r.difficulty), sc: { subject, chapter, topic: r.topic } });
+  }
+  const now = Date.now(), sname = titleWord(apSubj(subject));
+  const years = rows.map(yr).filter(Boolean), lo = Math.min(...years), hi = Math.max(...years), span = years.length ? (lo === hi ? String(lo) : `${lo}–${hi}`) : "";
+  const title = str(b.title, 150) || `${chapter}: ${exam || "JEE"} past-year questions${span ? ` (${span})` : ""}`;
+  const code = `${mtAbbr(sname)}-PYQ-${String(await mtNextNo("pyq", sname, "")).padStart(2, "0")}`;
+  const id = await insert(`INSERT INTO materials (kind, title, code, subject, for_date, plan_key, minutes, topics, opts, items, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    "pyq", title, code, sname, "", "", 0, topics.length ? `${chapter} (${topics.join(", ")})` : chapter,
+    JSON.stringify({ subject, chapter, topics, exam, year_from: y1 || null, year_to: y2 || null, order: byTopic ? "topic" : "year", sec_names: secs }), JSON.stringify(items), user.id, now, now);
+  return { id, title, count: items.length };
+}
+const mtRow = async id => (await q1("SELECT * FROM materials WHERE id=?", id)) || bad("This sheet was removed.");
+const mtParse = m => { let o = {}, items = []; try { o = JSON.parse(m.opts || "{}"); } catch (e) { /* none */ } try { items = JSON.parse(m.items || "[]"); } catch (e) { /* none */ } return { o, items }; };
+const mtSecNames = (m, o) => (m.kind === "pyq" ? o.sec_names || [] : (o.secs || []).map(k => (MT_SECS[k] || {}).name || k));
+
+app.get("/api/materials", auth, admin, wrap(async req => {
+  const rows = await qa(`SELECT m.id, m.kind, m.title, m.code, m.subject, m.for_date, m.plan_key, m.minutes, m.topics, m.items, m.created_at, u.name AS by_name, u.username AS by_user
+      FROM materials m LEFT JOIN users u ON u.id=m.created_by ORDER BY m.id DESC LIMIT 2000`);
+  const plans = await planTargets(req.user), names = new Map(plans.map(p => [p.key, p.code]));
+  return { rows: rows.map(r => { let n = 0; try { n = JSON.parse(r.items || "[]").length; } catch (e) { /* 0 */ } delete r.items;
+      return { ...r, count: n, plan: r.plan_key ? names.get(r.plan_key) || "" : "", by: r.by_name || r.by_user || "" }; }),
+    plans: plans.map(p => ({ key: p.key, code: p.code, name: p.name, level: p.level, has_plan: p.has_plan })), can_edit: req.user.role === "central" };
+}));
+// what can be chosen: every chapter and subtopic with its counts per level and type (bank, paragraph, generators, past-year)
+app.get("/api/materials/pool", auth, central, wrap(async req => {
+  const bw = ["COALESCE(hidden,0)=0", "tpl_id IS NULL", "chapter != ''"], ba = [];
+  const bkw = bankWhere(req.query.bank); if (bkw) { bw.push(bkw.w); ba.push(...bkw.a); }
+  if (req.query.pyq === "1") bw.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
+  if (req.query.pyq === "0") bw.push("(year IS NULL AND COALESCE(exam,'') = '')");
+  const bank = await qa(`SELECT subject, chapter, COALESCE(topic,'') AS topic, qtype, difficulty, COALESCE(qstyle,'') AS qstyle, COUNT(*) AS n FROM questions
+     WHERE ${bw.join(" AND ")} GROUP BY subject, chapter, COALESCE(topic,''), qtype, difficulty, COALESCE(qstyle,'')`, ...ba);
+  const gen = await qa(`SELECT subject, chapter, COALESCE(topic,'') AS topic, qtype, difficulty, COUNT(*) AS n FROM templates
+     WHERE COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter, COALESCE(topic,''), qtype, difficulty`);
+  bank.forEach(r => (r.difficulty = levelOf(r.difficulty)));
+  gen.forEach(r => (r.difficulty = levelOf(r.difficulty)));
+  const syl = await getSyllabus(), syllabus = {};
+  for (const [s, list] of Object.entries(syl)) syllabus[s] = list.map(c => ({ chapter: c.chapter, topics: c.topics.slice() }));
+  return { bank, gen, syllabus, mixes: MT_MIX };
+}));
+// past-year questions of one chapter: how many per exam, year and subtopic
+app.get("/api/materials/pyq-info", auth, central, wrap(async req => {
+  const subject = str(req.query.subject, 40), chapter = str(req.query.chapter, 120);
+  const rows = await qa(`SELECT COALESCE(exam,'') AS exam, year, COALESCE(topic,'') AS topic, COUNT(*) AS n FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL
+      AND lower(subject)=? AND chapter=? AND (year IS NOT NULL OR COALESCE(exam,'') != '') GROUP BY COALESCE(exam,''), year, COALESCE(topic,'')`, subject.toLowerCase(), chapter);
+  return { rows };
+}));
+// past-year counts of every chapter, for the booklet's chapter list
+app.get("/api/materials/pyq-chapters", auth, central, wrap(async () =>
+  qa(`SELECT subject, chapter, COUNT(*) AS n FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL AND chapter != '' AND (year IS NOT NULL OR COALESCE(exam,'') != '')
+      GROUP BY subject, chapter ORDER BY subject, chapter`)));
+app.post("/api/materials", auth, central, wrap(async req => {
+  const b = req.body || {};
+  const r = b.kind === "pyq" ? await mtPyq(b, req.user) : await mtMake(b, req.user);
+  await audit(req, "Made printed material", `${r.title}: ${r.count} questions`);
+  return r;
+}));
+// a week of DPPs at once (from a Year plan): each one is made and saved; one that cannot be made is reported, the rest still are
+app.post("/api/materials/many", auth, central, wrap(async req => {
+  const list = Array.isArray((req.body || {}).list) ? req.body.list.slice(0, 60) : [];
+  if (!list.length) bad("Nothing to make.");
+  const out = [];
+  for (const b of list) {
+    try { out.push({ ok: true, ...(await mtMake(b, req.user)) }); }
+    catch (e) { if (!(e instanceof HttpError)) throw e; out.push({ ok: false, title: str(b.title, 150), error: e.message }); }
+  }
+  await audit(req, "Made printed material", `${out.filter(x => x.ok).length} DPPs at once`);
+  return { made: out };
+}));
+app.get("/api/materials/:id", auth, admin, wrap(async req => {
+  const m = await mtRow(req.params.id), { o, items } = mtParse(m);
+  const qs = await mtQuestions(items);
+  const plan = m.plan_key ? (await planTargets(req.user)).find(p => p.key === m.plan_key) : null;
+  delete m.items;
+  return { ...m, opts: o, plan: plan ? plan.code : "", sections: mtSecNames(m, o),
+    items: items.map((it, i) => ({ i, k: it.k, id: it.id || null, tpl: it.tpl || null, title: it.title || "", si: it.si, lv: it.lv, sc: it.sc, q: qs[i] })),
+    can_edit: req.user.role === "central" };
+}));
+app.put("/api/materials/:id", auth, central, wrap(async req => {
+  const m = await mtRow(req.params.id), b = req.body || {};
+  const title = str(b.title, 150) || m.title, date = b.for_date === "" ? "" : PLAN.isDate(b.for_date) ? b.for_date : m.for_date;
+  const minutes = b.minutes == null ? m.minutes : Math.max(0, Math.min(600, Math.round(Number(b.minutes) || 0)));
+  const topics = b.topics == null ? m.topics : str(b.topics, 2000);
+  await run("UPDATE materials SET title=?, for_date=?, minutes=?, topics=?, updated_at=? WHERE id=?", title, date, minutes, topics, Date.now(), m.id);
+  return { ok: true };
+}));
+app.delete("/api/materials/:id", auth, central, wrap(async req => {
+  const m = await mtRow(req.params.id);
+  await run("DELETE FROM materials WHERE id=?", m.id);
+  await audit(req, "Removed printed material", m.title);
+  return { ok: true };
+}));
+// another question in place of one: same chapter and level, same source when there is one; a paragraph is swapped whole
+app.post("/api/materials/:id/swap", auth, central, wrap(async req => {
+  const m = await mtRow(req.params.id), { o, items } = mtParse(m);
+  if (m.kind === "pyq") bad("A past-year booklet holds every question of its choices, so there is nothing to swap.");
+  const i = Math.round(Number((req.body || {}).index)), cur = items[i];
+  if (!cur) bad("That question isn't in this sheet.");
+  const oc = mtClean(o), secKey = (o.secs || [])[cur.si], def = MT_SECS[secKey] || MT_SECS.single;
+  const used = oc.skip_used ? await mtUsed(m.plan_key, m.id) : { usedIds: new Set(), genAvoid: new Map() };
+  const inSheet = new Set(items.filter(x => x.k === "b").map(x => Number(x.id)));
+  if (def.style === "paragraph") {
+    // the whole paragraph group the question belongs to
+    const pidOf = async id => Number(((await q1("SELECT passage_id FROM questions WHERE id=?", id)) || {}).passage_id) || 0;
+    const pid = cur.k === "b" ? await pidOf(cur.id) : null;
+    let a = i, z = i;
+    if (pid) { while (a > 0 && items[a - 1].k === "b" && (await pidOf(items[a - 1].id)) === pid) a--; while (z + 1 < items.length && items[z + 1].k === "b" && (await pidOf(items[z + 1].id)) === pid) z++; }
+    const got = await mtParagraphs({ ...oc, scopes: oc.scopes }, z - a + 1, new Set([...used.usedIds, ...inSheet]));
+    if (!got.length) bad("No other paragraph fits this sheet's chapters.");
+    const fresh = []; const firstP = got[0].pid; for (const g of got) if (g.pid === firstP) fresh.push({ k: "b", id: g.id, si: cur.si, lv: g.level, sc: g.scope });
+    items.splice(a, z - a + 1, ...fresh);
+  } else {
+    const P = await apPlanner({ id: 0 }, { scopes: oc.scopes, source: oc.source, bank: oc.bank, pyq: oc.pyq, skip_used: true, usedIds: used.usedIds, genAvoid: used.genAvoid });
+    inSheet.forEach(id => P.inPaper.add(id));
+    for (const it of items) if (it.k === "g") { P.genUse.set(it.tpl, (P.genUse.get(it.tpl) || 0) + 1); await P.reserve(it.tpl, it.q.key, it.q.form); }
+    const seen = new Set(); if (cur.k === "b") seen.add(Number(cur.id)); else seen.add("t" + cur.tpl);
+    const sec = { qtype: def.qtype, style: "", subject: "" };
+    const scope = oc.scopes.find(c => c.chapter === cur.sc.chapter && (c.topic || "") === (cur.sc.topic || "")) || cur.sc;
+    const slot = { level: cur.lv, gen: cur.k === "g", scopes: [scope, ...apShuffle(oc.scopes.filter(c => c !== scope))] };
+    let got = await P.pick(sec, slot, seen);
+    if (!got && cur.k === "g") got = await P.fromGen(sec, scope, cur.lv);   // the same generator again, with new numbers
+    if (got && !got.scope) got.scope = scope;
+    if (got && !got.level) got.level = cur.lv;
+    if (!got) bad("No other question of this chapter and level is left.");
+    items[i] = mtItem(got, cur.si);
+  }
+  await run("UPDATE materials SET items=?, updated_at=? WHERE id=?", JSON.stringify(items), Date.now(), m.id);
+  return { ok: true };
+}));
+// for printing: shaped like a test's paper, so the same print page serves both
+async function mtPaper(m) {
+  const { o, items } = mtParse(m), qs = await mtQuestions(items), names = mtSecNames(m, o);
+  const sections = names.map((name, si) => ({ name, qtype: m.kind === "pyq" ? "" : (MT_SECS[(o.secs || [])[si]] || {}).qtype || "single", count: items.filter(x => x.si === si).length, options: "ABCD", marks: null }))
+    .filter(s => s.count);
+  // number the questions section by section, as they print; a paragraph is printed once
+  const order = []; names.forEach((_, si) => items.forEach((it, i) => it.si === si && order.push(i)));
+  const questions = [], key = {};
+  let qno = 0, lastP = null, firstOf = null;
+  for (const i of order) {
+    qno++;
+    const q = qs[i];
+    if (!q) { questions.push({ qno, missing: true, text: "This question was removed from the question bank.", options: [], qtype: "single", answer: "" }); continue; }
+    const r = { ...q, qno, options: Array.isArray(q.options) ? q.options.slice() : [] };
+    // the tag printed beside a question (when asked for): exam, year and paper of a past-year question, nothing else
+    r.source = q.gen ? "" : [q.exam, q.year, m.kind === "pyq" ? q.paper : ""].filter(Boolean).join(" · ");
+    const pid = r.passage ? r.passage.id : null;
+    const same = pid && pid === lastP ? firstOf : null;
+    if (pid && !same) firstOf = qno;
+    lastP = pid; mergePassage(r, same);
+    key[qno] = String(r.answer == null ? "" : r.answer);
+    questions.push(r);
+  }
+  return { kind: m.kind, topics: m.topics, test: { id: m.id, code: m.code || MT_KIND_NAME[m.kind], name: m.title, test_date: m.for_date, duration: m.minutes, answer_key: key },
+    sections, questions };
+}
+app.get("/api/materials/:id/paper", auth, admin, wrap(async req => ({ ...(await mtPaper(await mtRow(req.params.id))), settings: await paperSettings() })));
+// several sheets in one print (a week's DPPs)
+app.get("/api/material-print", auth, admin, wrap(async req => {
+  const ids = String(req.query.ids || "").split(",").map(Number).filter(n => n > 0).slice(0, 80);
+  if (!ids.length) bad("Choose sheets to print.");
+  const papers = [];
+  for (const id of ids) { const m = await q1("SELECT * FROM materials WHERE id=?", id); if (m) papers.push(await mtPaper(m)); }
+  return { papers, settings: await paperSettings() };
 }));
 app.get("/api/tests/:id/discussion", auth, wrap(async req => {
   if (req.user.role === "student") forbid();

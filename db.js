@@ -68,6 +68,10 @@ const TABLES = [
   // which chapters each batch has actually finished, and when
   `plan_progress (batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE, subject TEXT NOT NULL, chapter TEXT NOT NULL, done_on TEXT NOT NULL,
      marked_by INTEGER, PRIMARY KEY(batch_id, subject, chapter))`,
+  // printed material: DPPs, revision DPPs and PYQ booklets. items: the questions in order (bank ids, or generator versions kept whole)
+  `materials (id {ID}, kind TEXT NOT NULL DEFAULT 'dpp', title TEXT NOT NULL DEFAULT '', code TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '',
+     for_date TEXT NOT NULL DEFAULT '', plan_key TEXT NOT NULL DEFAULT '', minutes INTEGER NOT NULL DEFAULT 0, topics TEXT NOT NULL DEFAULT '',
+     opts TEXT NOT NULL DEFAULT '{}', items TEXT NOT NULL DEFAULT '[]', created_by INTEGER, created_at BIGINT, updated_at BIGINT)`,
 ];
 const TABLE_NAMES = TABLES.map(t => t.split(" ")[0]);
 // columns added after the first release; older databases get them on start-up

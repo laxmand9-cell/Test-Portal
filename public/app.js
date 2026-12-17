@@ -1217,6 +1217,10 @@
   }
   const fileSafe = t => String(t).replace(/[^\w\- ]+/g, " ").replace(/\s+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "questions";
   async function writeQuestion(W, q, no, o) {
+    if (q.passage && !(o.prev && o.prev.passage && o.prev.passage.id === q.passage.id)) {
+      await W.content(q.passage.text || "", q.passage.fmt, "Paragraph: ");
+      if (q.passage.image) await W.image(q.passage.image);
+    }
     await W.content(q.text || "", q.fmt, `${no}. `);
     if (q.image) await W.image(q.image);
     if ((q.qtype === "single" || q.qtype === "multi") && (q.options || []).some(Boolean))
@@ -1248,7 +1252,7 @@
             for (let i = 0; i < qs.length; i++) {
               if (i % 10 === 0) go.textContent = `Writing ${i + 1}–${Math.min(i + 10, qs.length)} of ${qs.length}…`;
               const q = qs[i];
-              await writeQuestion(W, q, `Q${i + 1}`, { answer: ansSel.value === "each" ? q.answer : "", sol: sol.checked && ansSel.value === "each", tags: tags.checked });
+              await writeQuestion(W, q, `Q${i + 1}`, { answer: ansSel.value === "each" ? q.answer : "", sol: sol.checked && ansSel.value === "each", tags: tags.checked, prev: qs[i - 1] });
             }
             if (ansSel.value === "end") {
               W.pageBreak(); W.heading("Answer key", 28);
@@ -1432,7 +1436,7 @@
           G.total > G.rows.length ? h("a", { href: "#/templates" }, "Question generator page") : null),
         G.rows.map(t => genCard(t))) : null;
       if (G) count.textContent += `${count.textContent ? " · " : ""}${G.total} generator${G.total === 1 ? "" : "s"}`;
-      show(list, genPart, ...(r.rows.length ? r.rows.map((x, i) => questionCard(x, pm && x.pqno ? x.pqno : page * n + i + 1, ids)) : G ? [] : [h("p", { class: "empty" }, emptyMsg)]));
+      show(list, genPart, ...(r.rows.length ? r.rows.map((x, i) => questionCard(x, pm && x.pqno ? x.pqno : page * n + i + 1, ids, null, r.rows[i - 1])) : G ? [] : [h("p", { class: "empty" }, emptyMsg)]));
       drawPager(pager); drawPager(pagerTop);
       if (keepPage === true) list.scrollIntoView({ block: "start", behavior: "smooth" });
     }
@@ -1541,9 +1545,17 @@
         h("a", { class: "btn small", href: `#/templates/${t.id}` }, "Edit")));
     return card;
   }
+  // a paragraph (passage) shared by several questions: shown above each of its questions; open on the first of a run
+  function psgBox(p, open, label) {
+    if (!p) return null;
+    const body = h("div", { class: "psg-body" }, p.fmt === "html" ? richNode(p.text) : h("div", { style: "white-space:pre-wrap" }, p.text), p.image ? h("img", { src: p.image, alt: "Paragraph figure", class: "bk-img" }) : null);
+    if (p.fmt !== "html") renderMath(body);
+    return h("details", { class: "psg", open: !!open }, h("summary", {}, h("b", {}, "Paragraph"), h("span", { class: "small muted" }, label || (p.n > 1 ? ` · shared by ${p.n} questions` : ""))), body);
+  }
   // one question shown in full in the bank list
   const paperLabel = x => `${x.exam} ${x.year} · ${x.paper}${x.pqno ? ` · Q${x.pqno}` : ""}`;
-  function questionCard(x, no, ids, actions) {
+  function questionCard(x, no, ids, actions, prev) {
+    const sameP = x.passage && prev && prev.passage && prev.passage.id === x.passage.id;
     const sol = x.solution ? h("details", { class: "qc-sol" }, h("summary", {}, "Solution")) : null;
     if (sol) sol.addEventListener("toggle", () => { if (sol.open && sol.children.length === 1) { sol.append(x.fmt === "html" ? richNode(x.solution) : h("div", { style: "white-space:pre-wrap" }, x.solution)); renderMath(sol); } });
     return h("article", { class: "qc" },
@@ -1551,6 +1563,7 @@
         h("span", { class: "small muted qc-meta" }, [x.chapter, x.topic, x.qstyle === "paragraph" ? "Paragraph" : x.qstyle === "matrix" ? "Match the column" : "", QT[x.qtype]].filter(Boolean).join(" · ")),
         lvPill(x.difficulty), x.neet ? h("span", { class: "pill neet" }, "NEET") : null, x.paper ? h("span", { class: "pill navy" }, paperLabel(x)) : x.source ? h("span", { class: "pill navy" }, x.source) : x.exam ? h("span", { class: "pill" }, x.exam) : null),
       x.pnote ? h("p", { class: "yp-fix small" }, h("b", {}, "Corrected: "), x.pnote) : null,
+      psgBox(x.passage, !sameP, sameP ? " · same as the question above" : ""),
       x.fmt === "html" ? richNode(splitOptions(x).stem) : x.text ? h("div", { style: "white-space:pre-wrap" }, x.text) : null,
       x.image ? h("img", { src: x.image, alt: `Question ${x.id}`, style: "max-width:100%;border-radius:4px" }) : null,
       tryIt(x),
@@ -1583,6 +1596,7 @@
         h("div", { class: "chips" }, [q.paper ? "" : q.exam, q.chapter, q.topic, QT[q.qtype]].filter(Boolean).map(t => h("span", { class: "chip" }, t)),
           lvPill(q.difficulty), q.neet ? h("span", { class: "pill neet" }, "NEET") : null, q.paper ? h("span", { class: "pill navy" }, paperLabel(q)) : q.source ? h("span", { class: "pill navy" }, q.source) : null),
         q.pnote ? h("p", { class: "yp-fix small" }, h("b", {}, "Corrected: "), q.pnote) : null,
+        psgBox(q.passage, true),
         q.fmt === "html" ? richNode(splitOptions(q).stem) : q.text ? h("div", { style: "white-space:pre-wrap" }, q.text) : null,
         q.image ? h("img", { src: q.image, alt: `Question ${q.id}`, style: "max-width:100%;border-radius:4px" }) : null,
         tryIt(q),
@@ -1638,9 +1652,11 @@
     return { sel, note, sync };
   }
 
+  let pendingPsg = null;   // "Add another question to this paragraph": the new question starts with the same paragraph
   route(/^\/bank\/(new|\d+)$/, async (view, id) => {
     const isNew = id === "new";
-    const [qd, S] = await Promise.all([isNew ? { subject: "Physics", chapter: "", topic: "", qtype: "single", difficulty: "L2", exam: "", text: "", image: "", options: ["", "", "", ""], answer: "", solution: "", bank: "main" } : GET(`/api/questions/${id}`), loadSyl(true)]);
+    const from = isNew ? pendingPsg : null; pendingPsg = null;
+    const [qd, S] = await Promise.all([isNew ? Object.assign({ subject: "Physics", chapter: "", topic: "", qtype: "single", difficulty: "L2", exam: "", text: "", image: "", options: ["", "", "", ""], answer: "", solution: "", bank: "main" }, from || {}) : GET(`/api/questions/${id}`), loadSyl(true)]);
     const subject = h("input", { id: "q-subject", value: qd.subject, list: "subj-list", maxlength: 40 });
     const place = placePicker(S.syllabus, () => subject.value, qd.chapter, qd.topic, ["q-chapter", "q-topic"]);
     const chapter = place.chapter, topic = place.topic;
@@ -1654,6 +1670,25 @@
     const syncPlace = () => { place.draw(); neetBox.hidden = !canNeet(subject.value); if (/^(botany|zoology|biology)$/i.test(subject.value.trim())) bank.value = "neet"; else if (bank.value === "neet") bank.value = "main"; };
     subject.addEventListener("input", syncPlace); qstyle.addEventListener("change", () => lvp.sync());
     const text = h("textarea", { id: "q-text", rows: 6 }, qd.text);
+    // the paragraph a paragraph question shares with the other questions of the same passage
+    const P0 = qd.passage || null;
+    const psgText = h("textarea", { id: "q-passage", rows: 5 }, P0 ? P0.text : "");
+    let psgImage = P0 ? P0.image || "" : "";
+    const psgImgPrev = h("img", { alt: "Paragraph figure", style: "max-width:100%;border-radius:4px" });
+    const psgImgIn = h("input", { id: "q-passage-img", type: "file", accept: "image/png,image/jpeg,image/webp" });
+    const psgRm = h("button", { class: "btn small ghost", type: "button", onclick: () => { psgImage = ""; showPsgImg(); } }, "Remove picture");
+    const showPsgImg = () => { psgImgPrev.hidden = !psgImage; psgRm.hidden = !psgImage; if (psgImage) psgImgPrev.src = psgImage; };
+    psgImgIn.onchange = async () => { const f = psgImgIn.files[0]; psgImgIn.value = ""; if (f) { try { psgImage = await shrinkImage(f); showPsgImg(); } catch (e) { toast("That picture could not be read"); } } };
+    const psgShared = P0 && P0.n > 1 ? `This paragraph is shared by ${P0.n} questions. A change here changes it for all of them.` : "Questions with the same paragraph share it: it is kept once and shown with each of them.";
+    const psgCard = h("fieldset", { class: "psg-edit" }, h("legend", {}, "Paragraph"),
+      h("label", { class: "f" }, "Paragraph text", h("span", { class: "h" }, psgShared), psgText),
+      h("div", { class: "row" }, field("Paragraph picture (optional)", psgImgIn), psgRm), psgImgPrev,
+      !isNew && P0 ? h("button", { class: "btn ghost small", type: "button", onclick: () => {
+        pendingPsg = { subject: subject.value, chapter: chapter.value, topic: topic.value, exam: exam.value, bank: bank.value, qstyle: "paragraph", qtype: qtype.value, difficulty: diff.value,
+          passage: { id: P0.id, text: psgText.value, image: psgImage, fmt: P0.fmt, n: P0.n + 1 } };
+        location.hash = "#/bank/new"; } }, "Add another question to this paragraph") : null);
+    const syncPsg = () => { psgCard.hidden = qstyle.value !== "paragraph"; };
+    qstyle.addEventListener("change", syncPsg);
     let image = qd.image || "";
     const imgPrev = h("img", { alt: "Question image", style: "max-width:100%;border-radius:4px" });
     const imgIn = h("input", { id: "q-img", type: "file", accept: "image/png,image/jpeg,image/webp" });
@@ -1679,6 +1714,7 @@
       prevT = setTimeout(() => {
         const mc = qtype.value === "single" || qtype.value === "multi";
         show(livePrev, h("div", { class: "qprev-h" }, "How students will see it"),
+          qstyle.value === "paragraph" && (psgText.value || psgImage) ? psgBox({ text: psgText.value, image: psgImage, fmt: P0 ? P0.fmt : "" }, true, " ") : null,
           text.value ? (isHtml ? richNode(text.value) : h("div", { style: "white-space:pre-wrap" }, text.value)) : h("p", { class: "muted small" }, "Type the question to see it here."),
           image ? h("img", { src: image, alt: "Diagram", class: "qprev-img" }) : null,
           mc ? h("div", { class: "qprev-opts" }, opts.map((o, i) => o.value ? h("div", { class: "qprev-opt" }, h("b", {}, `(${"ABCD"[i]}) `), isHtml ? richNode(o.value) : h("span", {}, o.value)) : null)) : null,
@@ -1700,7 +1736,8 @@
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, isNew ? "New question" : `Question ${id}`))), preview,
       h("form", { class: "card", onsubmit: async e => {
         e.preventDefault(); err.textContent = "";
-        const body = { subject: subject.value, chapter: chapter.value, topic: topic.value, qtype: qtype.value, difficulty: diff.value, text: text.value, image, options: opts.map(o => o.value), answer: answer.value, solution: solution.value, fmt: qd.fmt || "", source: qd.source || "", bank: bank.value, qstyle: qstyle.value, exam: exam.value, neet: canNeet(subject.value) && neet.checked ? 1 : 0 };
+        const psg = qstyle.value === "paragraph" ? { passage_id: P0 ? P0.id : null, passage_text: psgText.value, passage_image: psgImage, passage_fmt: P0 ? P0.fmt || "" : "" } : { passage_text: "", passage_image: "" };
+        const body = { ...psg, subject: subject.value, chapter: chapter.value, topic: topic.value, qtype: qtype.value, difficulty: diff.value, text: text.value, image, options: opts.map(o => o.value), answer: answer.value, solution: solution.value, fmt: qd.fmt || "", source: qd.source || "", bank: bank.value, qstyle: qstyle.value, exam: exam.value, neet: canNeet(subject.value) && neet.checked ? 1 : 0 };
         try { if (isNew) { const r = await POST("/api/questions", body); toast("Question saved"); location.hash = `#/bank/${r.id}`; } else { await PUT(`/api/questions/${id}`, body); toast("Saved"); } }
         catch (x) { err.textContent = x.message; }
       } },
@@ -1708,7 +1745,7 @@
         h("div", { class: "row" }, field("Subject", subject), field("Chapter", chapter), field("Subtopic", topic, h("a", { href: "#/syllabus" }, "Change the chapter list"))),
         h("datalist", { id: "exam-list" }, ["JEE Main", "JEE Advanced", "NEET", "EAPCET", "Board"].map(s => h("option", { value: s }))),
         h("div", { class: "row" }, field("Question type", qtype), h("label", { class: "f" }, "Level", lvp.note, diff), field("Exam", exam, "Optional"), field("Bank", bank), field("Style", qstyle, "Paragraph or match the column (JEE Advanced)")),
-        neetBox,
+        neetBox, psgCard,
         h("label", { class: "f" }, "Question", h("span", { class: "h no-math" }, "Type to change words. Tap any maths to change it (it opens like Word's equation editor), or use Insert maths. You can also copy text with equations from Word and paste it here."),
           text),
         h("div", { class: "row" }, field("Diagram (optional)", imgIn, "Choose a picture, or copy a screenshot and press Ctrl+V anywhere on this page. It is made small automatically."), rmImg), imgSize, imgPrev,
@@ -1719,8 +1756,9 @@
     // imported (HTML) questions: easy editor instead of the raw code
     // (when the options are written inside the question itself, the separate option boxes are not needed)
     const optsInText = isHtml && !opts.some(o => o.value);
-    richEditor(text, false, !isHtml); richEditor(solution, false, !isHtml); if (!optsInText) opts.forEach(o => richEditor(o, true, !isHtml));
-    sync(); showImg(); syncPlace();
+    richEditor(text, false, !isHtml); richEditor(solution, false, !isHtml); richEditor(psgText, false, !(P0 && P0.fmt === "html"));
+    psgText.addEventListener("input", drawPrev); if (!optsInText) opts.forEach(o => richEditor(o, true, !isHtml));
+    sync(); showImg(); syncPlace(); showPsgImg(); syncPsg();
   }, ["central"]);
 
   // ================================================================ bulk upload of questions
@@ -1771,6 +1809,8 @@
       if (!out.exam) probs.push("a paper needs its exam (JEE Main or JEE Advanced)");
     }
     if (out.qstyle && !["paragraph", "matrix"].includes(out.qstyle)) delete out.qstyle;
+    // a paragraph question: the paragraph text (same text in each of its rows) makes it a paragraph question at level 4 or 5
+    if (String(out.passage || "").trim() || String(out.pdiagram || "").trim()) { out.passage = String(out.passage || "").trim(); out.qstyle = "paragraph"; out.difficulty = lvFix(out.difficulty, out.qtype, "paragraph"); }
     out.problems = probs;
     return out;
   }
@@ -1826,7 +1866,8 @@
     return rows.map((r, i) => ({ no: String(i + 2), text: pick(r, "question", "questiontext", "q"), options: ["a", "b", "c", "d"].map(L => pick(r, "option" + L, "opt" + L, L)),
       answer: pick(r, "answer", "ans", "key", "correctanswer"), solution: pick(r, "solution", "sol", "explanation"), diagram: pick(r, "diagram", "image", "figure", "picture"),
       subject: pick(r, "subject"), chapter: pick(r, "chapter"), topic: pick(r, "topic", "subtopic"), type: pick(r, "type", "questiontype"), difficulty: pick(r, "level", "difficulty"), exam: pick(r, "exam"), neet: pick(r, "neet"),
-      year: pick(r, "year"), paper: pick(r, "paper", "shift"), pqno: pick(r, "paperqno", "qno", "questionno", "papernumber"), pnote: pick(r, "note", "correction", "correctionnote"), qstyle: pick(r, "style") }))
+      year: pick(r, "year"), paper: pick(r, "paper", "shift"), pqno: pick(r, "paperqno", "qno", "questionno", "papernumber"), pnote: pick(r, "note", "correction", "correctionnote"), qstyle: pick(r, "style"),
+      passage: pick(r, "passage", "paragraph", "comprehension", "passagetext"), pdiagram: pick(r, "passagediagram", "paragraphdiagram", "passagepicture", "paragraphpicture", "passageimage") }))
       .filter(q => q.text || q.options.some(Boolean) || q.answer);
   }
   // ================================================================ question templates
@@ -2786,6 +2827,7 @@ Chapter: Newton's Laws of Motion` });
         return out;
       });
       for (const q of items) if (q.diagram && !pics.has(String(q.diagram).trim().toLowerCase())) q.problems.push(`picture "${q.diagram}" not chosen`);
+      for (const q of items) if (q.pdiagram && !pics.has(String(q.pdiagram).trim().toLowerCase())) q.problems.push(`paragraph picture "${q.pdiagram}" not chosen`);
       drawResult();
     }
     function drawResult() {
@@ -2799,6 +2841,7 @@ Chapter: Newton's Laws of Motion` });
           q.pnote ? h("p", { class: "yp-fix small" }, h("b", {}, "Corrected: "), q.pnote) : null,
           q.warnings && q.warnings.length ? h("p", { class: "small", style: "margin:4px 0;color:var(--warn,#b7791f)" }, "Note: " + q.warnings.join("; ") + ". It will still be saved; you can add it to the chapter list later.") : null,
           q.problems.length ? h("p", { class: "err small", style: "margin:4px 0" }, "⚠ " + q.problems.join("; ")) : null,
+          q.passage || q.pdiagram ? psgBox({ text: q.passage || "", fmt: "", image: q.pdiagram && pics.has(String(q.pdiagram).trim().toLowerCase()) ? URL.createObjectURL(pics.get(String(q.pdiagram).trim().toLowerCase())) : "" }, i === 0 || items[i - 1].passage !== q.passage, i > 0 && items[i - 1].passage === q.passage ? " · same as the row above" : " ") : null,
           q.text ? (q.fmt === "html" ? richNode(q.text) : h("div", { style: "white-space:pre-wrap" }, q.text)) : null,
           q.diagram && pics.has(String(q.diagram).trim().toLowerCase()) ? h("img", { class: "bk-img", alt: q.diagram, src: URL.createObjectURL(pics.get(String(q.diagram).trim().toLowerCase())) }) : null,
           q.options.some(Boolean) ? h("div", { class: "bk-opts" }, q.options.map((o, k) => o ? h("div", { class: "qprev-opt" }, h("b", {}, `(${"ABCD"[k]}) `), q.fmt === "html" ? richNode(o) : h("span", { style: "white-space:pre-wrap" }, o)) : null)) : null,
@@ -2808,15 +2851,18 @@ Chapter: Newton's Laws of Motion` });
     async function saveAll(btn) {
       btn.disabled = true; err.textContent = "";
       try {
-        const done = [];
+        const done = [], pShrunk = new Map();
         for (let i = 0; i < items.length; i += 25) {
           btn.textContent = `Saving ${Math.min(i + 25, items.length)} of ${items.length}…`;
           const chunk = [];
           for (const q of items.slice(i, i + 25)) {
             const f = q.diagram ? pics.get(String(q.diagram).trim().toLowerCase()) : null;
+            const pf = q.pdiagram ? pics.get(String(q.pdiagram).trim().toLowerCase()) : null;
+            if (pf && !pShrunk.has(pf)) pShrunk.set(pf, await shrinkImage(pf));   // one paragraph picture, made small once, so its questions share it
+            const psg = q.qstyle === "paragraph" && (q.passage || pf) ? { passage_text: q.passage || "", passage_image: pf ? pShrunk.get(pf) : "" } : {};
             chunk.push({ row: q.no, subject: q.subject, chapter: q.chapter, topic: q.topic, qtype: q.qtype, difficulty: q.difficulty, exam: q.exam, bank: q.bank, neet: q.neet ? 1 : 0,
               year: q.year || null, paper: q.paper || "", pqno: q.pqno || null, pnote: q.pnote || "", qstyle: q.qstyle || "",
-              text: q.text, options: q.options, answer: q.answer, solution: q.solution, fmt: q.fmt || "", image: f ? await shrinkImage(f) : "" });
+              text: q.text, options: q.options, answer: q.answer, solution: q.solution, fmt: q.fmt || "", image: f ? await shrinkImage(f) : "", ...psg });
           }
           const r = await POST("/api/questions/upload", { questions: chunk });
           if (!r.ok) { err.textContent = `Not saved from here on: ${r.errors.map(e => `${mode === "text" ? "Q" : "row "}${e.row}: ${e.error}`).join("; ")}` + (done.length ? ` (${done.length} were saved before this.)` : ""); btn.textContent = "Save"; return; }

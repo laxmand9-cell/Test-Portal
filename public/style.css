@@ -1394,3 +1394,11 @@ button.pl-c { cursor: pointer } button.pl-c:hover { border-color: var(--navy) }
 .yp-head h2 { margin: 0; font-size: 18px }
 .yp-fix { margin: 6px 0 0; padding: 6px 9px; border-radius: 6px; background: var(--warn-soft); color: var(--text, inherit) }
 .yp-note { border-left: 4px solid var(--gold); margin-bottom: 12px }
+/* paragraph (passage) questions: the shared paragraph above each of its questions */
+details.psg { background: var(--sunk); border-left: 3px solid var(--gold); border-radius: 4px; padding: 6px 10px; }
+details.psg > summary { cursor: pointer; }
+details.psg .psg-body { margin-top: 6px; display: grid; gap: 6px; line-height: 1.6; }
+.rich .pre { white-space: pre-wrap; }
+.rich .passage img { max-width: 100%; height: auto; background: #fff; border-radius: 4px; }
+fieldset.psg-edit { border: 1px solid var(--line); border-left: 3px solid var(--gold); border-radius: var(--r); padding: 10px 12px; display: grid; gap: 8px; }
+fieldset.psg-edit legend { font-weight: 600; padding: 0 4px; }

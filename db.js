@@ -29,6 +29,8 @@ const TABLES = [
      qtype TEXT NOT NULL, difficulty TEXT DEFAULT 'Medium', text TEXT DEFAULT '', image TEXT DEFAULT '', options TEXT DEFAULT '[]',
      answer TEXT NOT NULL DEFAULT '', solution TEXT DEFAULT '', created_by INTEGER, created_at TEXT DEFAULT {NOW},
      fmt TEXT DEFAULT '', source TEXT DEFAULT '', ref TEXT DEFAULT '', year INTEGER, exam TEXT DEFAULT '')`,
+  // a paragraph (passage) that several questions share: kept once, each question points to it with passage_id
+  `passages (id {ID}, text TEXT NOT NULL DEFAULT '', image TEXT NOT NULL DEFAULT '', fmt TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT {NOW})`,
   `tests (id {ID}, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, test_date TEXT DEFAULT '',
      sheet TEXT NOT NULL, answer_key TEXT DEFAULT '{}', published INTEGER NOT NULL DEFAULT 0, created_by INTEGER,
      created_at TEXT DEFAULT {NOW})`,
@@ -75,12 +77,14 @@ const ADDED_COLUMNS = [["questions", "fmt", "TEXT DEFAULT ''"], ["questions", "s
   ["questions", "hidden", "INTEGER DEFAULT 0"], ["questions", "bank", "TEXT DEFAULT ''"], ["questions", "qstyle", "TEXT DEFAULT ''"],
   ["campuses", "code", "TEXT DEFAULT ''"], ["batches", "type_id", "INTEGER"], ["batches", "section", "INTEGER"], ["batch_types", "next_id", "INTEGER"], ["questions", "tpl_id", "INTEGER"], ["questions", "tpl_vals", "TEXT DEFAULT ''"], ["practice", "kind", "TEXT DEFAULT ''"], ["questions", "tpl_form", "INTEGER DEFAULT 0"], ["templates", "variety", "TEXT"], ["tests", "blueprint", "TEXT DEFAULT ''"], ["practice", "adapt", "TEXT DEFAULT ''"], ["questions", "neet", "INTEGER DEFAULT 0"],
   // past papers: which paper a question came from (exam + year + paper, e.g. "22 Jan Shift 1"), its number there, and any correction note
-  ["questions", "paper", "TEXT DEFAULT ''"], ["questions", "pqno", "INTEGER"], ["questions", "pnote", "TEXT DEFAULT ''"]];
+  ["questions", "paper", "TEXT DEFAULT ''"], ["questions", "pqno", "INTEGER"], ["questions", "pnote", "TEXT DEFAULT ''"],
+  // paragraph questions: the passage they share
+  ["questions", "passage_id", "INTEGER"]];
 // indexes for lookups that run on most student and teacher pages (added Dec 2026 for larger institutes)
 const INDEXES = ["CREATE INDEX IF NOT EXISTS results_student ON results (student_id)", "CREATE INDEX IF NOT EXISTS test_questions_q ON test_questions (question_id)",
   "CREATE INDEX IF NOT EXISTS test_batches_batch ON test_batches (batch_id)", "CREATE INDEX IF NOT EXISTS users_batch ON users (batch_id, role)",
   "CREATE INDEX IF NOT EXISTS users_campus ON users (campus_id, role)", "CREATE INDEX IF NOT EXISTS attempts_student ON attempts (student_id)",
-  "CREATE INDEX IF NOT EXISTS attempts_open ON attempts (submitted_at, ends_at)", "CREATE INDEX IF NOT EXISTS attendance_day ON attendance (day)", "CREATE INDEX IF NOT EXISTS score_rows_student ON score_rows (student_id)", "CREATE INDEX IF NOT EXISTS score_rows_batch ON score_rows (test_id, batch_id)","CREATE INDEX IF NOT EXISTS enquiries_mobile ON enquiries (mobile)", "CREATE INDEX IF NOT EXISTS enquiries_campus ON enquiries (campus_id, status)", "CREATE INDEX IF NOT EXISTS enquiry_notes_e ON enquiry_notes (enquiry_id)", "CREATE INDEX IF NOT EXISTS questions_ref ON questions (ref)", "CREATE INDEX IF NOT EXISTS questions_bank ON questions (bank, subject)", "CREATE INDEX IF NOT EXISTS questions_chapter ON questions (subject, chapter)", "CREATE INDEX IF NOT EXISTS questions_tpl ON questions (tpl_id)", "CREATE INDEX IF NOT EXISTS practice_student ON practice (student_id)", "CREATE INDEX IF NOT EXISTS questions_paper ON questions (exam, year, paper)"];
+  "CREATE INDEX IF NOT EXISTS attempts_open ON attempts (submitted_at, ends_at)", "CREATE INDEX IF NOT EXISTS attendance_day ON attendance (day)", "CREATE INDEX IF NOT EXISTS score_rows_student ON score_rows (student_id)", "CREATE INDEX IF NOT EXISTS score_rows_batch ON score_rows (test_id, batch_id)","CREATE INDEX IF NOT EXISTS enquiries_mobile ON enquiries (mobile)", "CREATE INDEX IF NOT EXISTS enquiries_campus ON enquiries (campus_id, status)", "CREATE INDEX IF NOT EXISTS enquiry_notes_e ON enquiry_notes (enquiry_id)", "CREATE INDEX IF NOT EXISTS questions_ref ON questions (ref)", "CREATE INDEX IF NOT EXISTS questions_bank ON questions (bank, subject)", "CREATE INDEX IF NOT EXISTS questions_chapter ON questions (subject, chapter)", "CREATE INDEX IF NOT EXISTS questions_tpl ON questions (tpl_id)", "CREATE INDEX IF NOT EXISTS practice_student ON practice (student_id)", "CREATE INDEX IF NOT EXISTS questions_paper ON questions (exam, year, paper)", "CREATE INDEX IF NOT EXISTS questions_passage ON questions (passage_id)"];
 const PG_NOW = "to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS')";
 
 // PostgreSQL error -> the same messages the SQLite backend gives, so callers handle one kind

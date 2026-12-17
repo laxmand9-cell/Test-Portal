@@ -548,7 +548,8 @@ function cleanQuestion(b) {
   if (image && !/^data:image\/(png|jpeg|webp|gif);base64,/.test(image) && !/^\/qimg\/[0-9a-f]+\.(webp|jpg|png)$/.test(image)) bad("Image must be PNG, JPG or WEBP.");
   if (!str(b.text, 60000) && !image) bad("Add the question text or an image.");
   const subject = str(b.subject, 40) || bad("Subject is needed.");
-  const qstyle = ["paragraph", "matrix"].includes(b.qstyle) ? b.qstyle : "";
+  const psg = passageOf(b);
+  const qstyle = psg && psg.text != null && (psg.text || psg.image) ? "paragraph" : ["paragraph", "matrix"].includes(b.qstyle) ? b.qstyle : "";
   const bank = bankFor(b.bank, subject);
   // a NEET tag: ticked, chosen as the NEET bank, or the exam says NEET; Biology is NEET anyway
   const neet = isBio(subject) || yes(b.neet) || b.bank === "neet" || /neet/i.test(String(b.exam || "")) ? 1 : 0;
@@ -556,8 +557,63 @@ function cleanQuestion(b) {
     subject, chapter: str(b.chapter, 120), topic: str(b.topic, 120), qtype,
     difficulty: SYL.fixLevel(b.difficulty, qtype, qstyle), exam: str(b.exam, 40),
     text: str(b.text, 60000), image, options: JSON.stringify(options), answer, solution: str(b.solution, 60000),
-    fmt: b.fmt === "html" ? "html" : "", source: str(b.source, 120), bank, qstyle, neet, ...paperOf(b),
+    fmt: b.fmt === "html" ? "html" : "", source: str(b.source, 120), bank, qstyle, neet, ...paperOf(b), passage_id: null, _psg: psg,
   };
+}
+// a paragraph question's passage, as sent: passage_text (and passage_image, passage_fmt), and passage_id when it is an
+// existing passage being edited. Not sent at all (an older form) = keep the question's passage as it is.
+function passageOf(b) {
+  if (!("passage_text" in b) && !("passage_image" in b) && !("passage_id" in b)) return null;
+  const text = str(b.passage_text, 60000), image = str(b.passage_image, 3_000_000);
+  if (image && !/^data:image\/(png|jpeg|webp|gif);base64,/.test(image) && !/^\/qimg\/[0-9a-f]+\.(webp|jpg|png)$/.test(image)) bad("The paragraph's picture must be PNG, JPG or WEBP.");
+  const id = Number(b.passage_id);
+  return { id: Number.isInteger(id) && id > 0 ? id : null, text, image, fmt: b.passage_fmt === "html" ? "html" : "" };
+}
+// saves a question's passage and sets q.passage_id: an existing passage (by its id) is changed for every question that
+// shares it; a new one is matched to a passage with the same text and picture, so the questions of one paragraph share it
+async function placePassage(q, keepId) {
+  const p = q._psg; delete q._psg;
+  if (!p) { q.passage_id = keepId || null; return q; }
+  if (!p.text && !p.image) { q.passage_id = null; return q; }
+  if (/^data:image\//.test(p.image)) p.image = await saveImage(p.image);
+  if (p.id && await q1("SELECT id FROM passages WHERE id=?", p.id)) {
+    await run("UPDATE passages SET text=?, image=?, fmt=? WHERE id=?", p.text, p.image, p.fmt, p.id);
+    q.passage_id = p.id; return q;
+  }
+  const same = await q1("SELECT id FROM passages WHERE text=? AND image=? AND fmt=? ORDER BY id LIMIT 1", p.text, p.image, p.fmt);
+  q.passage_id = same ? same.id : await insert("INSERT INTO passages (text, image, fmt) VALUES (?,?,?)", p.text, p.image, p.fmt);
+  return q;
+}
+// passages for a list of question rows: each row with passage_id gets passage {id, text, image, fmt, n} (n = questions sharing it)
+async function withPassages(rows, cut) {
+  const ids = [...new Set(rows.map(r => Number(r.passage_id)).filter(Boolean))];
+  if (!ids.length) return rows;
+  const ps = new Map((await qa(`SELECT p.id, ${cut ? `substr(p.text,1,${cut}) AS text` : "p.text"}, p.image, p.fmt, (SELECT COUNT(*) FROM questions q WHERE q.passage_id=p.id AND COALESCE(q.hidden,0)<>2) AS n FROM passages p WHERE ${inList("p.id", ids)}`)).map(p => [Number(p.id), p]));
+  for (const r of rows) { const p = ps.get(Number(r.passage_id)); if (p) r.passage = { id: Number(p.id), text: p.text, image: p.image, fmt: p.fmt, n: Number(p.n) }; }
+  return rows;
+}
+// for papers, online tests and reports: the passage is put in front of the question itself, so every screen shows it.
+// sameAs: on a printed paper, the next question of the same paragraph only points back to it
+const escHtml = s => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const preHtml = s => (s ? `<div class="pre">${escHtml(s)}</div>` : "");
+function mergePassage(r, sameAs) {
+  const p = r.passage; delete r.passage; delete r.passage_id;
+  if (!p) return r;
+  if (sameAs) {
+    const line = `Use the paragraph given with Question ${sameAs}.`;
+    r.text = r.fmt === "html" ? `<p><i>${escHtml(line)}</i></p>${r.text || ""}` : `${line}\n\n${r.text || ""}`;
+    return r;
+  }
+  if (r.fmt !== "html" && p.fmt !== "html" && !(p.image && r.image)) {
+    r.text = `PARAGRAPH\n${p.text}\n\nQUESTION\n${r.text || ""}`;
+    if (!r.image) r.image = p.image;
+    return r;
+  }
+  const opts = Array.isArray(r.options) ? r.options : null;
+  if (r.fmt !== "html") { r.text = preHtml(r.text); if (opts) r.options = opts.map(o => (o ? preHtml(o) : o)); if (r.solution) r.solution = preHtml(r.solution); }
+  r.text = `<div class="passage"><p><b>Paragraph</b></p>${p.fmt === "html" ? p.text : preHtml(p.text)}${p.image ? `<p><img src="${p.image}" alt="Figure"></p>` : ""}</div>${r.text || ""}`;
+  r.fmt = "html";
+  return r;
 }
 // a past-paper question: its year, the paper (e.g. "22 Jan Shift 1" or "Paper 1"), its number in that paper and a note on any correction
 function paperOf(b) {
@@ -569,7 +625,7 @@ function paperOf(b) {
   return { year, paper, pqno, pnote: str(b.pnote, 4000) };
 }
 // columns written when a question is added or changed
-const QCOLS = ["subject", "chapter", "topic", "qtype", "difficulty", "text", "image", "options", "answer", "solution", "fmt", "source", "exam", "bank", "qstyle", "neet", "year", "paper", "pqno", "pnote"];
+const QCOLS = ["subject", "chapter", "topic", "qtype", "difficulty", "text", "image", "options", "answer", "solution", "fmt", "source", "exam", "bank", "qstyle", "neet", "year", "paper", "pqno", "pnote", "passage_id"];
 const insertQuestion = (q, userId) => insert(`INSERT INTO questions (${QCOLS.join(", ")}, created_by) VALUES (${QCOLS.map(() => "?").join(",")},?)`, ...QCOLS.map(c => q[c]), userId);
 // where a question is stored: Botany/Zoology/Biology in the NEET bank; JEE Advanced questions are in the Main + Adv bank ("main"); the NEET tab is a filter over it
 function bankFor(bank, subject) {
@@ -662,9 +718,10 @@ app.get("/api/questions", auth, admin, wrap(async req => {
   const full = req.query.full === "1";
   const limit = Math.min(Math.max(1, Number(req.query.limit) || 100), full ? 50 : 300), offset = Math.max(0, Number(req.query.offset) || 0);
   const cols = full ? "text, solution, image, options" : "substr(text,1,400) AS text, CASE WHEN image != '' THEN 1 ELSE 0 END AS has_image";
-  const rows = await qa(`SELECT id, subject, chapter, topic, qtype, qstyle, difficulty, ${cols}, answer, fmt, source, year, exam, paper, pqno, pnote, COALESCE(neet,0) AS neet
+  const rows = await qa(`SELECT id, subject, chapter, topic, qtype, qstyle, difficulty, ${cols}, answer, fmt, source, year, exam, paper, pqno, pnote, COALESCE(neet,0) AS neet, passage_id
                    FROM questions WHERE ${w} ORDER BY ${req.query.order === "random" ? "RANDOM()" : pastPaperKey(req.query.pyqpaper) ? "pqno, id" : "subject, chapter, year DESC, id"} LIMIT ${limit} OFFSET ${offset}`, ...args);
   if (full) rows.forEach(r => (r.options = JSON.parse(r.options || "[]")));
+  await withPassages(rows, full ? 0 : 400);
   // lists for the filters, limited to the chosen bank (and past-year / practice) so every choice has questions behind it
   const bw = ["COALESCE(hidden,0)=0", "tpl_id IS NULL"], ba = [];
   const bkw = bankWhere(req.query.bank); if (bkw) { bw.push(bkw.w); ba.push(...bkw.a); }
@@ -814,12 +871,13 @@ app.get("/api/questions/:id", auth, admin, wrap(async req => {
   const q = await q1("SELECT * FROM questions WHERE id=?", req.params.id);
   if (!q) throw new HttpError(404, "Not found");
   q.options = JSON.parse(q.options || "[]");
+  await withPassages([q]);
   return q;
 }));
 // pictures are kept once in the images table and the question holds only a short link to it
 async function storeQuestionImage(q) { if (/^data:image\/(png|jpeg|webp);base64,/.test(q.image)) q.image = await saveImage(q.image); return q; }
 app.post("/api/questions", auth, central, wrap(async req => {
-  const q = await storeQuestionImage(cleanQuestion(req.body || {}));
+  const q = await placePassage(await storeQuestionImage(cleanQuestion(req.body || {})));
   await placeInList([q]);
   return { id: await insertQuestion(q, req.user.id) };
 }));
@@ -833,7 +891,7 @@ app.post("/api/questions/upload", auth, central, wrap(async req => {
   list.forEach((b, i) => { try { clean.push(cleanQuestion(b)); } catch (e) { errors.push({ row: (b && b.row) || i + 1, error: e.message }); } });
   if (errors.length) return { ok: false, errors };
   await placeInList(clean);
-  for (const q of clean) await storeQuestionImage(q);
+  for (const q of clean) await placePassage(await storeQuestionImage(q));
   const ids = await tx(async () => {
     const out = [];
     for (const q of clean) out.push(await insertQuestion(q, req.user.id));
@@ -847,13 +905,22 @@ app.put("/api/questions/:id", auth, central, wrap(async req => {
   // an edit from a form that doesn't know about past papers keeps the question's paper details
   const keep = req.body && "paper" in req.body ? null : await q1("SELECT year, paper, pqno, pnote FROM questions WHERE id=?", req.params.id);
   if (keep) Object.assign(q, { year: keep.year, paper: keep.paper || "", pqno: keep.pqno, pnote: keep.pnote || "" });
+  const was = await q1("SELECT passage_id FROM questions WHERE id=?", req.params.id);
+  await placePassage(q, was && was.passage_id);
+  if (q.passage_id && q.qstyle !== "paragraph") q.qstyle = "paragraph";
   await run(`UPDATE questions SET ${QCOLS.map(c => c + "=?").join(", ")} WHERE id=?`, ...QCOLS.map(c => q[c]), req.params.id);
+  if (was && was.passage_id && was.passage_id !== q.passage_id) await dropLonePassage(was.passage_id);
   return { ok: true };
 }));
 app.delete("/api/questions/:id", auth, central, wrap(async req => {
   if (await q1("SELECT 1 AS x FROM test_questions WHERE question_id=?", req.params.id)) bad("This question is used in a test, so it can't be deleted.");
-  await run("DELETE FROM questions WHERE id=?", req.params.id); return { ok: true };
+  const was = await q1("SELECT passage_id FROM questions WHERE id=?", req.params.id);
+  await run("DELETE FROM questions WHERE id=?", req.params.id);
+  if (was && was.passage_id) await dropLonePassage(was.passage_id);
+  return { ok: true };
 }));
+// a passage no question uses any more is removed
+const dropLonePassage = id => run("DELETE FROM passages WHERE id=? AND NOT EXISTS (SELECT 1 FROM questions WHERE passage_id=?)", id, id);
 
 // ------------------------------------------------------------------ chapters and subtopics (the central team's own list)
 // The list starts as syllabus.js; once the central team changes anything it is kept in settings ("syllabus").
@@ -1249,8 +1316,8 @@ async function sharedOf(t, val) {
   let p = testShared.get(val);
   if (!p) { p = (async () => {
     const { scored, layout } = val;
-    const linked = Object.fromEntries((await qa(`SELECT tq.qno, q.text, q.image, q.options, q.solution, q.chapter, q.topic, q.difficulty, q.fmt, q.source FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=?`, t.id))
-      .map(r => [r.qno, { text: r.text, image: r.image, options: JSON.parse(r.options || "[]"), solution: r.solution, chapter: r.chapter, topic: r.topic, level: r.difficulty, fmt: r.fmt, source: r.source }]));
+    const linked = Object.fromEntries((await withPassages(await qa(`SELECT tq.qno, q.text, q.image, q.options, q.solution, q.chapter, q.topic, q.difficulty, q.fmt, q.source, q.passage_id FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=?`, t.id)))
+      .map(r => [r.qno, mergePassage({ text: r.text, image: r.image, options: JSON.parse(r.options || "[]"), solution: r.solution, chapter: r.chapter, topic: r.topic, level: r.difficulty, fmt: r.fmt, source: r.source, passage: r.passage })]));
     // how the whole institute did on each question, and the average time spent (online tests)
     const rightN = {}, tried = {};
     for (const x of scored) for (const d of x.detail) { if (["correct", "bonus"].includes(d.result)) rightN[d.q] = (rightN[d.q] || 0) + 1; if (["correct", "bonus", "wrong", "partial"].includes(d.result)) tried[d.q] = (tried[d.q] || 0) + 1; }
@@ -1276,8 +1343,8 @@ async function studentReport(t, studentId) {
   if (!mineRow || !res) throw new HttpError(404, "No sheet read for this student yet.");
   const s = { ...headOf(mineRow), detail: markOne(t, res.answers).detail };
   const scored = { length: sh.n };
-  const linkedRows = await qa(`SELECT tq.qno, q.text, q.image, q.options, q.solution, q.chapter, q.topic, q.difficulty, q.fmt, q.source FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=?`, t.id);
-  sh.linked = Object.fromEntries(linkedRows.map(r => [r.qno, { text: r.text, image: r.image, options: JSON.parse(r.options || "[]"), solution: r.solution, chapter: r.chapter, topic: r.topic, level: r.difficulty, fmt: r.fmt, source: r.source }]));
+  const linkedRows = await withPassages(await qa(`SELECT tq.qno, q.text, q.image, q.options, q.solution, q.chapter, q.topic, q.difficulty, q.fmt, q.source, q.passage_id FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=?`, t.id));
+  sh.linked = Object.fromEntries(linkedRows.map(r => [r.qno, mergePassage({ text: r.text, image: r.image, options: JSON.parse(r.options || "[]"), solution: r.solution, chapter: r.chapter, topic: r.topic, level: r.difficulty, fmt: r.fmt, source: r.source, passage: r.passage })]));
   sh.fullOf = Object.fromEntries(OMR.questionIndex(layout).map(x => [x.qno, x.sec]));
   sh.avg = a => (a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(1) : 0);
   sh.byBatch = new Map([[s.batch_id, (await qa("SELECT student_id, batch_id, campus_id, zone_id, head FROM score_rows WHERE test_id=? AND batch_id=?", t.id, s.batch_id)).map(headOf)]]);
@@ -1667,9 +1734,17 @@ app.put("/api/settings/paper", auth, central, wrap(async req => {
 app.get("/api/tests/:id/paper", auth, admin, wrap(async req => {
   const t = await testRow(await visibleTest(req.user, req.params.id));
   const layout = layoutOf(t);
-  const qs = await qa(`SELECT tq.qno, q.id, q.text, q.image, q.options, q.fmt, q.qtype, q.answer, q.solution, q.source, q.chapter FROM test_questions tq
-                       JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=? ORDER BY tq.qno`, t.id);
-  qs.forEach(q => (q.options = JSON.parse(q.options || "[]")));
+  const qs = await withPassages(await qa(`SELECT tq.qno, q.id, q.text, q.image, q.options, q.fmt, q.qtype, q.answer, q.solution, q.source, q.chapter, q.passage_id FROM test_questions tq
+                       JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=? ORDER BY tq.qno`, t.id));
+  // a paragraph is printed once: the next question of the same paragraph points back to it
+  let lastP = null, lastNo = null, firstOf = null;
+  for (const q of qs) {
+    q.options = JSON.parse(q.options || "[]");
+    const pid = q.passage ? q.passage.id : null;
+    const same = pid && pid === lastP && Number(q.qno) === Number(lastNo) + 1 ? firstOf : null;
+    if (pid && !same) firstOf = q.qno;
+    lastP = pid; lastNo = q.qno; mergePassage(q, same);
+  }
   return { test: { id: t.id, code: t.code, name: t.name, test_date: t.test_date, duration: t.duration || DEFAULT_MIN[t.sheet] || 180, sheet_title: layout.title, answer_key: t.answer_key },
     sections: layout.sections.map(s => ({ name: s.name, subject: s.subject, qtype: s.qtype, count: s.count, options: s.options, marks: s.marks })),
     questions: qs, settings: await paperSettings() };
@@ -1758,8 +1833,8 @@ async function myCbtTest(req) {
 // paper for the exam screen: questions without answers or solutions
 async function cbtPaper(t) {
   const layout = layoutOf(t);
-  const qs = await qa(`SELECT tq.qno, q.text, q.image, q.options, q.fmt, q.qtype FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=? ORDER BY tq.qno`, t.id);
-  const byNo = Object.fromEntries(qs.map(q => [q.qno, { text: q.text, image: q.image, options: JSON.parse(q.options || "[]"), fmt: q.fmt }]));
+  const qs = await withPassages(await qa(`SELECT tq.qno, q.text, q.image, q.options, q.fmt, q.qtype, q.passage_id FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=? ORDER BY tq.qno`, t.id));
+  const byNo = Object.fromEntries(qs.map(q => [q.qno, mergePassage({ text: q.text, image: q.image, options: JSON.parse(q.options || "[]"), fmt: q.fmt, passage: q.passage })]));
   return {
     sections: layout.sections.map(s => ({ name: s.name, subject: s.subject, qtype: s.qtype, count: s.count, options: s.options, marks: s.marks })),
     questions: OMR.questionIndex(layout).map(({ qno, si }) => ({ qno, si, ...(byNo[qno] || { missing: true }) })),
@@ -2308,7 +2383,15 @@ async function apPlanner(t, opts) {
     const bkw = bankWhere(opts.bank); if (bkw) { w.push(bkw.w); a.push(...bkw.a); }
     if (opts.pyq === "1") w.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
     if (opts.pyq === "0") w.push("(year IS NULL AND COALESCE(exam,'') = '')");
-    const rows = (await qa(`SELECT id FROM questions WHERE ${w.join(" AND ")} ORDER BY RANDOM() LIMIT 400`, ...a)).map(r => r.id).filter(id => !batchUsed.has(id));
+    let got = (await qa(`SELECT id, passage_id, pqno FROM questions WHERE ${w.join(" AND ")} ORDER BY RANDOM() LIMIT 400`, ...a)).filter(r => !batchUsed.has(r.id));
+    if (style === "paragraph") {   // the questions of one paragraph come one after another, in their order, so a paper gets the paragraph whole
+      const byP = new Map(); for (const r of got) if (r.passage_id) { if (!byP.has(r.passage_id)) byP.set(r.passage_id, []); byP.get(r.passage_id).push(r); }
+      const seen = new Set(), out = [];
+      for (const r of got) { if (!r.passage_id) { out.push(r); continue; } if (seen.has(r.passage_id)) continue; seen.add(r.passage_id);
+        out.push(...byP.get(r.passage_id).sort((x, y) => (x.pqno || 0) - (y.pqno || 0) || x.id - y.id)); }
+      got = out;
+    }
+    const rows = got.map(r => r.id);
     pools.set(k, rows); return rows;
   }
   async function fromBank(sec, scope, level, skip) {
@@ -2359,8 +2442,8 @@ async function apPlanner(t, opts) {
 async function apItem(got) {
   if (!got) return null;
   if (got.kind === "bank") {
-    const q = await q1("SELECT id, subject, chapter, topic, qtype, qstyle, difficulty, text, solution, image, options, answer, fmt, source, year, exam FROM questions WHERE id=?", got.id);
-    q.options = JSON.parse(q.options || "[]"); q.difficulty = levelOf(q.difficulty);
+    const q = await q1("SELECT id, subject, chapter, topic, qtype, qstyle, difficulty, text, solution, image, options, answer, fmt, source, year, exam, passage_id FROM questions WHERE id=?", got.id);
+    q.options = JSON.parse(q.options || "[]"); q.difficulty = levelOf(q.difficulty); await withPassages([q]);
     return { kind: "bank", id: q.id, q, level: got.level, scope: got.scope };
   }
   const tp = got.tpl, v = got.v;

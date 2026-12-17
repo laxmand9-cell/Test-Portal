@@ -1402,3 +1402,10 @@ details.psg .psg-body { margin-top: 6px; display: grid; gap: 6px; line-height: 1
 .rich .passage img { max-width: 100%; height: auto; background: #fff; border-radius: 4px; }
 fieldset.psg-edit { border: 1px solid var(--line); border-left: 3px solid var(--gold); border-radius: var(--r); padding: 10px 12px; display: grid; gap: 8px; }
 fieldset.psg-edit legend { font-weight: 600; padding: 0 4px; }
+
+/* question cards stay inside their box on narrow screens: long text wraps, wide maths scrolls inside the card */
+.qc, .qview, details.psg .psg-body { grid-template-columns: minmax(0, 1fr); overflow-wrap: break-word; }
+.qc > *, .qview > *, .psg-body > * { min-width: 0; max-width: 100%; }
+.qc .katex-display, .qview .katex-display, details.psg .katex-display { overflow-x: auto; overflow-y: hidden; max-width: 100%; padding: 2px 0; }
+.qc-head .pill { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.qc-foot > * { min-width: 0; }

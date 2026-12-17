@@ -72,6 +72,8 @@ const TABLES = [
   `materials (id {ID}, kind TEXT NOT NULL DEFAULT 'dpp', title TEXT NOT NULL DEFAULT '', code TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '',
      for_date TEXT NOT NULL DEFAULT '', plan_key TEXT NOT NULL DEFAULT '', minutes INTEGER NOT NULL DEFAULT 0, topics TEXT NOT NULL DEFAULT '',
      opts TEXT NOT NULL DEFAULT '{}', items TEXT NOT NULL DEFAULT '[]', created_by INTEGER, created_at BIGINT, updated_at BIGINT)`,
+  // theory notes of a chapter for its coaching material (subject in lower case); body is simple HTML with maths in LaTeX and /qimg pictures
+  `chapter_theory (subject TEXT NOT NULL, chapter TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', updated_by INTEGER, updated_at BIGINT, PRIMARY KEY(subject, chapter))`,
 ];
 const TABLE_NAMES = TABLES.map(t => t.split(" ")[0]);
 // columns added after the first release; older databases get them on start-up

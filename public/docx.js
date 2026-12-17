@@ -101,7 +101,7 @@
   }
 
   // ---------------------------------------------------------------- the document
-  async function read(buf) {
+  async function read(buf, opts) {
     const zip = await window.JSZip.loadAsync(buf);
     const docXml = await zip.file("word/document.xml").async("string");
     const relsFile = zip.file("word/_rels/document.xml.rels");
@@ -111,13 +111,14 @@
       for (const r of rd.getElementsByTagName("Relationship")) rels[r.getAttribute("Id")] = r.getAttribute("Target");
     }
     // numbering may also come from a paragraph style ("List Number")
-    const styleNum = {};
+    const styleNum = {}, styleName = {};
     const stFile = zip.file("word/styles.xml");
     if (stFile) {
       const sd = new DOMParser().parseFromString(await stFile.async("string"), "application/xml"), raw = {};
       for (const st of sd.getElementsByTagNameNS(W, "style")) {
         const ppr = kid(st, W, "pPr"), np = ppr && kid(ppr, W, "numPr");
         raw[attr(st, "styleId")] = { np, based: attr(kid(st, W, "basedOn"), "val") };
+        styleName[attr(st, "styleId")] = attr(kid(st, W, "name"), "val");
       }
       const find = (id, d = 0) => { const x = raw[id]; return !x || d > 10 ? null : x.np || find(x.based, d + 1); };
       for (const id of Object.keys(raw)) { const np = find(id); if (np) styleNum[id] = np; }
@@ -217,13 +218,37 @@
       }
     }
     block(body);
+    // read as a document (theory notes): each paragraph with its kind (heading, bullet or plain) and each table as rows of cells
+    let outline = null;
+    if (opts && opts.outline) {
+      for (const k of Object.keys(counters)) delete counters[k];
+      const eq0 = equations;
+      outline = [];
+      const walk = el => {
+        for (const c of kids(el)) {
+          if (c.localName === "p" && c.namespaceURI === W) {
+            const ppr = kid(c, W, "pPr"), sid = attr(ppr && kid(ppr, W, "pStyle"), "val"), nm = String(styleName[sid] || sid).toLowerCase();
+            const ol = attr(ppr && kid(ppr, W, "outlineLvl"), "val");
+            const np = (ppr && kid(ppr, W, "numPr")) || styleNum[sid];
+            let bullet = false;
+            if (np) { const L = (nb.abs[nb.nums[attr(kid(np, W, "numId"), "val")]] || {})[(kid(np, W, "ilvl") && attr(kid(np, W, "ilvl"), "val")) || "0"]; bullet = !!L && L.fmt === "bullet"; }
+            const text = paraText(c);
+            const kind = /^(title|heading ?1)$/.test(nm) || ol === "0" ? "h1" : /^(subtitle|heading ?[2-9])$/.test(nm) || /^[1-8]$/.test(ol) ? "h2" : bullet || /^list bullet/.test(nm) ? "li" : "p";
+            outline.push({ kind, text });
+          } else if (c.localName === "tbl" && c.namespaceURI === W) outline.push({ kind: "table", rows: kids(c, W, "tr").map(tr => kids(tr, W, "tc").map(cellText)) });
+          else if (["sdt", "sdtContent", "customXml"].includes(c.localName)) walk(c);
+        }
+      };
+      walk(body);
+      equations = eq0;
+    }
     for (const im of images) {
       const f = zip.file(im.path);
       im.ext = im.name.split(".").pop().toLowerCase();
       im.blob = f ? new Blob([await f.async("uint8array")], { type: { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp" }[im.ext] || "application/octet-stream" }) : null;
       im.ok = !!im.blob && ["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(im.ext);
     }
-    return { text: lines.join("\n").replace(/\n{3,}/g, "\n\n"), images, equations, oldEquations, questions, templateTables, pairTables };
+    return { text: lines.join("\n").replace(/\n{3,}/g, "\n\n"), images, equations, oldEquations, questions, templateTables, pairTables, outline };
   }
   window.DocxQ = { read, ommlToTex: el => tidy(m(el)) };
 })();

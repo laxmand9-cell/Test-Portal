@@ -1441,3 +1441,28 @@ fieldset.psg-edit legend { font-weight: 600; padding: 0 4px; }
 .mt-done { border-color: var(--ok); }
 .mt-ptops { padding-left: 0; max-height: 360px; overflow-y: auto }
 @media (max-width: 700px) { .mt-acts { grid-template-columns: 1fr 1fr } .mt-act .small { display: none } .mt-go { justify-items: stretch } .mt-go .btn { width: 100% } .mt-day { min-width: 0 } }
+/* ---- coaching material and chapter theory */
+.pill.cm { background: var(--ok); color: #fff }
+.mt-act.main { grid-column: span 2; border-top-width: 4px; background: var(--gold-soft, var(--surface)) }
+.mt-act.main b { font-size: 17px }
+@media (max-width: 700px) { .mt-act.main { grid-column: 1 / -1 } .mt-act.main .small { display: block } }
+.cm-exs { display: grid; gap: 10px; margin-bottom: 8px }
+.cm-ex { display: flex; gap: 12px; align-items: center; justify-content: space-between; border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px }
+.cm-ex .mt-num { width: 84px; flex: 0 0 auto }
+.cm-h { font-size: 15px; margin: 14px 0 8px }
+.cm-th { padding: 10px 12px; border-radius: var(--r); font-size: 14px }
+.cm-th.ok { background: var(--ok-soft); } .cm-th.no { background: var(--warn-soft); }
+.th-text { font: 13.5px/1.5 ui-monospace, Menlo, Consolas, monospace; width: 100%; min-height: 260px }
+.th-fmt { font-size: 12.5px; background: var(--sunk); padding: 8px 10px; border-radius: 6px; white-space: pre-wrap }
+.th-prev { border: 1px dashed var(--line); border-radius: var(--r); padding: 14px 16px; background: #fff; color: #000; max-height: 70vh; overflow: auto }
+.th-look { font: 15px/1.5 "Times New Roman", Georgia, serif }
+.rich .th-h1, .pp-theory .th-h1 { font: 700 1.2em Arial, sans-serif; margin: 3mm 0 1.5mm; break-after: avoid; page-break-after: avoid; border-bottom: .6pt solid #000; padding-bottom: .6mm }
+.rich .th-h2, .pp-theory .th-h2 { font: 700 1.05em Arial, sans-serif; margin: 2.4mm 0 1.2mm; break-after: avoid; page-break-after: avoid }
+.rich .th-h1:first-child { margin-top: 0 }
+.pp-theory .rich p { margin: 0 0 1.6mm; text-align: justify }
+.pp-theory ul { margin: 0 0 1.6mm; padding-left: 5mm } .pp-theory li { margin: 0 0 .6mm }
+.pp-theory img { max-width: 100% !important; height: auto; display: block; margin: 1.5mm auto; max-height: 70mm; object-fit: contain; background: #fff; }
+.pp-theory table.th-table, .th-look table.th-table { border-collapse: collapse; margin: 1mm 0 2mm; font-size: .95em; break-inside: avoid; page-break-inside: avoid }
+.pp-theory table.th-table td, .th-look table.th-table td { border: .5pt solid #000; padding: .6mm 1.6mm; vertical-align: top }
+.pp-theory table.th-table tr:first-child td { font-weight: 700 }
+.pp-sec.pp-newpage { break-before: page; page-break-before: always }

@@ -3414,7 +3414,10 @@ function drawPrint(view, papers, S, back) {
         h("div", { class: "pp-inst-name" }, h("div", { class: "pp-org" }, S.institute || "Your institute name"), S.tagline ? h("div", { class: "pp-tag" }, S.tagline) : null),
         h("div", { class: "pp-test" }, h("b", {}, T.name), h("div", {}, `${T.code}${sub ? " · " + sub : ""}`), title ? h("div", { class: "pp-doc" }, title) : null));
       const idx = []; let q0 = 1; P.sections.forEach(s => { idx.push([s, q0, q0 + s.count - 1]); q0 += s.count; });
-      const tagOf = qq => (opt.tags || pyq) && qq.source ? h("span", { class: "pp-src" }, `[${qq.source}]`) : null;
+      const tagOf = qq => (opt.tags || pyq || P.kind === "module") && qq.source ? h("span", { class: "pp-src" }, `[${qq.source}]`) : null;
+      // coaching material: the chapter's theory first (read when printed, so theory uploaded later is included), then the exercises from a new page
+      const theory = P.kind === "module" && String(P.theory || "").trim() ? P.theory : "";
+      const secHead = s => mat && idx.length === 1 && P.kind !== "module" ? false : true;
       function paperDoc() {
         const extra = mat ? [] : (S.instructions || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
         const doc = h("section", { class: "pp-page pp-break" }, head(""),
@@ -3426,9 +3429,10 @@ function drawPrint(view, papers, S, back) {
               ...extra.map(x => h("li", {}, x)))));
         // each section is its own two-column block under its heading (a heading spanning the columns makes Chrome leave whole pages empty)
         const blocks = [];
-        idx.forEach(([s, a, b]) => {
+        if (theory) blocks.push(h("h3", { class: "pp-sec" }, "Theory"), h("div", { class: "pp-cols" }, h("div", { class: "pp-body pp-theory" }, richNode(thHtml(theory)))));
+        idx.forEach(([s, a, b], k) => {
           const ml = markLine(s);
-          if (idx.length > 1 || !mat) blocks.push(h("h3", { class: "pp-sec" }, `${s.name}`, h("span", {}, ` · ${qRange(a, b)}${ml && ml !== s.name ? " · " + ml : ""}`)));
+          if (secHead(s)) blocks.push(h("h3", { class: "pp-sec" + (theory && !k ? " pp-newpage" : "") }, `${s.name}`, h("span", {}, ` · ${qRange(a, b)}${ml && !s.name.includes(ml) ? " · " + ml : ""}`)));
           const cols = h("div", { class: "pp-cols" }); blocks.push(cols);
           for (let n = a; n <= b; n++) {
             const qq = byNo[n];
@@ -3452,7 +3456,7 @@ function drawPrint(view, papers, S, back) {
       function solDoc() {
         const blocks = []; let q = 1;
         P.sections.forEach(s => {
-          if (idx.length > 1 || !mat) blocks.push(h("h3", { class: "pp-sec" }, s.name));
+          if (secHead(s)) blocks.push(h("h3", { class: "pp-sec" }, s.name));
           const cols = h("div", { class: "pp-cols" }); blocks.push(cols);
           for (let i = 0; i < s.count; i++, q++) {
             const qq = byNo[q];
@@ -3482,14 +3486,20 @@ function drawPrint(view, papers, S, back) {
               (S.instructions || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean).forEach((x, i) => W.line(`${idx.length + i + 1}. ${x}`, { sz: 20 }));
             }
             W.rule();
+            if (theory) {
+              btn.textContent = "Writing theory…";
+              W.line("Theory", { b: true, sz: 24 }, '<w:shd w:val="clear" w:color="auto" w:fill="EEF1F6"/><w:spacing w:before="200" w:after="120"/>');
+              await W.content(thHtml(theory).replace(/<p class="th-h\d">([\s\S]*?)<\/p>/g, "<p><b>$1</b></p>"), "html");
+              W.pageBreak();
+            }
             for (const [s, a, b] of idx) {
               const ml = markLine(s);
-              if (idx.length > 1 || !mat) W.line(`${s.name}  ·  ${qRange(a, b)}${ml && ml !== s.name ? "  ·  " + ml : ""}`, { b: true, sz: 24 }, '<w:shd w:val="clear" w:color="auto" w:fill="EEF1F6"/><w:spacing w:before="200" w:after="120"/>');
+              if (secHead(s)) W.line(`${s.name}  ·  ${qRange(a, b)}${ml && !s.name.includes(ml) ? "  ·  " + ml : ""}`, { b: true, sz: 24 }, '<w:shd w:val="clear" w:color="auto" w:fill="EEF1F6"/><w:spacing w:before="200" w:after="120"/>');
               for (let n = a; n <= b; n++) {
                 btn.textContent = `Writing question ${n} of ${total}…`;
                 const qq = byNo[n];
                 if (!qq || qq.missing) { W.line(`${n}. Question not available.`, { i: true, color: "999999" }); continue; }
-                if ((opt.tags || pyq) && qq.source) W.line(`[${qq.source}]`, { i: true, sz: 18, color: "444444" });
+                if ((opt.tags || pyq || P.kind === "module") && qq.source) W.line(`[${qq.source}]`, { i: true, sz: 18, color: "444444" });
                 await writeQuestion(W, qq, String(n), { letters: s.options === "1234" ? "1234" : "ABCD" });
               }
             }
@@ -3506,7 +3516,7 @@ function drawPrint(view, papers, S, back) {
             if (started) W.pageBreak(); top(); W.heading("Solutions", 28, true);
             let q = 1;
             for (const s of P.sections) {
-              if (idx.length > 1 || !mat) W.line(s.name, { b: true, sz: 24 }, '<w:spacing w:before="200"/>');
+              if (secHead(s)) W.line(s.name, { b: true, sz: 24 }, '<w:spacing w:before="200"/>');
               for (let i = 0; i < s.count; i++, q++) {
                 btn.textContent = `Writing solution ${q} of ${total}…`;
                 const qq = byNo[q];
@@ -3590,6 +3600,8 @@ function drawPrint(view, papers, S, back) {
         single ? h("button", { class: "btn", type: "button", onclick: e => single.word(e.currentTarget) }, "Download Word") : null),
       h("p", { class: "small muted", style: "margin:0" }, missing ? h("span", { class: "err" }, mat ? `${missing} question${missing === 1 ? " was" : "s were"} removed from the bank since this was made. ` : `${missing} question${missing === 1 ? " is" : "s are"} not picked yet. `) : null,
         papers.length > 1 ? `${papers.length} sheets, each on new pages. ` : "",
+        papers.some(p => p.kind === "module" && !String(p.theory || "").trim()) ? h("span", {}, "This chapter's theory isn't uploaded yet, so it prints without theory. ",
+          state.me.role === "central" ? h("a", { href: `#/material/theory?${new URLSearchParams({ subject: (papers.find(p => p.kind === "module").chapter || {}).subject || "", chapter: (papers.find(p => p.kind === "module").chapter || {}).chapter || "" })}` }, "Upload theory") : null, " ") : null,
         "In the print window choose A4, print on both sides, and turn off “Headers and footers”. ",
         state.me.role === "central" ? h("a", { href: "#/settings/paper" }, S.institute || S.logo ? "Change logo and heading" : "Add your logo and institute name") : null));
     document.body.classList.add("print-mode");
@@ -3609,12 +3621,65 @@ function drawPrint(view, papers, S, back) {
   // ================================================================ material & DPP: print-ready DPPs, revision DPPs and past-year booklets
   // Every sheet is saved, so any campus can print it again. Bank questions are kept by their id (a correction in the bank shows on
   // the next print); generator questions are kept whole with their numbers.
-  const MT_KIND = { dpp: "DPP", revision: "Revision DPP", pyq: "PYQ booklet" };
+  const MT_KIND = { dpp: "DPP", revision: "Revision DPP", pyq: "PYQ booklet", module: "Coaching material" };
   const MT_TYPES = [["single", "Single correct"], ["multi", "One or more correct"], ["numerical", "Numerical answer"], ["paragraph", "Paragraph (whole passages)"]];
   const MT_MIXES = [["foundation", "Foundation (mostly L1–L3)"], ["main", "JEE Main"], ["mainadv", "JEE Main + Advanced"], ["adv", "JEE Advanced (mostly L4–L5)"]];
-  const mtKindPill = k => h("span", { class: "pill " + (k === "pyq" ? "navy" : k === "revision" ? "gold-p" : "ok") }, MT_KIND[k] || k);
+  const mtKindPill = k => h("span", { class: "pill " + (k === "pyq" ? "navy" : k === "revision" ? "gold-p" : k === "module" ? "cm" : "ok") }, MT_KIND[k] || k);
   const mtQuery = s => new URLSearchParams(s || "");
   const mtNum = (v, max) => h("input", { type: "number", min: 0, max, step: 1, value: v, inputmode: "numeric", class: "mt-num" });
+
+  // ---- a chapter's theory, kept as simple typed text: "# Heading", "## Smaller heading", "- Bullet", "| a | b |" table rows, **bold**,
+  // [[picture:/qimg/…]] pictures, maths in \( \) or $ $; a blank line starts a new paragraph. Shown as HTML (cleaned again by richNode).
+  const thEsc = x => String(x).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const thInline = x => thEsc(x).replace(/\[\[picture:(\/qimg\/[0-9a-f]+\.(?:webp|jpg|png))(?::(\d+))?\]\]/g, (_, u, w) => `<img src="${u}"${w ? ` style="width:${w}px"` : ""} alt="Figure">`)
+    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+  function thHtml(text) {
+    const out = []; let para = [], list = [], table = [];
+    const fP = () => { if (para.length) out.push(`<p>${para.map(thInline).join("<br>")}</p>`); para = []; };
+    const fL = () => { if (list.length) out.push(`<ul>${list.map(x => `<li>${thInline(x)}</li>`).join("")}</ul>`); list = []; };
+    const fT = () => { if (table.length) out.push(`<table class="th-table">${table.map(r => `<tr>${r.map(c => `<td>${thInline(c)}</td>`).join("")}</tr>`).join("")}</table>`); table = []; };
+    for (const raw of String(text || "").replace(/\r/g, "").split("\n")) {
+      const l = raw.trim(); let m;
+      if (!l) { fP(); fL(); fT(); continue; }
+      if ((m = /^(#{1,3})\s+(.*)$/.exec(l))) { fP(); fL(); fT(); out.push(`<p class="th-h${m[1].length === 1 ? 1 : 2}">${thInline(m[2])}</p>`); continue; }
+      if ((m = /^[-•]\s+(.*)$/.exec(l))) { fP(); fT(); list.push(m[1]); continue; }
+      if (/^\|.*\|$/.test(l) && l.length > 1) { fP(); fL(); table.push(l.slice(1, -1).split("|").map(c => c.trim())); continue; }
+      fL(); fT(); para.push(l);
+    }
+    fP(); fL(); fT();
+    return out.join("");
+  }
+  // a Word file's theory as that typed text: headings, paragraphs, bullets, tables, pictures (uploaded once, made small) and Word equations
+  async function thFromWord(file, say) {
+    await need("jszip", "katex", "docx");
+    const r = await window.DocxQ.read(await file.arrayBuffer(), { outline: true });
+    const TOK = /\[\[img:(\d+)(?::(\d+))?\]\]/g, links = {};
+    const all = r.outline.flatMap(b => (b.kind === "table" ? b.rows.flat() : [b.text]));
+    const want = [...new Set(all.flatMap(t => [...String(t || "").matchAll(TOK)].map(m => +m[1])))];
+    let up = 0, failed = 0;
+    for (const i of want) {
+      const im = r.images[i]; if (!im || !im.ok) { failed++; continue; }
+      say(`Uploading pictures… ${++up} of ${want.length}`);
+      try { links[i] = (await POST("/api/images", { data: await shrinkImage(im.blob) })).url; } catch (e) { failed++; }
+    }
+    const fix = t => String(t || "").replace(TOK, (_, i, px) => (links[+i] ? ` [[picture:${links[+i]}${px ? ":" + px : ""}]] ` : "")).replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").trim();
+    const parts = [];
+    for (const b of r.outline) {
+      if (b.kind === "table") {
+        const rows = b.rows.map(row => `| ${row.map(c => fix(c).replace(/\n+/g, " ").replace(/\|/g, "/")).join(" | ")} |`).filter(x => x.replace(/[|\s]/g, ""));
+        if (rows.length) parts.push({ k: "t", s: rows.join("\n") });
+        continue;
+      }
+      const t = fix(b.text); if (!t) continue;
+      if (b.kind === "h1" || b.kind === "h2") parts.push({ k: "h", s: `${b.kind === "h1" ? "#" : "##"} ${t.replace(/\n+/g, " ")}` });
+      else if (b.kind === "li") parts.push({ k: "li", s: `- ${t.replace(/\n+/g, " ")}` });
+      // a plain paragraph that starts like a typed mark keeps its text as it is
+      else parts.push({ k: "p", s: t.replace(/\n{2,}/g, "\n").replace(/^(#{1,3}\s|[-•]\s|\|)/gm, "\u200b$1") });
+    }
+    let text = "";
+    parts.forEach((x, i) => { text += (i ? (x.k === "li" && parts[i - 1].k === "li" ? "\n" : "\n\n") : "") + x.s; });
+    return { text, pictures: Object.keys(links).length, failed, oldEquations: r.oldEquations, equations: r.equations };
+  }
   // ---- the Year plan's day-by-day subtopics (the same rules as the Year plan page) for picking a day's DPP topics
   function mtDayMap(P, syl) {
     const PRACTICE = "Practice and doubts";
@@ -3674,7 +3739,7 @@ function drawPrint(view, papers, S, back) {
     const keepF = (() => { try { return JSON.parse(sessionStorage.getItem("mt-filter") || "{}"); } catch (e) { return {}; } })();
     const picked = new Set();
     const opt = (pairs, v) => pairs.map(([k, t]) => h("option", { value: k, selected: k === v }, t));
-    const kindSel = h("select", { "aria-label": "Kind" }, opt([["", "All kinds"], ["dpp", "DPPs"], ["revision", "Revision DPPs"], ["pyq", "PYQ booklets"]], keepF.kind || ""));
+    const kindSel = h("select", { "aria-label": "Kind" }, opt([["", "All kinds"], ["module", "Coaching material"], ["dpp", "DPPs"], ["revision", "Revision DPPs"], ["pyq", "PYQ booklets"]], keepF.kind || ""));
     const planSel = h("select", { "aria-label": "Batch" }, opt([["", "All batches"], ...D.plans.filter(p => D.rows.some(r => r.plan_key === p.key)).map(p => [p.key, p.code]), ["-", "Not for a batch"]], keepF.plan || ""));
     const subs = [...new Set(D.rows.map(r => r.subject).filter(Boolean))].sort();
     const subjSel = h("select", { "aria-label": "Subject" }, opt([["", "All subjects"], ...subs.map(s => [s, s])], keepF.subj || ""));
@@ -3698,7 +3763,7 @@ function drawPrint(view, papers, S, back) {
       count.textContent = `${rows.length} of ${D.rows.length} sheets`;
       const all = h("input", { type: "checkbox", "aria-label": "Tick all shown", checked: rows.length > 0 && rows.every(r => picked.has(r.id)),
         onchange: e => { rows.forEach(r => (e.target.checked ? picked.add(r.id) : picked.delete(r.id))); draw(); } });
-      show(box, !D.rows.length ? h("p", { class: "empty" }, central ? "No material yet. Make your first DPP above." : "No material yet. The central team makes DPPs and booklets here.")
+      show(box, !D.rows.length ? h("p", { class: "empty" }, central ? "No material yet. Make your first coaching material or DPP above." : "No material yet. The central team makes DPPs and booklets here.")
         : !rows.length ? h("p", { class: "empty" }, "Nothing matches.")
         : h("div", { class: "tablebox" }, h("table", { class: "mt-table" }, h("thead", {}, h("tr", {}, h("th", {}, all), ...["Code", "Title", "Batch", "Date", "Qs", ""].map(t => h("th", {}, t)))),
           h("tbody", {}, rows.map(r => {
@@ -3714,10 +3779,12 @@ function drawPrint(view, papers, S, back) {
       syncPrint();
     }
     [kindSel, planSel, subjSel].forEach(s => (s.onchange = draw)); q.oninput = draw;
-    const act = (href, title, note) => h("a", { class: "mt-act", href }, h("b", {}, title), h("span", { class: "small muted" }, note));
+    const act = (href, title, note, cls) => h("a", { class: "mt-act" + (cls ? " " + cls : ""), href }, h("b", {}, title), h("span", { class: "small muted" }, note));
     show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Material & DPP"),
-        h("p", { class: "sub" }, "Print-ready DPPs, revision DPPs and past-year booklets with your institute's name and logo, answer key and solutions."))),
+        h("p", { class: "sub" }, "Print-ready coaching material, DPPs, revision DPPs and past-year booklets with your institute's name and logo, answer key and solutions."))),
       central ? h("div", { class: "mt-acts" },
+        act("#/material/module", "Make coaching material", "A chapter's complete booklet: theory, three exercises by level, JEE Main and Advanced past-year questions, answer key and solutions.", "main"),
+        act("#/material/theory", "Chapter theory", "Upload or type the theory of a chapter. Coaching material prints it before the exercises."),
         act("#/material/new?kind=dpp", "New DPP", "Pick chapters or subtopics, how many questions and the level mix."),
         act("#/material/plan", "DPPs from the Year plan", "One DPP for each teaching day of a week, plus a weekly revision DPP."),
         act("#/material/new?kind=revision", "Revision DPP", "Mixed questions from the chapters taught so far."),
@@ -3895,7 +3962,7 @@ function drawPrint(view, papers, S, back) {
     function itemCard(it, n, prev) {
       const x = it.q;
       if (!x) return h("article", { class: "qc ap-q" }, h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `Q${n}`), h("span", { class: "err small" }, "This question was removed from the bank.")),
-        M.can_edit && M.kind !== "pyq" ? h("div", { class: "qc-foot" }, swapBtn(it)) : null);
+        M.can_edit && M.kind !== "pyq" && !it.p ? h("div", { class: "qc-foot" }, swapBtn(it)) : null);
       const sp = x.fmt === "html" ? splitOptions(x) : { stem: x.text, options: [] };
       const opts = sp.options.length ? sp.options : x.options || [];
       const sameP = x.passage && prev && prev.passage && prev.passage.id === x.passage.id;
@@ -3904,8 +3971,8 @@ function drawPrint(view, papers, S, back) {
       if (sol) sol.addEventListener("toggle", () => { if (sol.open && sol.children.length === 1) { sol.append(x.fmt === "html" ? richNode(x.solution) : h("div", { style: "white-space:pre-wrap" }, x.solution)); renderMath(sol); } });
       return h("article", { class: "qc ap-q" },
         h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `Q${n}`), h("span", { class: "small muted qc-meta" }, [x.chapter, x.topic, QTN[x.qtype]].filter(Boolean).join(" · ")),
-          lvPill(x.difficulty || it.lv), it.k === "g" ? h("span", { class: "pill gold-p", title: it.title }, "Generator") : h("span", { class: "pill navy" }, x.exam ? `${x.exam}${x.year ? " " + x.year : ""}${M.kind === "pyq" && x.paper ? " · " + x.paper : ""}` : "Bank"),
-          M.can_edit && M.kind !== "pyq" ? swapBtn(it) : null),
+          lvPill(x.difficulty || it.lv), it.k === "g" ? h("span", { class: "pill gold-p", title: it.title }, "Generator") : h("span", { class: "pill navy" }, x.exam ? `${x.exam}${x.year ? " " + x.year : ""}${(M.kind === "pyq" || M.kind === "module") && x.paper ? " · " + x.paper : ""}` : "Bank"),
+          M.can_edit && M.kind !== "pyq" && !it.p ? swapBtn(it) : null),
         x.passage ? psgBox(x.passage, !sameP, sameP ? " · same as the question above" : "") : null,
         x.fmt === "html" ? richNode(sp.stem) : h("div", { style: "white-space:pre-wrap" }, x.text || ""),
         x.image ? h("img", { src: x.image, alt: `Question ${n} figure`, class: "qprev-img" }) : null,
@@ -3950,6 +4017,8 @@ function drawPrint(view, papers, S, back) {
           M.can_edit ? h("button", { class: "btn ghost", type: "button", onclick: editBox }, "Edit details") : null)),
         notes.length ? h("div", { class: "card mt-notes" }, notes.map(x => h("p", { class: "small", style: "margin:0" }, x))) : null,
         M.topics ? h("p", { class: "small" }, h("b", {}, "Topics: "), M.topics) : null,
+        M.kind === "module" ? h("p", { class: "small" }, h("b", {}, "Theory: "), M.theory ? "uploaded. It prints first, before the exercises. " : "not uploaded yet, so the booklet prints without it for now. Theory uploaded later prints by itself. ",
+          M.can_edit && M.opts.chapter ? h("a", { href: `#/material/theory?${new URLSearchParams({ subject: M.opts.subject || "", chapter: M.opts.chapter })}` }, M.theory ? "Change theory" : "Upload theory") : null) : null,
         body,
         M.can_edit ? h("div", { class: "row", style: "margin-top:12px" }, h("button", { class: "link danger-link small", type: "button",
           onclick: () => confirmBox(`Delete ${M.code} “${M.title}”? Printed copies are not affected; it just leaves this list.`, "Delete", async () => {
@@ -4032,6 +4101,196 @@ function drawPrint(view, papers, S, back) {
         h("p", { class: "sub" }, "Every JEE past-year question of a chapter, with the exam and year printed beside each one."))),
       chs.length ? h("div", { style: "display:grid;gap:16px" }, card, pick, h("div", { class: "card ap-foot" }, h("div", { class: "row", style: "align-items:flex-end" }, field("Title", title), h("span", { style: "flex:1" }), h("div", { class: "mt-go" }, goErr, goBtn))))
         : h("p", { class: "empty" }, "The bank has no past-year questions yet."));
+  }, ["central"]);
+
+  // ---- coaching material: one chapter's complete booklet (theory, three exercises by level, past-year questions, answer key, solutions)
+  route(/^\/material\/module(?:\?(.*))?$/, async (view, qs) => {
+    const Q = mtQuery(qs);
+    const [pool, TL, pyqCh] = await Promise.all([GET("/api/materials/pool?pyq=0"), GET("/api/theory"), GET("/api/materials/pyq-chapters")]);
+    const lc = x => String(x || "").toLowerCase();
+    const subjects = Object.keys(pool.syllabus).filter(x => (pool.syllabus[x] || []).length);
+    const findSubj = x => subjects.find(y => lc(y) === lc(x));
+    const st = { subject: findSubj(Q.get("subject")) || subjects[0] || "", chapter: Q.get("chapter") || "", topics: null, ex: { foundation: 30, main: 30, adv: 20 },
+      exams: new Set(["JEE Main", "JEE Advanced"]), pyqMax: "0", source: "mix" };
+    let info = null;
+    const thOf = (sj, ch) => TL.rows.find(r => r.subject === lc(sj) && r.chapter === ch);
+    const pyqN = (sj, ch) => (pyqCh.find(r => lc(r.subject) === lc(sj) && r.chapter === ch) || {}).n || 0;
+    const inCh = (r, topics) => lc(r.subject) === lc(st.subject) && r.chapter === st.chapter && (!topics || topics.has(r.topic || ""));
+    const practiceN = (sj, ch) => pool.bank.filter(r => lc(r.subject) === lc(sj) && r.chapter === ch && r.qstyle !== "paragraph").reduce((a, r) => a + r.n, 0);
+    const genN = (sj, ch) => pool.gen.filter(r => lc(r.subject) === lc(sj) && r.chapter === ch).reduce((a, r) => a + r.n, 0);
+    const card1 = h("div", { class: "card" }), card2 = h("div", { class: "card" });
+    const goErr = h("span", { class: "err small" }), goBtn = h("button", { class: "btn gold", type: "button" });
+    const title = h("input", { maxlength: 150, placeholder: "Leave empty for “Chapter: coaching material”", "aria-label": "Title" });
+    const chapters = () => (pool.syllabus[st.subject] || []).map(c => c.chapter);
+    function drawChoose() {
+      const sSel = h("select", { "aria-label": "Subject", onchange: async e => { st.subject = e.target.value; st.chapter = ""; st.topics = null; await loadInfo(); drawChoose(); drawWhat(); } }, subjects.map(x => h("option", { value: x, selected: x === st.subject }, x)));
+      const cSel = h("select", { "aria-label": "Chapter", onchange: async e => { st.chapter = e.target.value; st.topics = null; await loadInfo(); drawChoose(); drawWhat(); } },
+        h("option", { value: "" }, "Choose a chapter…"), chapters().map(ch => {
+          const n = practiceN(st.subject, ch), g = genN(st.subject, ch), p = pyqN(st.subject, ch);
+          return h("option", { value: ch, selected: ch === st.chapter }, `${ch} (${n} bank${g ? `, ${g} generators` : ""}${p ? `, ${p} past-year` : ""}${thOf(st.subject, ch) ? ", theory ✓" : ""})`);
+        }));
+      const tops = ((pool.syllabus[st.subject] || []).find(c => c.chapter === st.chapter) || {}).topics || [];
+      const on = t => !st.topics || st.topics.has(t);
+      show(card1, h("h2", {}, "1. Chapter"), h("div", { class: "row" }, field("Subject", sSel), field("Chapter", cSel)),
+        st.chapter && tops.length ? h("div", {},
+          h("div", { class: "row", style: "align-items:center" }, h("b", { class: "small" }, st.topics ? `Subtopics: ${st.topics.size} of ${tops.length}` : "Subtopics: the whole chapter"), h("span", { style: "flex:1" }),
+            h("button", { class: "btn ghost small", type: "button", onclick: () => { st.topics = null; drawChoose(); drawWhat(); } }, "Whole chapter"),
+            h("button", { class: "btn ghost small", type: "button", onclick: () => { st.topics = new Set(); drawChoose(); drawWhat(); } }, "None")),
+          h("div", { class: "ap-tops mt-ptops" }, tops.map(t => h("label", { class: "ap-top" }, h("input", { type: "checkbox", checked: on(t), onchange: e => {
+            if (!st.topics) st.topics = new Set(tops);
+            e.target.checked ? st.topics.add(t) : st.topics.delete(t);
+            if (st.topics.size === tops.length) st.topics = null;
+            drawChoose(); drawWhat(); } }), h("span", { class: "ap-name" }, t))))) : null);
+    }
+    async function loadInfo() {
+      info = null;
+      if (st.chapter) { try { info = await GET(`/api/materials/pyq-info?${new URLSearchParams({ subject: st.subject, chapter: st.chapter })}`); } catch (e) { toast(e.message); } }
+    }
+    const EX = [["foundation", "Exercise 1: Foundation", "Levels 1 and 2. Single correct and numerical.", ["L1", "L2"]],
+      ["main", "Exercise 2: JEE Main level", "Mostly level 3, some level 2. Single correct and numerical.", ["L2", "L3"]],
+      ["adv", "Exercise 3: JEE Advanced level", "Levels 4 and 5. Single correct, one or more correct, numerical.", ["L4", "L5"]]];
+    const pyqCount = exam => {
+      const n = info ? info.rows.filter(r => r.exam === exam && (!st.topics || st.topics.has(r.topic || ""))).reduce((a, r) => a + r.n, 0) : 0;
+      return st.pyqMax !== "0" ? Math.min(n, Number(st.pyqMax)) : n;
+    };
+    function drawWhat() {
+      if (!st.chapter) { show(card2, h("p", { class: "empty" }, "Choose a chapter to see what its booklet can have.")); drawGo(); return; }
+      const th = thOf(st.subject, st.chapter), thLink = `#/material/theory?${new URLSearchParams({ subject: st.subject, chapter: st.chapter })}`;
+      const lvN = (lvs, src) => (src === "gen" ? pool.gen : pool.bank.filter(r => r.qstyle !== "paragraph")).filter(r => inCh(r, st.topics) && lvs.includes(r.difficulty)).reduce((a, r) => a + r.n, 0);
+      const exRow = ([k, name, note, lvs]) => {
+        const inp = mtNum(st.ex[k], 80); inp.oninput = () => { st.ex[k] = Math.max(0, Math.min(80, Math.round(Number(inp.value) || 0))); drawGo(); };
+        const b = lvN(lvs, "bank"), g = lvN(lvs, "gen");
+        return h("div", { class: "cm-ex" }, h("div", {}, h("b", {}, name), h("div", { class: "small muted" }, note, " ", `This chapter has ${b} bank question${b === 1 ? "" : "s"}${g ? ` and ${g} generator${g === 1 ? "" : "s"}` : ""} at these levels.`)), inp);
+      };
+      const exams = ["JEE Main", "JEE Advanced"].map(x => {
+        const n = info ? info.rows.filter(r => r.exam === x && (!st.topics || st.topics.has(r.topic || ""))).reduce((a, r) => a + r.n, 0) : 0;
+        return h("label", { class: "ap-top" }, h("input", { type: "checkbox", checked: st.exams.has(x) && n > 0, disabled: !n, onchange: e => { e.target.checked ? st.exams.add(x) : st.exams.delete(x); drawGo(); } }),
+          h("span", { class: "ap-name" }, `${x} past-year questions`), h("span", { class: "small muted" }, n ? `${n} in this chapter` : "none in this chapter yet"));
+      });
+      const maxSel = h("select", { "aria-label": "How many past-year questions", onchange: e => { st.pyqMax = e.target.value; drawGo(); } },
+        [["0", "All of them"], ["20", "Newest 20 of each exam"], ["40", "Newest 40 of each exam"], ["60", "Newest 60 of each exam"], ["100", "Newest 100 of each exam"]].map(([v, t]) => h("option", { value: v, selected: v === st.pyqMax }, t)));
+      const srcSel = h("select", { "aria-label": "Where exercise questions come from", onchange: e => { st.source = e.target.value; } },
+        [["mix", "Bank and generators"], ["bank", "Bank only"], ["gen", "Generators only"]].map(([v, t]) => h("option", { value: v, selected: v === st.source }, t)));
+      show(card2, h("h2", {}, "2. What goes in"),
+        h("div", { class: "cm-th " + (th ? "ok" : "no") }, h("b", {}, "Theory: "), th ? `uploaded ${fmtDate(new Date(th.updated_at).toISOString().slice(0, 10))}. It prints first, before the exercises. ` : "not uploaded for this chapter yet. The booklet prints without it for now; once you upload it, every print of this booklet includes it. ",
+          h("a", { href: thLink }, th ? "Change theory" : "Upload theory")),
+        h("h3", { class: "cm-h" }, "Practice exercises (number of questions)"),
+        h("div", { class: "cm-exs" }, EX.map(exRow)),
+        h("p", { class: "small muted" }, "No question is repeated across the exercises. Past-year questions are kept out of the exercises, so they appear only in their own part."),
+        field("Exercise questions come from", srcSel),
+        h("h3", { class: "cm-h" }, "Past-year questions"),
+        h("div", { class: "ap-tops", style: "padding-left:0" }, exams),
+        field("How many", maxSel, "Newest first. A paragraph's questions are always kept together."),
+        h("p", { class: "small muted" }, "Answer key and solutions are added when you print: tick them on the print page."));
+      drawGo();
+    }
+    function total() { return EX.reduce((a, [k]) => a + st.ex[k], 0) + [...st.exams].reduce((a, x) => a + pyqCount(x), 0); }
+    function drawGo() {
+      const n = st.chapter ? total() : 0;
+      goBtn.textContent = n ? `Make coaching material (about ${n} questions)` : "Make coaching material"; goBtn.disabled = !n;
+      goErr.textContent = !st.chapter ? "Choose a chapter." : st.topics && !st.topics.size ? "Tick at least one subtopic, or choose the whole chapter." : !n ? "Give how many questions." : "";
+      if (st.topics && !st.topics.size) goBtn.disabled = true;
+    }
+    goBtn.onclick = async () => {
+      goBtn.disabled = true; goBtn.textContent = "Making… this can take a minute";
+      try {
+        const r = await POST("/api/materials", { kind: "module", subject: st.subject, chapter: st.chapter, topics: st.topics ? [...st.topics] : [], ex: st.ex,
+          pyq_exams: [...st.exams], pyq_max: Number(st.pyqMax), source: st.source, title: title.value.trim() });
+        if (r.notes && r.notes.length) sessionStorage.setItem("mt-notes-" + r.id, JSON.stringify(r.notes));
+        toast(`Coaching material made with ${r.count} questions`); location.hash = `#/material/${r.id}`;
+      } catch (e) { goErr.textContent = e.message; toast(e.message); drawGo(); }
+    };
+    if (st.chapter && !chapters().includes(st.chapter)) st.chapter = "";
+    await loadInfo();
+    drawChoose(); drawWhat();
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/material", class: "small" }, "‹ Material & DPP"), h("h1", {}, "Make coaching material"),
+        h("p", { class: "sub" }, "A chapter's complete booklet with your institute's name and logo: theory, three practice exercises by level, JEE Main and Advanced past-year questions, answer key and solutions."))),
+      subjects.length ? h("div", { style: "display:grid;gap:16px" }, card1, card2, h("div", { class: "card ap-foot" }, h("div", { class: "row", style: "align-items:flex-end" }, field("Title", title), h("span", { style: "flex:1" }), h("div", { class: "mt-go" }, goErr, goBtn))))
+        : h("p", { class: "empty" }, "Add chapters to the syllabus first."));
+  }, ["central"]);
+
+  // ---- a chapter's theory for its coaching material: upload a Word file or type it; the preview shows how it prints
+  route(/^\/material\/theory(?:\?(.*))?$/, async (view, qs) => {
+    const Q = mtQuery(qs);
+    const [pool, TL0] = await Promise.all([GET("/api/materials/pool"), GET("/api/theory")]);
+    let TL = TL0;
+    const lc = x => String(x || "").toLowerCase();
+    const subjects = Object.keys(pool.syllabus).filter(x => (pool.syllabus[x] || []).length);
+    const st = { subject: subjects.find(y => lc(y) === lc(Q.get("subject"))) || subjects[0] || "", chapter: Q.get("chapter") || "" };
+    if (st.chapter && !((pool.syllabus[st.subject] || []).some(c => c.chapter === st.chapter))) st.chapter = "";
+    let saved = "", dirty = false, tmr = null;
+    const thOf = (sj, ch) => TL.rows.find(r => r.subject === lc(sj) && r.chapter === ch);
+    const ta = h("textarea", { rows: 16, class: "th-text no-math", "aria-label": "Theory text", spellcheck: "true",
+      placeholder: "# Heading\nA paragraph of theory. Maths goes between \\( and \\), for example \\( v = u + at \\).\n\n## Smaller heading\n- A bullet point\n| Quantity | Unit |\n| Force | newton |" });
+    const prev = h("div", { class: "th-prev" }), note = h("p", { class: "small muted", "aria-live": "polite" }), err = h("p", { class: "err small" });
+    const fileIn = h("input", { type: "file", accept: ".docx", hidden: true });
+    const pick = h("div", { class: "card" }), edit = h("div", { class: "card" }), listCard = h("div", { class: "card" });
+    ta.oninput = () => { dirty = ta.value !== saved; clearTimeout(tmr); tmr = setTimeout(drawPrev, 300); };
+    function drawPrev() { const t = ta.value.trim(); show(prev, t ? h("div", { class: "pp-theory th-look" }, richNode(thHtml(t))) : h("p", { class: "empty" }, "The preview shows here.")); }
+    const leave = go => { if (!dirty) return go(); confirmBox("Leave without saving the changes to this theory?", "Leave", go); };
+    function drawPick() {
+      const sSel = h("select", { "aria-label": "Subject", onchange: e => { const v = e.target.value; e.target.value = st.subject; leave(async () => { st.subject = v; st.chapter = ""; await load(); }); } }, subjects.map(x => h("option", { value: x, selected: x === st.subject }, x)));
+      const cSel = h("select", { "aria-label": "Chapter", onchange: e => { const v = e.target.value; e.target.value = st.chapter; leave(async () => { st.chapter = v; await load(); }); } },
+        h("option", { value: "" }, "Choose a chapter…"), (pool.syllabus[st.subject] || []).map(c => h("option", { value: c.chapter, selected: c.chapter === st.chapter }, `${c.chapter}${thOf(st.subject, c.chapter) ? " (theory ✓)" : ""}`)));
+      show(pick, h("h2", {}, "1. Chapter"), h("div", { class: "row" }, field("Subject", sSel), field("Chapter", cSel)));
+    }
+    async function load() {
+      saved = ""; dirty = false; err.textContent = ""; note.textContent = "";
+      if (st.chapter) { try { saved = (await GET(`/api/theory?${new URLSearchParams({ subject: st.subject, chapter: st.chapter })}`)).body || ""; } catch (e) { toast(e.message); } }
+      ta.value = saved; drawPick(); drawEdit(); drawPrev();
+      history.replaceState(null, "", `#/material/theory${st.chapter ? "?" + new URLSearchParams({ subject: st.subject, chapter: st.chapter }) : ""}`);
+    }
+    fileIn.onchange = async () => {
+      const f = fileIn.files[0]; fileIn.value = ""; if (!f) return;
+      const run = async () => {
+        err.textContent = ""; note.textContent = "Reading the Word file…";
+        try {
+          const r = await thFromWord(f, t => (note.textContent = t));
+          if (!r.text.trim()) { note.textContent = ""; err.textContent = "This Word file has no text."; return; }
+          ta.value = r.text; dirty = ta.value !== saved; drawPrev();
+          note.textContent = `Read ${f.name}: ${r.equations} equation${r.equations === 1 ? "" : "s"}, ${r.pictures} picture${r.pictures === 1 ? "" : "s"}.${r.failed ? ` ${r.failed} picture${r.failed === 1 ? "" : "s"} could not be read and ${r.failed === 1 ? "is" : "are"} left out.` : ""}${r.oldEquations ? ` ${r.oldEquations} old-style equation${r.oldEquations === 1 ? "" : "s"} (Equation 3.0) came in as pictures where Word kept one.` : ""} Check the preview below, then press Save.`;
+        } catch (e) { note.textContent = ""; err.textContent = "This Word file could not be read. Save it as .docx in Word and try again."; }
+      };
+      if (ta.value.trim()) confirmBox("Replace the theory below with this Word file?", "Replace", run); else run();
+    };
+    function drawEdit() {
+      if (!st.chapter) { show(edit, h("p", { class: "empty" }, "Choose a chapter to upload or type its theory.")); return; }
+      const th = thOf(st.subject, st.chapter);
+      const save = h("button", { class: "btn gold", type: "button" }, "Save theory");
+      save.onclick = async () => {
+        err.textContent = ""; save.disabled = true; save.textContent = "Saving…";
+        try {
+          await PUT("/api/theory", { subject: st.subject, chapter: st.chapter, body: ta.value });
+          saved = ta.value; dirty = false; TL = await GET("/api/theory"); drawPick(); drawEdit(); drawList();
+          toast("Theory saved. Coaching material of this chapter prints it from now on.");
+        } catch (e) { err.textContent = e.message; save.disabled = false; save.textContent = "Save theory"; }
+      };
+      show(edit, h("h2", {}, `2. Theory of ${st.chapter}`),
+        h("p", { class: "small" }, th ? `Saved ${fmtDate(new Date(th.updated_at).toISOString().slice(0, 10))}. Every coaching material of this chapter prints this theory, also booklets made before it was saved.` : "No theory saved for this chapter yet."),
+        h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: () => fileIn.click() }, "Upload Word file (.docx)"), fileIn, h("span", { style: "flex:1" }),
+          th ? h("button", { class: "link danger-link small", type: "button", onclick: () => confirmBox(`Remove the theory of ${st.chapter}? Its coaching material then prints without theory.`, "Remove", async () => {
+            try { await DEL(`/api/theory?${new URLSearchParams({ subject: st.subject, chapter: st.chapter })}`); TL = await GET("/api/theory"); toast("Theory removed"); await load(); drawList(); } catch (e) { toast(e.message); } }) }, "Remove theory") : null),
+        note,
+        h("details", { class: "th-help" }, h("summary", {}, "What format it takes"),
+          h("p", { class: "small" }, "A Word file (.docx): headings (Word's Heading 1 and Heading 2 styles), paragraphs, bullet lists, tables, pictures and Word equations all come across. Make it with Word or Google Docs (Download as .docx)."),
+          h("p", { class: "small" }, "Or type or paste in the box:"),
+          h("pre", { class: "th-fmt no-math" }, "# Heading\n## Smaller heading\nA paragraph. A blank line starts the next one.\n- A bullet point\n| Quantity | SI unit |   (one table row per line)\n**bold words**\nMaths between \\( and \\), or between $ and $\nA picture from a Word upload shows as [[picture:…]]")),
+        field("Theory", ta), err,
+        h("div", { class: "row" }, save, h("span", { class: "small muted" }, "Preview as it prints:")), prev);
+    }
+    function drawList() {
+      const rows = TL.rows;
+      show(listCard, h("h2", {}, `Chapters with theory · ${rows.length}`),
+        rows.length ? h("div", { class: "mt-rows" }, rows.map(r => h("a", { class: "mt-row", href: `#/material/theory?${new URLSearchParams({ subject: r.subject, chapter: r.chapter })}`,
+          onclick: e => { e.preventDefault(); leave(async () => { st.subject = subjects.find(y => lc(y) === r.subject) || st.subject; st.chapter = r.chapter; await load(); window.scrollTo(0, 0); }); } },
+          h("span", {}, r.subject.charAt(0).toUpperCase() + r.subject.slice(1)), h("span", {}, r.chapter, " · ", h("span", { class: "small muted" }, `${Math.max(1, Math.round(r.size / 1024))} KB · ${fmtDate(new Date(r.updated_at).toISOString().slice(0, 10))}`)))))
+          : h("p", { class: "empty" }, "No chapter has theory yet."));
+    }
+    drawList();
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/material", class: "small" }, "‹ Material & DPP"), h("h1", {}, "Chapter theory"),
+        h("p", { class: "sub" }, "The theory part of each chapter's coaching material. It prints first, before the exercises, with your institute's name and logo."))),
+      h("div", { style: "display:grid;gap:16px" }, pick, edit, listCard));
+    await load();
   }, ["central"]);
 
   // ---- a week of DPPs from a batch's Year plan: one per teaching day and subject, plus a revision DPP per subject

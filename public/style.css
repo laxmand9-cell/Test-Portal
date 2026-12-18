@@ -364,6 +364,11 @@ body.login-mode .card.login + .card { background: #fff; color: #1d2410; }
 
 .dup-group { display: grid; gap: 8px; border: 2px solid var(--line); border-radius: var(--r); padding: 10px; }
 .dup-group h3 { margin: 0; }
+.dup-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px; border: 1px solid var(--line); border-radius: var(--r); }
+.dup-slider { display: flex; align-items: center; gap: 10px; flex: 1 1 260px; }
+.dup-slider input[type=range] { flex: 1; min-width: 120px; accent-color: var(--gold, #c9a227); }
+.dup-pct { min-width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
+.dup-more { justify-self: center; }
 
 /* analysis dashboard */
 .seg-row { display: flex; flex-wrap: wrap; gap: 6px; }

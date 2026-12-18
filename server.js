@@ -829,31 +829,51 @@ app.post("/api/questions/bulk", auth, central, wrap(async req => {
   await keepAdvancedLevels();
   return { changed };
 }));
-// duplicate finder: same or nearly the same question text (maths, spacing and HTML ignored)
-function qWords(html) {
-  return String(html || "").replace(/<img[^>]*>/g, " fig ").replace(/<[^>]+>/g, " ").replace(/&[a-z#0-9]+;/gi, " ")
-    .replace(/\\[a-zA-Z]+/g, " ").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean);
+// duplicate finder: the match percentage is how many of the two questions' words (numbers included) appear in the same order,
+// counting the question text and its options; HTML, pictures' code, spacing and maths commands like \frac are ignored
+function qWords(html, options) {
+  let opts = []; try { opts = JSON.parse(options || "[]"); } catch (e) { /* no options */ }
+  return [html, ...(Array.isArray(opts) ? opts : [])].map(t => String(t || "")).join(" ")
+    .replace(/<img[^>]*>/g, " fig ").replace(/<[^>]+>/g, " ").replace(/&[a-z#0-9]+;/gi, " ")
+    .replace(/\\[a-zA-Z]+/g, " ").toLowerCase().replace(/[^a-z0-9.]+/g, " ").replace(/(^|\s)\.+|\.+(?=\s|$)/g, " ").trim().split(/\s+/).filter(Boolean);
+}
+// 2 x (words shared in the same order) / (words in both): 1 = the same question word for word
+function inOrderMatch(a, b) {
+  if (!a.length || !b.length) return a.length === b.length ? 1 : 0;
+  if (a.length < b.length) [a, b] = [b, a];
+  let prev = new Uint16Array(b.length + 1), cur = new Uint16Array(b.length + 1);
+  for (let i = 1; i <= a.length; i++) {
+    const x = a[i - 1];
+    for (let j = 1; j <= b.length; j++) cur[j] = x === b[j - 1] ? prev[j - 1] + 1 : (prev[j] > cur[j - 1] ? prev[j] : cur[j - 1]);
+    [prev, cur] = [cur, prev];
+  }
+  return (2 * prev[b.length]) / (a.length + b.length);
 }
 app.get("/api/questions/duplicates", auth, central, wrap(async req => {
-  const min = Math.min(1, Math.max(0.6, Number(req.query.min) || 0.8));
-  const rows = await qa("SELECT id, text, subject FROM questions");
-  const words = rows.map(r => qWords(r.text));
-  const grams = words.map(w => { const g = new Set(); for (let i = 0; i + 2 < w.length; i++) g.add(w[i] + " " + w[i + 1] + " " + w[i + 2]); if (!g.size && w.length) g.add(w.join(" ")); return g; });
-  // candidates: questions sharing a rare 4-word run
+  const pct = Math.round(Math.min(100, Math.max(50, Number(req.query.min) || 80)));
+  const min = pct / 100 - 1e-9;
+  const rows = await qa("SELECT id, text, options, subject FROM questions");
+  const ids = new Map(), words = rows.map(r => qWords(r.text, r.options).slice(0, 400).map(w => { let k = ids.get(w); if (k == null) ids.set(w, (k = ids.size)); return k; }));
+  const bags = words.map(w => { const m = new Map(); for (const x of w) m.set(x, (m.get(x) || 0) + 1); return m; });
+  // the most two questions can match if word order is ignored: a quick check before the exact count
+  const bagMatch = (a, c) => { let A = bags[a], C = bags[c]; if (A.size > C.size) [A, C] = [C, A]; let same = 0;
+    for (const [k, n] of A) { const m = C.get(k); if (m) same += Math.min(n, m); } return (2 * same) / (words[a].length + words[c].length || 1); };
+  // candidates: questions sharing a 4-word run that isn't common to many questions
   const buckets = new Map();
-  words.forEach((w, i) => { const seen = new Set(); for (let k = 0; k + 3 < w.length; k++) { const g = w.slice(k, k + 4).join(" "); if (seen.has(g)) continue; seen.add(g);
-    let b = buckets.get(g); if (!b) buckets.set(g, (b = [])); if (b.length < 40) b.push(i); } if (w.length && w.length < 4) { const g = "#" + w.join(" "); const b = buckets.get(g) || []; b.push(i); buckets.set(g, b); } });
+  words.forEach((w, i) => { const seen = new Set(); for (let k = 0; k + 3 < w.length; k++) { const g = w[k] + "," + w[k + 1] + "," + w[k + 2] + "," + w[k + 3]; if (seen.has(g)) continue; seen.add(g);
+    let b = buckets.get(g); if (!b) buckets.set(g, (b = [])); if (b.length < 40) b.push(i); else b.full = true; } if (w.length && w.length < 4) { const g = "#" + w.join(","); const b = buckets.get(g) || []; b.push(i); buckets.set(g, b); } });
   const parent = rows.map((_, i) => i), find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-  const score = new Map(), tried = new Set();
+  const tried = new Set();
   for (const b of buckets.values()) {
-    if (b.length < 2 || b.length >= 40) continue;
+    if (b.length < 2 || b.full) continue;
     for (let x = 0; x < b.length; x++) for (let y = x + 1; y < b.length; y++) {
-      const a = b[x], c = b[y], key = a * 1e6 + c;
+      const a = Math.min(b[x], b[y]), c = Math.max(b[x], b[y]), key = a * 1e6 + c;
       if (tried.has(key)) continue; tried.add(key);
+      if (find(a) === find(c)) continue;
       if (rows[a].subject.toLowerCase() !== rows[c].subject.toLowerCase()) continue;
-      const A = grams[a], C = grams[c]; let same = 0; for (const g of A) if (C.has(g)) same++;
-      const j = same / (A.size + C.size - same || 1);
-      if (j >= min) { parent[find(a)] = find(c); score.set(key, j); }
+      const la = words[a].length, lc = words[c].length;
+      if ((2 * Math.min(la, lc)) / (la + lc) < min || bagMatch(a, c) < min) continue;
+      if (inOrderMatch(words[a], words[c]) >= min) parent[find(a)] = find(c);
     }
   }
   const groups = new Map();
@@ -861,11 +881,19 @@ app.get("/api/questions/duplicates", auth, central, wrap(async req => {
   const out = [];
   for (const g of groups.values()) {
     if (g.length < 2) continue;
-    let best = 0; for (let x = 0; x < g.length; x++) for (let y = x + 1; y < g.length; y++) { const a = Math.min(g[x], g[y]), c = Math.max(g[x], g[y]); best = Math.max(best, score.get(a * 1e6 + c) || 0); }
-    out.push({ similarity: Math.round(best * 100), ids: g.map(i => rows[i].id) });
+    // the question most like the others goes first; each other one shows how much it matches that first one
+    let first = g[0];
+    if (g.length > 2 && g.length <= 12) { let best = -1; for (const a of g) { let t = 0; for (const c of g) if (c !== a) t += inOrderMatch(words[a], words[c]); if (t > best) { best = t; first = a; } } }
+    const rest = g.filter(i => i !== first).map(i => ({ i, m: inOrderMatch(words[first], words[i]) })).sort((x, y) => y.m - x.m);
+    const order = [first, ...rest.map(x => x.i)];
+    // each later question shows its closest match among the questions above or below it in the group (A is 100% itself)
+    const match = order.map((a, k) => { if (!k) return { pct: 100, with: 0 }; let best = 0, w = 0;
+      order.forEach((c, j) => { if (j === k || (order.length > 12 && j)) return; const m = j ? inOrderMatch(words[a], words[c]) : rest[k - 1].m; if (m > best) { best = m; w = j; } });
+      return { pct: Math.floor(best * 100 + 1e-9), with: w }; });
+    out.push({ similarity: Math.max(...match.slice(1).map(x => x.pct)), ids: order.map(i => rows[i].id), match });
   }
-  out.sort((a, b) => b.similarity - a.similarity);
-  return { groups: out.slice(0, 200), total: out.length, checked: rows.length };
+  out.sort((a, b) => b.similarity - a.similarity || b.ids.length - a.ids.length);
+  return { groups: out.slice(0, 300), total: out.length, checked: rows.length, min: pct };
 }));
 app.get("/api/questions/:id", auth, admin, wrap(async req => {
   const q = await q1("SELECT * FROM questions WHERE id=?", req.params.id);

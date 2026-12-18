@@ -1455,26 +1455,54 @@
     load(false);
   }, ["central"]);
 
-  // groups of identical / nearly identical questions, side by side, with delete
+  // groups of identical / nearly identical questions, side by side, with delete; the teacher sets how close counts as a match
   function findDuplicates(after) {
+    let pct = 80; try { pct = Math.min(100, Math.max(50, Number(localStorage.getItem("tp-dup-pct")) || 80)); } catch (e) { /* default */ }
     const box = h("div", { class: "picker" }), list = h("div", { class: "qlist" }), info = h("p", { class: "small muted", style: "margin:0" }, "Checking every question…");
+    const pctOut = h("b", { class: "dup-pct" }, `${pct}%`);
+    const slider = h("input", { type: "range", min: "50", max: "100", step: "5", value: String(pct), "aria-label": "Match percentage" });
+    const goBtn = h("button", { class: "btn small", type: "button", onclick: () => load() }, "Search again");
+    slider.oninput = () => { pctOut.textContent = `${slider.value}%`; goBtn.classList.add("gold"); };
+    slider.onchange = () => { try { localStorage.setItem("tp-dup-pct", slider.value); } catch (e) { /* not kept */ } load(); };
+    const controls = h("div", { class: "dup-controls" },
+      h("label", { class: "dup-slider" }, h("span", {}, "Match at least"), slider, pctOut), goBtn,
+      h("p", { class: "small muted", style: "margin:0;flex-basis:100%" }, "Match % = how many words of the two questions and their options (numbers included) are the same and in the same order. Formatting and maths symbols are ignored. 100% means word for word. Lower it to catch the same question with changed numbers."));
+    let run = 0, shown = 0;
+    const letter = k => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[k] || String(k + 1);
+    async function drawGroups(r, from, to) {
+      const part = r.groups.slice(from, to);
+      const all = await Promise.all(part.map(g => Promise.all(g.ids.map(id => GET(`/api/questions/${id}`).catch(() => null)))));
+      list.querySelector(".dup-more")?.remove();
+      part.forEach((g, n) => {
+        const gi = from + n, m = g.match || g.ids.map((_, k) => ({ pct: k ? g.similarity : 100, with: 0 }));
+        list.append(h("div", { class: "dup-group" },
+          h("h3", {}, `Group ${gi + 1} · ${g.ids.length} questions · ${(() => { const p = m.slice(1).map(x => x.pct), lo = Math.min(...p), hi = Math.max(...p); return lo >= 100 ? "identical" : lo === hi ? `${lo}% match` : `${lo} to ${hi}% match`; })()}`),
+          all[n].map((q, k) => q && questionCard(q, letter(k), [], x => [
+            h("span", { class: `pill ${k ? (m[k].pct >= 100 ? "warn" : "navy") : ""}` }, k ? (m[k].pct >= 100 ? `Identical to ${letter(m[k].with)}` : `${m[k].pct}% match with ${letter(m[k].with)}`) : "First of the group"),
+            h("a", { class: "btn ghost small", href: `#/bank/${x.id}`, onclick: () => $("#modal").hidden = true }, "Edit"),
+            h("button", { class: "btn danger small", type: "button", onclick: async e => {
+              e.target.disabled = true;
+              try { await DEL(`/api/questions/${x.id}`); toast(`Question ${x.id} deleted`); load(); after(); } catch (err) { toast(err.message); e.target.disabled = false; }
+            } }, "Delete")])).filter(Boolean)));
+      });
+      shown = Math.min(to, r.groups.length);
+      if (shown < r.groups.length) list.append(h("button", { class: "btn ghost dup-more", type: "button", onclick: e => { e.target.disabled = true; e.target.textContent = "Loading…"; drawGroups(r, shown, shown + 30); } }, `Show ${Math.min(30, r.groups.length - shown)} more groups`));
+      else if (r.total > r.groups.length) list.append(h("p", { class: "small muted" }, `Showing the first ${r.groups.length} groups. Delete some and search again to see the rest.`));
+      renderMath(list);
+    }
     async function load() {
-      let r; try { r = await GET("/api/questions/duplicates"); } catch (x) { info.textContent = x.message; return; }
-      info.textContent = r.total ? `${r.total} group${r.total === 1 ? "" : "s"} of matching questions among ${r.checked}. Questions that are at least 80% the same are shown together. Keep one and delete the others. (NTA sometimes repeats a question in a later year; those are real repeats you may want to keep.)`
-        : `No duplicates found among ${r.checked} questions.`;
-      const all = await Promise.all(r.groups.slice(0, 30).map(g => Promise.all(g.ids.map(id => GET(`/api/questions/${id}`).catch(() => null)))));
-      show(list, r.groups.slice(0, 30).map((g, gi) => h("div", { class: "dup-group" },
-        h("h3", {}, `Group ${gi + 1} · ${g.similarity >= 100 ? "identical" : g.similarity + "% the same"}`),
-        all[gi].filter(Boolean).map((q, k) => questionCard(q, "ABCDEFGH"[k] || k + 1, [], x => [
-          h("a", { class: "btn ghost small", href: `#/bank/${x.id}`, onclick: () => $("#modal").hidden = true }, "Edit"),
-          h("button", { class: "btn danger small", type: "button", onclick: async e => {
-            e.target.disabled = true;
-            try { await DEL(`/api/questions/${x.id}`); toast(`Question ${x.id} deleted`); load(); after(); } catch (err) { toast(err.message); e.target.disabled = false; }
-          } }, "Delete")])))));
-      if (r.total > 30) list.append(h("p", { class: "small muted" }, `Showing the first 30 groups. Delete some and press Find duplicates again to see the rest.`));
+      const me = ++run; pct = Number(slider.value); goBtn.classList.remove("gold"); goBtn.disabled = true; slider.disabled = true;
+      info.textContent = `Checking every question at ${pct}% or more…`;
+      let r; try { r = await GET(`/api/questions/duplicates?min=${pct}`); } catch (x) { if (me === run) { info.textContent = x.message; goBtn.disabled = slider.disabled = false; } return; }
+      if (me !== run) return;
+      goBtn.disabled = slider.disabled = false;
+      info.textContent = r.total ? `${r.total} group${r.total === 1 ? "" : "s"} of questions that match ${r.min}% or more, among ${r.checked}. Keep one in each group and delete the others. (NTA sometimes repeats a question in a later year; those are real repeats you may want to keep.)`
+        : `No questions match ${r.min}% or more among ${r.checked}.${r.min > 50 ? " Lower the match % to look wider." : ""}`;
+      show(list); shown = 0;
+      if (r.groups.length) await drawGroups(r, 0, 30);
     }
     wideModal((b, close) => { b.append(box); show(box, h("div", { class: "qv-head" }, h("b", {}, "Duplicate questions"), h("span", { class: "small" }),
-      h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: close }, "✕")), info, list); load(); });
+      h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: close }, "✕")), controls, info, list); load(); });
   }
 
   // ready-made questions keep their options as "(A) …" lines at the end of the text: split them off so they can be clicked

@@ -852,8 +852,13 @@ function inOrderMatch(a, b) {
 app.get("/api/questions/duplicates", auth, central, wrap(async req => {
   const pct = Math.round(Math.min(100, Math.max(50, Number(req.query.min) || 80)));
   const min = pct / 100 - 1e-9;
-  const rows = await qa("SELECT id, text, options, subject FROM questions");
-  const ids = new Map(), words = rows.map(r => qWords(r.text, r.options).slice(0, 400).map(w => { let k = ids.get(w); if (k == null) ids.set(w, (k = ids.size)); return k; }));
+  // only questions in the bank: hidden ones (kept for old tests) and generator copies are left out,
+  // and so are questions that are only a picture, since their words can't be compared
+  const all = await qa("SELECT id, text, options, subject FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL");
+  const rows = [], raw = [];
+  let pictures = 0;
+  for (const r of all) { const w = qWords(r.text, r.options); if (!w.some(x => x !== "fig")) { pictures++; continue; } rows.push(r); raw.push(w); }
+  const ids = new Map(), words = raw.map(w0 => w0.slice(0, 400).map(w => { let k = ids.get(w); if (k == null) ids.set(w, (k = ids.size)); return k; }));
   const bags = words.map(w => { const m = new Map(); for (const x of w) m.set(x, (m.get(x) || 0) + 1); return m; });
   // the most two questions can match if word order is ignored: a quick check before the exact count
   const bagMatch = (a, c) => { let A = bags[a], C = bags[c]; if (A.size > C.size) [A, C] = [C, A]; let same = 0;
@@ -893,7 +898,7 @@ app.get("/api/questions/duplicates", auth, central, wrap(async req => {
     out.push({ similarity: Math.max(...match.slice(1).map(x => x.pct)), ids: order.map(i => rows[i].id), match });
   }
   out.sort((a, b) => b.similarity - a.similarity || b.ids.length - a.ids.length);
-  return { groups: out.slice(0, 300), total: out.length, checked: rows.length, min: pct };
+  return { groups: out.slice(0, 300), total: out.length, checked: rows.length, pictures, min: pct };
 }));
 app.get("/api/questions/:id", auth, admin, wrap(async req => {
   const q = await q1("SELECT * FROM questions WHERE id=?", req.params.id);

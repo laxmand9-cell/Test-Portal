@@ -1496,8 +1496,9 @@
       let r; try { r = await GET(`/api/questions/duplicates?min=${pct}`); } catch (x) { if (me === run) { info.textContent = x.message; goBtn.disabled = slider.disabled = false; } return; }
       if (me !== run) return;
       goBtn.disabled = slider.disabled = false;
-      info.textContent = r.total ? `${r.total} group${r.total === 1 ? "" : "s"} of questions that match ${r.min}% or more, among ${r.checked}. Keep one in each group and delete the others. (NTA sometimes repeats a question in a later year; those are real repeats you may want to keep.)`
-        : `No questions match ${r.min}% or more among ${r.checked}.${r.min > 50 ? " Lower the match % to look wider." : ""}`;
+      const skipped = r.pictures ? ` ${r.pictures} question${r.pictures === 1 ? " that is" : "s that are"} only a picture can't be compared and ${r.pictures === 1 ? "is" : "are"} left out.` : "";
+      info.textContent = (r.total ? `${r.total} group${r.total === 1 ? "" : "s"} of questions that match ${r.min}% or more, among ${r.checked} in the bank. Keep one in each group and delete the others. (NTA sometimes repeats a question in a later year; those are real repeats you may want to keep.)`
+        : `No questions match ${r.min}% or more among ${r.checked} in the bank.${r.min > 50 ? " Lower the match % to look wider." : ""}`) + skipped;
       show(list); shown = 0;
       if (r.groups.length) await drawGroups(r, 0, 30);
     }

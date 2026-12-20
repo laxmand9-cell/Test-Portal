@@ -186,7 +186,10 @@
     const LABEL = { question: "text", questiontext: "text", optiona: "a", optionb: "b", optionc: "c", optiond: "d", a: "a", b: "b", c: "c", d: "d",
       answer: "answer", correctanswer: "answer", key: "answer", solution: "solution", explanation: "solution", subject: "subject", chapter: "chapter", topic: "topic",
       subtopic: "topic", level: "difficulty", difficulty: "difficulty", type: "type", questiontype: "type", exam: "exam", neet: "neet", neettag: "neet" };
-    const cellText = tc => kids(tc, W, "p").map(paraText).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    // a box's text; a table inside the box (List-I | List-II of a match-the-column question) becomes "| a | b |" rows
+    const cellText = tc => kids(tc).map(c => c.namespaceURI !== W ? "" : c.localName === "p" ? paraText(c)
+      : c.localName === "tbl" ? "\n" + kids(c, W, "tr").map(tr => "| " + kids(tr, W, "tc").map(x => cellText(x).replace(/\s*\n\s*/g, " ")).join(" | ") + " |").join("\n") + "\n"
+      : c.localName === "sdt" ? cellText(kid(c, W, "sdtContent") || c) : "").join("\n").replace(/\n{3,}/g, "\n\n").trim();
     const questions = [], pairTables = []; let lastPara = "", templateTables = 0;
     function templateTable(tbl) {
       const rows = kids(tbl, W, "tr").map(tr => kids(tr, W, "tc"));
@@ -444,7 +447,7 @@
       pageBreak() { body.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>'); },
       rule() { body.push('<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="888888"/></w:pBdr></w:pPr></w:p>'); },
       // a question's content: fmt "html" (imported) or plain text with LaTeX
-      async content(text, fmt, prefix) { const bl = fmt === "html" ? await htmlBlocks(text, prefix) : textBlocks(text, prefix); body.push(...(bl.length ? bl : prefix ? [`<w:p>${rText(prefix, { b: true })}</w:p>`] : [])); },
+      async content(text, fmt, prefix) { const rich = fmt !== "html" && window.TPX && window.TPX.plainHtml && /(^|\n)\s*\|.*\|\s*\n\s*\|.*\||\]\(\/qimg\//.test(String(text || "")); const bl = fmt === "html" ? await htmlBlocks(text, prefix) : rich ? await htmlBlocks(window.TPX.plainHtml(text), prefix) : textBlocks(text, prefix); body.push(...(bl.length ? bl : prefix ? [`<w:p>${rText(prefix, { b: true })}</w:p>`] : [])); },
       async image(src, w) { body.push(`<w:p>${await picture(src, w)}</w:p>`); },
       table(rows) { // simple grid of text cells
         body.push('<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders>' + ["top", "left", "bottom", "right", "insideH", "insideV"].map(s => `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="999999"/>`).join("") + "</w:tblBorders></w:tblPr>" +

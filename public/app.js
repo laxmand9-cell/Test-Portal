@@ -36,6 +36,77 @@
     const root = doc.body.firstChild; clean(root);
     return [...root.childNodes];
   }
+  // ---- plain-text questions can hold typed tables and pictures:
+  //   rows written as "| (P) Physisorption | (1) $\Delta H>0$ |" (two or more rows) show as a real table, side by side,
+  //   used for match the column; a first row "| List-I | List-II |" (or one followed by "|---|---|") is the heading row;
+  //   "![](/qimg/...)" shows that stored picture where it is written, also inside a table cell.
+  const PIC_LINK = /!\[[^\]\n]*\]\((\/qimg\/[0-9a-f]+\.(?:webp|jpg|png)|blob:[^)\s]+)\)/g;
+  function cellsOf(line) {
+    let s = line.trim(); if (!s.startsWith("|") || !s.endsWith("|") || s.length < 3) return null;
+    s = s.slice(1, -1);
+    const cells = []; let cur = "", dollar = false, paren = false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (c === "\\" && i + 1 < s.length) { const d = s[i + 1]; if (d === "(") paren = true; else if (d === ")") paren = false; cur += c + d; i++; continue; }
+      if (c === "$") dollar = !dollar;
+      if (c === "|" && !dollar && !paren) { cells.push(cur.trim()); cur = ""; } else cur += c;
+    }
+    cells.push(cur.trim());
+    return cells.length >= 2 ? cells : null;
+  }
+  const isRule = cells => cells.every(c => /^:?-{2,}:?$/.test(c));
+  // the text cut into pieces: { text } or { table: { head, rows } }
+  function plainParts(text) {
+    const lines = String(text || "").split("\n"), parts = [];
+    let buf = [];
+    const flush = () => { if (buf.length) parts.push({ text: buf.join("\n") }); buf = []; };
+    for (let i = 0; i < lines.length;) {
+      const run = [];
+      for (let j = i; j < lines.length; j++) { const c = cellsOf(lines[j]); if (!c) break; run.push(c); }
+      if (run.length >= 2) {
+        let head = null, rows = run;
+        if (rows.length > 2 && isRule(rows[1])) { head = rows[0]; rows = rows.slice(2); }
+        else if (rows[0].filter(Boolean).every(c => /^(list|column|col\.?)\s*[-–—]?\s*\(?(i{1,2}|1|2|a|b)\)?\b/i.test(c.replace(/\*\*/g, "")))) { head = rows[0]; rows = rows.slice(1); }
+        rows = rows.filter(r => !isRule(r));
+        const n = Math.max(head ? head.length : 0, ...rows.map(r => r.length));
+        const pad = r => r.concat(Array(n - r.length).fill(""));
+        // the blank line around the table is not shown as extra space
+        if (buf.length && buf[buf.length - 1].trim() === "") buf.pop();
+        flush(); parts.push({ table: { head: head ? pad(head) : null, rows: rows.map(pad) } });
+        i += run.length; if (i < lines.length && lines[i].trim() === "") i++;
+      } else { buf.push(lines[i]); i++; }
+    }
+    flush();
+    return parts;
+  }
+  // text with its pictures: text nodes and <img> for each stored picture link
+  function inlinePics(t) {
+    const out = []; let last = 0;
+    String(t || "").replace(PIC_LINK, (m, src, at) => { if (at > last) out.push(document.createTextNode(t.slice(last, at))); out.push(h("img", { src, alt: "Figure", class: "in-img", loading: "lazy" })); last = at + m.length; return m; });
+    if (last < String(t || "").length) out.push(document.createTextNode(String(t).slice(last)));
+    return out;
+  }
+  function mcolTable(tb) {
+    const cell = (tag, c) => h(tag, {}, ...inlinePics(c.replace(/^\*\*(.*)\*\*$/, "$1")));
+    return h("div", { class: "mcol-wrap" }, h("table", { class: "mcol" + (tb.head ? "" : " nohead") },
+      tb.head ? h("thead", {}, h("tr", {}, tb.head.map(c => cell("th", c)))) : null,
+      h("tbody", {}, tb.rows.map(r => h("tr", {}, r.map(c => cell("td", c)))))));
+  }
+  // the same as HTML (for the Word download): one paragraph per line, tables as tables, pictures as pictures
+  function plainHtml(text) {
+    const esc = t => String(t || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(PIC_LINK, (m, src) => `<img src="${src}" alt="Figure">`);
+    const cell = (tag, c) => `<${tag}>${esc(c.replace(/^\*\*(.*)\*\*$/, "$1"))}</${tag}>`;
+    return plainParts(text).map(p => !p.table ? p.text.split("\n").map(l => `<p>${esc(l)}</p>`).join("")
+      : `<table>${p.table.head ? `<tr>${p.table.head.map(c => cell("th", c)).join("")}</tr>` : ""}${p.table.rows.map(r => `<tr>${r.map(c => cell("td", c)).join("")}</tr>`).join("")}</table>`).join("");
+  }
+  // a plain-text question, option or solution as shown everywhere (bank, tests, printing): line breaks kept, tables and pictures drawn
+  function plainNode(text) {
+    const box = h("div", { class: "plain", style: "white-space:pre-wrap" });
+    const t = String(text || "");
+    if (!t.includes("|") && !t.includes("](/qimg/") && !t.includes("](blob:")) { box.textContent = t; return box; }
+    for (const p of plainParts(t)) box.append(...(p.table ? [mcolTable(p.table)] : inlinePics(p.text)));
+    return box;
+  }
   // ---- easy editing of HTML questions: the text reads like the question; every maths piece is a
   // typeset chip, and tapping a chip opens its LaTeX with a live preview. Saved back as the same HTML.
   const MATH_SPLIT = /\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]/g;
@@ -320,7 +391,7 @@
     t.classList.remove("pop"); void t.offsetWidth; t.classList.add("pop");
     toast.t = setTimeout(() => { t.classList.add("out"); toast.o = setTimeout(() => { t.hidden = true; t.classList.remove("out", "pop"); }, 220); }, 3500);
   };
-  window.TPX = { h, show: (...a) => show(...a), renderMath: el => renderMath(el), toast: m => toast(m), GET: u => GET(u), POST: (u, b) => POST(u, b), PUT: (u, b) => PUT(u, b), richNode: x => richNode(x) };
+  window.TPX = { h, show: (...a) => show(...a), renderMath: el => renderMath(el), toast: m => toast(m), GET: u => GET(u), POST: (u, b) => POST(u, b), PUT: (u, b) => PUT(u, b), richNode: x => richNode(x), plainNode: x => plainNode(x), plainHtml: x => plainHtml(x) };
   const RESTARTING = "The portal is restarting or busy (this happens for 1–2 minutes when an update is installed). Please try again in a minute.";
   // Pages read again within 30 seconds open at once from what was just read; any change you save clears this,
   // so edits always show. Only the reads that open a page are kept, never the exam's or the login's.
@@ -1578,7 +1649,7 @@
   // a paragraph (passage) shared by several questions: shown above each of its questions; open on the first of a run
   function psgBox(p, open, label) {
     if (!p) return null;
-    const body = h("div", { class: "psg-body" }, p.fmt === "html" ? richNode(p.text) : h("div", { style: "white-space:pre-wrap" }, p.text), p.image ? h("img", { src: p.image, alt: "Paragraph figure", class: "bk-img" }) : null);
+    const body = h("div", { class: "psg-body" }, p.fmt === "html" ? richNode(p.text) : plainNode(p.text), p.image ? h("img", { src: p.image, alt: "Paragraph figure", class: "bk-img" }) : null);
     if (p.fmt !== "html") renderMath(body);
     return h("details", { class: "psg", open: !!open }, h("summary", {}, h("b", {}, "Paragraph"), h("span", { class: "small muted" }, label || (p.n > 1 ? ` · shared by ${p.n} questions` : ""))), body);
   }
@@ -1587,14 +1658,14 @@
   function questionCard(x, no, ids, actions, prev) {
     const sameP = x.passage && prev && prev.passage && prev.passage.id === x.passage.id;
     const sol = x.solution ? h("details", { class: "qc-sol" }, h("summary", {}, "Solution")) : null;
-    if (sol) sol.addEventListener("toggle", () => { if (sol.open && sol.children.length === 1) { sol.append(x.fmt === "html" ? richNode(x.solution) : h("div", { style: "white-space:pre-wrap" }, x.solution)); renderMath(sol); } });
+    if (sol) sol.addEventListener("toggle", () => { if (sol.open && sol.children.length === 1) { sol.append(x.fmt === "html" ? richNode(x.solution) : plainNode(x.solution)); renderMath(sol); } });
     return h("article", { class: "qc" },
       h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `${no}.`),
         h("span", { class: "small muted qc-meta" }, [x.chapter, x.topic, x.qstyle === "paragraph" ? "Paragraph" : x.qstyle === "matrix" ? "Match the column" : "", QT[x.qtype]].filter(Boolean).join(" · ")),
         lvPill(x.difficulty), x.neet ? h("span", { class: "pill neet" }, "NEET") : null, x.paper ? h("span", { class: "pill navy" }, paperLabel(x)) : x.source ? h("span", { class: "pill navy" }, x.source) : x.exam ? h("span", { class: "pill" }, x.exam) : null),
       x.pnote ? h("p", { class: "yp-fix small" }, h("b", {}, "Corrected: "), x.pnote) : null,
       psgBox(x.passage, !sameP, sameP ? " · same as the question above" : ""),
-      x.fmt === "html" ? richNode(splitOptions(x).stem) : x.text ? h("div", { style: "white-space:pre-wrap" }, x.text) : null,
+      x.fmt === "html" ? richNode(splitOptions(x).stem) : x.text ? plainNode(x.text) : null,
       x.image ? h("img", { src: x.image, alt: `Question ${x.id}`, style: "max-width:100%;border-radius:4px" }) : null,
       tryIt(x),
       h("div", { class: "qc-foot" }, sol,
@@ -1627,10 +1698,10 @@
           lvPill(q.difficulty), q.neet ? h("span", { class: "pill neet" }, "NEET") : null, q.paper ? h("span", { class: "pill navy" }, paperLabel(q)) : q.source ? h("span", { class: "pill navy" }, q.source) : null),
         q.pnote ? h("p", { class: "yp-fix small" }, h("b", {}, "Corrected: "), q.pnote) : null,
         psgBox(q.passage, true),
-        q.fmt === "html" ? richNode(splitOptions(q).stem) : q.text ? h("div", { style: "white-space:pre-wrap" }, q.text) : null,
+        q.fmt === "html" ? richNode(splitOptions(q).stem) : q.text ? plainNode(q.text) : null,
         q.image ? h("img", { src: q.image, alt: `Question ${q.id}`, style: "max-width:100%;border-radius:4px" }) : null,
         tryIt(q),
-        q.solution ? h("details", {}, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : h("div", { style: "white-space:pre-wrap" }, q.solution)) : null,
+        q.solution ? h("details", {}, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(q.solution)) : null,
         h("div", { class: "qv-foot" },
           h("button", { class: "btn ghost small", type: "button", disabled: i <= 0, onclick: () => step(-1) }, "‹ Previous"),
           h("button", { class: "btn ghost small", type: "button", disabled: i < 0 || i >= ids.length - 1, onclick: () => step(1) }, "Next ›"),
@@ -1745,11 +1816,11 @@
         const mc = qtype.value === "single" || qtype.value === "multi";
         show(livePrev, h("div", { class: "qprev-h" }, "How students will see it"),
           qstyle.value === "paragraph" && (psgText.value || psgImage) ? psgBox({ text: psgText.value, image: psgImage, fmt: P0 ? P0.fmt : "" }, true, " ") : null,
-          text.value ? (isHtml ? richNode(text.value) : h("div", { style: "white-space:pre-wrap" }, text.value)) : h("p", { class: "muted small" }, "Type the question to see it here."),
+          text.value ? (isHtml ? richNode(text.value) : plainNode(text.value)) : h("p", { class: "muted small" }, "Type the question to see it here."),
           image ? h("img", { src: image, alt: "Diagram", class: "qprev-img" }) : null,
           mc ? h("div", { class: "qprev-opts" }, opts.map((o, i) => o.value ? h("div", { class: "qprev-opt" }, h("b", {}, `(${"ABCD"[i]}) `), isHtml ? richNode(o.value) : h("span", {}, o.value)) : null)) : null,
           answer.value ? h("p", { class: "small" }, h("b", {}, "Answer: "), answer.value) : null,
-          solution.value ? h("details", { open: true }, h("summary", {}, "Solution"), isHtml ? richNode(solution.value) : h("div", { style: "white-space:pre-wrap" }, solution.value)) : null);
+          solution.value ? h("details", { open: true }, h("summary", {}, "Solution"), isHtml ? richNode(solution.value) : plainNode(solution.value)) : null);
       }, 250);
     }
     for (const f of [text, solution, answer, ...opts]) f.addEventListener("input", drawPrev);
@@ -1909,11 +1980,11 @@
     try {
       const v = window.TPL.make(spec, form == null ? {} : { form });
       return h("div", { class: "tpl-sample" },
-        h("div", { style: "white-space:pre-wrap" }, v.text), image ? h("img", { src: image, alt: "Diagram", class: "qprev-img" }) : null,
+        plainNode(v.text), image ? h("img", { src: image, alt: "Diagram", class: "qprev-img" }) : null,
         v.options ? h("div", { class: "qprev-opts" }, v.options.map((o, i) => h("div", { class: "tpl-opt" + ("ABCD"[i] === v.answer ? " right" : "") }, h("b", {}, `(${"ABCD"[i]}) `), o))) : null,
         h("p", { class: "small", style: "margin:6px 0 0" }, h("b", {}, "Answer: "), v.options ? `${v.answer} (${v.exact})` : v.exact || v.answer,
           v.exact && v.answer.includes(":") ? h("span", { class: "muted" }, ` · accepted ${v.answer.replace(":", " to ")}`) : null),
-        v.solution ? h("details", {}, h("summary", { class: "small" }, "Solution"), h("div", { style: "white-space:pre-wrap" }, v.solution)) : null);
+        v.solution ? h("details", {}, h("summary", { class: "small" }, "Solution"), plainNode(v.solution)) : null);
     } catch (e) { return h("p", { class: "err small" }, "⚠ " + e.message); }
   }
   const tplVariety = n => (n >= 1e6 ? "1,000,000+" : n.toLocaleString("en-IN"));
@@ -2757,6 +2828,18 @@ Chapter: Newton's Laws of Motion` });
     const picsIn = h("input", { type: "file", id: "bk-pics", accept: "image/png,image/jpeg,image/webp,.zip,application/zip", multiple: true });
     const picsNote = h("span", { class: "small muted" });
     const pics = new Map();
+    // a picture can also sit inside the text, for example in a match-the-column cell: ![](P1.png) uses P1.png from the pictures
+    const CELL_PIC = /!\[([^\]\n]*)\]\(([^)\n]+)\)/g;
+    const cellPicNames = t => [...String(t || "").matchAll(CELL_PIC)].map(m => m[2].trim()).filter(n => !/^(\/qimg\/|blob:)/.test(n));
+    const previewPics = t => String(t || "").replace(CELL_PIC, (m, a, n) => { const f = pics.get(n.trim().toLowerCase()); return f ? `![${a}](${URL.createObjectURL(f)})` : m; });
+    const savedPics = new Map();
+    async function savePics(t) {
+      for (const n of cellPicNames(t)) {
+        const f = pics.get(n.toLowerCase());
+        if (f && !savedPics.has(f)) savedPics.set(f, (await POST("/api/images", { data: await shrinkImage(f, 700) })).url);
+      }
+      return String(t || "").replace(CELL_PIC, (m, a, n) => { const f = pics.get(n.trim().toLowerCase()); return f && savedPics.has(f) ? `![${a}](${savedPics.get(f)})` : m; });
+    }
     // pictures one by one, or one .zip of them (the names inside the zip are what the Diagram column uses)
     const PIC_TYPE = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
     picsIn.onchange = async () => {
@@ -2802,8 +2885,11 @@ Chapter: Newton's Laws of Motion` });
     const IMG_TOKEN = /\[\[img:(\d+)(?::(\d+))?\]\]/g;
     const wordHtml = (t, inline, probs) => {
       const one = line => esc(line).replace(IMG_TOKEN, (_, i, w) => { const u = word.links[+i]; if (!u) { probs.push(`picture "${word.images[+i].name}" is in a format browsers can't show (save it as PNG in Word)`); return ""; } return `<img class="qf" src="${u}" alt="Figure"${w ? ` style="width:${w}px"` : ""}>`; }).trim();
-      const ls = String(t || "").split("\n").map(one).filter(Boolean);
-      return inline ? ls.join("<br>") : ls.map(l => `<p>${l}</p>`).join("\n");
+      const lines = s => String(s || "").split("\n").map(one).filter(Boolean);
+      if (inline) return lines(t).join("<br>");
+      // a table typed in Word (List-I | List-II) comes in as "| a | b |" rows: kept as a real table
+      return plainParts(t).map(p => !p.table ? lines(p.text).map(l => `<p>${l}</p>`).join("\n")
+        : `<div class="mcol-wrap"><table class="mcol${p.table.head ? "" : " nohead"}">${p.table.head ? `<thead><tr>${p.table.head.map(c => `<th>${one(c)}</th>`).join("")}</tr></thead>` : ""}<tbody>${p.table.rows.map(r => `<tr>${r.map(c => `<td>${one(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`).join("\n");
     };
     const wordPane = h("div", { hidden: true },
       h("div", { class: "bk-tpl" }, h("div", {}, h("b", {}, "Best way: the Word template. "), "One table per question with boxes for the question, options, answer, solution and chapter. Use Word's equation tool and paste pictures inside the boxes. Nothing can be misread."),
@@ -2858,6 +2944,7 @@ Chapter: Newton's Laws of Motion` });
       });
       for (const q of items) if (q.diagram && !pics.has(String(q.diagram).trim().toLowerCase())) q.problems.push(`picture "${q.diagram}" not chosen`);
       for (const q of items) if (q.pdiagram && !pics.has(String(q.pdiagram).trim().toLowerCase())) q.problems.push(`paragraph picture "${q.pdiagram}" not chosen`);
+      for (const q of items) if (q.fmt !== "html") for (const n of [...cellPicNames(q.text), ...cellPicNames(q.solution)]) if (!pics.has(n.toLowerCase())) q.problems.push(`picture "${n}" in the text not chosen`);
       drawResult();
     }
     function drawResult() {
@@ -2872,11 +2959,11 @@ Chapter: Newton's Laws of Motion` });
           q.warnings && q.warnings.length ? h("p", { class: "small", style: "margin:4px 0;color:var(--warn,#b7791f)" }, "Note: " + q.warnings.join("; ") + ". It will still be saved; you can add it to the chapter list later.") : null,
           q.problems.length ? h("p", { class: "err small", style: "margin:4px 0" }, "⚠ " + q.problems.join("; ")) : null,
           q.passage || q.pdiagram ? psgBox({ text: q.passage || "", fmt: "", image: q.pdiagram && pics.has(String(q.pdiagram).trim().toLowerCase()) ? URL.createObjectURL(pics.get(String(q.pdiagram).trim().toLowerCase())) : "" }, i === 0 || items[i - 1].passage !== q.passage, i > 0 && items[i - 1].passage === q.passage ? " · same as the row above" : " ") : null,
-          q.text ? (q.fmt === "html" ? richNode(q.text) : h("div", { style: "white-space:pre-wrap" }, q.text)) : null,
+          q.text ? (q.fmt === "html" ? richNode(q.text) : plainNode(previewPics(q.text))) : null,
           q.diagram && pics.has(String(q.diagram).trim().toLowerCase()) ? h("img", { class: "bk-img", alt: q.diagram, src: URL.createObjectURL(pics.get(String(q.diagram).trim().toLowerCase())) }) : null,
           q.options.some(Boolean) ? h("div", { class: "bk-opts" }, q.options.map((o, k) => o ? h("div", { class: "qprev-opt" }, h("b", {}, `(${"ABCD"[k]}) `), q.fmt === "html" ? richNode(o) : h("span", { style: "white-space:pre-wrap" }, o)) : null)) : null,
           h("p", { class: "small", style: "margin:6px 0 0" }, h("b", {}, "Answer: "), q.answer || "—"),
-          q.solution ? h("details", {}, h("summary", { class: "small" }, "Solution"), q.fmt === "html" ? richNode(q.solution) : h("div", { style: "white-space:pre-wrap" }, q.solution)) : null)))));
+          q.solution ? h("details", {}, h("summary", { class: "small" }, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(previewPics(q.solution))) : null)))));
     }
     async function saveAll(btn) {
       btn.disabled = true; err.textContent = "";
@@ -2892,7 +2979,7 @@ Chapter: Newton's Laws of Motion` });
             const psg = q.qstyle === "paragraph" && (q.passage || pf) ? { passage_text: q.passage || "", passage_image: pf ? pShrunk.get(pf) : "" } : {};
             chunk.push({ row: q.no, subject: q.subject, chapter: q.chapter, topic: q.topic, qtype: q.qtype, difficulty: q.difficulty, exam: q.exam, bank: q.bank, neet: q.neet ? 1 : 0,
               year: q.year || null, paper: q.paper || "", pqno: q.pqno || null, pnote: q.pnote || "", qstyle: q.qstyle || "",
-              text: q.text, options: q.options, answer: q.answer, solution: q.solution, fmt: q.fmt || "", image: f ? await shrinkImage(f) : "", ...psg });
+              text: q.fmt === "html" ? q.text : await savePics(q.text), options: q.options, answer: q.answer, solution: q.fmt === "html" ? q.solution : await savePics(q.solution), fmt: q.fmt || "", image: f ? await shrinkImage(f) : "", ...psg });
           }
           const r = await POST("/api/questions/upload", { questions: chunk });
           if (!r.ok) { err.textContent = `Not saved from here on: ${r.errors.map(e => `${mode === "text" ? "Q" : "row "}${e.row}: ${e.error}`).join("; ")}` + (done.length ? ` (${done.length} were saved before this.)` : ""); btn.textContent = "Save"; return; }
@@ -3349,7 +3436,7 @@ Chapter: Newton's Laws of Motion` });
           h("span", { class: "dq-key" }, `Answer: ${ans(q, q.key)}`)),
         q.question && (q.question.chapter || q.question.level) ? h("div", { class: "dq-tags" }, [q.question.chapter, q.question.topic].filter(Boolean).join(" · "), q.question.level ? h("span", { class: "dq-lv" }, lvLabel(q.question.level)) : null) : null,
         q.common_wrong && q.wrong.length > 1 ? h("div", { class: "dq-common" }, `Most common wrong answer: ${ans(q, q.common_wrong.answer)} (${q.common_wrong.count} student${q.common_wrong.count === 1 ? "" : "s"})`) : null,
-        opt.showQ && q.question ? h("div", { class: "dq-body" }, q.question.fmt === "html" ? richNode(q.question.text) : h("div", { style: "white-space:pre-wrap" }, q.question.text), q.question.image ? h("img", { src: q.question.image, alt: "" }) : null) : null,
+        opt.showQ && q.question ? h("div", { class: "dq-body" }, q.question.fmt === "html" ? richNode(q.question.text) : plainNode(q.question.text), q.question.image ? h("img", { src: q.question.image, alt: "" }) : null) : null,
         opt.names ? h("div", { class: "dq-people" }, focus === "wrong" ? [people("Wrong", q.wrong, true, q), people("Skipped", q.skipped, false, q)] : [people("Skipped", q.skipped, false, q), people("Wrong", q.wrong, true, q)], people("Partly right", q.partial, true, q)) : null,
         focus === "easy" && !missed ? null : null);
     }
@@ -3466,7 +3553,7 @@ function drawPrint(view, papers, S, back) {
           for (let n = a; n <= b; n++) {
             const qq = byNo[n];
             if (!qq || qq.missing) { cols.append(h("div", { class: "pp-q missing" }, h("b", { class: "pp-no" }, `${n}.`), mat ? " This question was removed from the bank." : " Question not picked yet.")); continue; }
-            const body = qq.fmt === "html" ? richNode(qq.text) : h("div", { style: "white-space:pre-wrap" }, qq.text || "");
+            const body = qq.fmt === "html" ? richNode(qq.text) : plainNode(qq.text || "");
             if (qq.fmt === "html") tidyOptions(body);
             cols.append(h("div", { class: "pp-q" }, h("b", { class: "pp-no" }, `${n}.`), h("div", { class: "pp-body" },
               tagOf(qq), body,
@@ -3490,7 +3577,7 @@ function drawPrint(view, papers, S, back) {
           for (let i = 0; i < s.count; i++, q++) {
             const qq = byNo[q];
             cols.append(h("div", { class: "pp-q" }, h("b", { class: "pp-no" }, `${q}.`), h("div", { class: "pp-body" }, h("div", { class: "pp-ans" }, `Answer: ${ans(s, T.answer_key[q], q)}`),
-              qq && qq.solution ? (qq.fmt === "html" ? richNode(qq.solution) : h("div", { style: "white-space:pre-wrap" }, qq.solution)) : h("p", { class: "muted" }, "No solution in the bank."))));
+              qq && qq.solution ? (qq.fmt === "html" ? richNode(qq.solution) : plainNode(qq.solution)) : h("p", { class: "muted" }, "No solution in the bank."))));
           }
         });
         return h("section", { class: "pp-page pp-break" }, head("Solutions"), ...blocks);
@@ -3586,7 +3673,7 @@ function drawPrint(view, papers, S, back) {
       try { await document.fonts.ready; } catch (e) { /* measure with what is loaded */ }
       const MIN = 0.66;
       const natural = el => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect().width; };
-      const WIDE = ".pp-body .katex-display, .pp-body table, .pp-body .katex:not(.katex-display .katex)";
+      const WIDE = ".pp-body .katex-display, .pp-body table:not(.mcol), .pp-body .katex:not(.katex-display .katex)";
       const roomOf = el => el.classList.contains("katex-display") || el.parentElement.closest(".pp-opts") === el.parentElement ? el.clientWidth
         : (el.parentElement.closest("p, li, td, div") || el.parentElement).clientWidth;
       const targets = () => [...root.querySelectorAll(WIDE + ", .pp-opts > *")];
@@ -3997,13 +4084,13 @@ function drawPrint(view, papers, S, back) {
       const sameP = x.passage && prev && prev.passage && prev.passage.id === x.passage.id;
       const ansTxt = x.qtype === "single" || x.qtype === "multi" ? null : String(x.answer || "").replace(":", " to ");
       const sol = x.solution ? h("details", { class: "qc-sol" }, h("summary", {}, "Solution")) : null;
-      if (sol) sol.addEventListener("toggle", () => { if (sol.open && sol.children.length === 1) { sol.append(x.fmt === "html" ? richNode(x.solution) : h("div", { style: "white-space:pre-wrap" }, x.solution)); renderMath(sol); } });
+      if (sol) sol.addEventListener("toggle", () => { if (sol.open && sol.children.length === 1) { sol.append(x.fmt === "html" ? richNode(x.solution) : plainNode(x.solution)); renderMath(sol); } });
       return h("article", { class: "qc ap-q" },
         h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `Q${n}`), h("span", { class: "small muted qc-meta" }, [x.chapter, x.topic, QTN[x.qtype]].filter(Boolean).join(" · ")),
           lvPill(x.difficulty || it.lv), it.k === "g" ? h("span", { class: "pill gold-p", title: it.title }, "Generator") : h("span", { class: "pill navy" }, x.exam ? `${x.exam}${x.year ? " " + x.year : ""}${(M.kind === "pyq" || M.kind === "module") && x.paper ? " · " + x.paper : ""}` : "Bank"),
           M.can_edit && M.kind !== "pyq" && !it.p ? swapBtn(it) : null),
         x.passage ? psgBox(x.passage, !sameP, sameP ? " · same as the question above" : "") : null,
-        x.fmt === "html" ? richNode(sp.stem) : h("div", { style: "white-space:pre-wrap" }, x.text || ""),
+        x.fmt === "html" ? richNode(sp.stem) : plainNode(x.text || ""),
         x.image ? h("img", { src: x.image, alt: `Question ${n} figure`, class: "qprev-img" }) : null,
         opts.length && (x.qtype === "single" || x.qtype === "multi") ? h("div", { class: "qprev-opts" }, opts.map((o, i) => h("div", { class: "tpl-opt" + (String(x.answer).includes("ABCD"[i]) ? " right" : "") }, h("b", {}, `(${"ABCD"[i]}) `), x.fmt === "html" ? richNode(o) : o))) : null,
         ansTxt ? h("p", { class: "small" }, h("b", {}, "Answer: "), ansTxt) : null,
@@ -4968,11 +5055,11 @@ function drawPrint(view, papers, S, back) {
         h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `Q${it.qno}`), h("span", { class: "small muted qc-meta" }, [x.chapter, x.topic].filter(Boolean).join(" · ")),
           lvPill(it.level, moved ? " *" : "", moved ? `${lvLabel(it.wanted.level)} was wanted; the chosen chapters ran short` : ""),
           it.kind === "gen" ? h("span", { class: "pill gold-p", title: it.tpl_title }, "Generator") : h("span", { class: "pill navy" }, x.exam ? `${x.exam}${x.year ? " " + x.year : ""}` : "Bank"), swapBtn),
-        x.fmt === "html" ? richNode(sp.stem) : h("div", { style: "white-space:pre-wrap" }, x.text || ""),
+        x.fmt === "html" ? richNode(sp.stem) : plainNode(x.text || ""),
         x.image ? h("img", { src: x.image, alt: `Question ${it.qno} figure`, class: "qprev-img" }) : null,
         opts.length ? h("div", { class: "qprev-opts" }, opts.map((o, i) => h("div", { class: "tpl-opt" + (String(x.answer).includes("ABCD"[i]) ? " right" : "") }, h("b", {}, `(${"ABCD"[i]}) `), x.fmt === "html" ? richNode(o) : o))) : null,
         h("div", { class: "small" }, h("b", {}, "Answer: "), String(x.answer).replace(":", " to "), it.kind === "gen" ? h("span", { class: "muted" }, ` · from “${it.tpl_title}”`) : h("span", { class: "muted" }, ` · ID ${it.id}`)),
-        x.solution ? (() => { const d = h("details", { class: "qc-sol" }, h("summary", {}, "Solution")); d.addEventListener("toggle", () => { if (d.open && d.children.length === 1) { d.append(x.fmt === "html" ? richNode(x.solution) : h("div", { style: "white-space:pre-wrap" }, x.solution)); renderMath(d); } }); return d; })() : null);
+        x.solution ? (() => { const d = h("details", { class: "qc-sol" }, h("summary", {}, "Solution")); d.addEventListener("toggle", () => { if (d.open && d.children.length === 1) { d.append(x.fmt === "html" ? richNode(x.solution) : plainNode(x.solution)); renderMath(d); } }); return d; })() : null);
       return card;
     }
     const sumBox = h("div", { class: "stats" });
@@ -5356,7 +5443,7 @@ function drawPrint(view, papers, S, back) {
           h("div", { class: "qv-head" }, h("b", {}, `Question ${d.q}`), h("span", { class: "pill " + tone }, label), h("span", { class: "small muted" }, `${cur + 1} of ${list.length}`),
             h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: () => closeFn() }, "✕")),
           h("div", { class: "chips" }, [cap(d.subject), q && q.chapter, q && q.topic].filter(Boolean).map(t => h("span", { class: "chip" }, t)), q && q.level ? lvPill(q.level) : null),
-          q ? (q.fmt === "html" ? richNode(q.text) : q.text ? h("div", { style: "white-space:pre-wrap" }, q.text) : null) : h("p", { class: "muted small" }, "The question text is not linked to this test."),
+          q ? (q.fmt === "html" ? richNode(q.text) : q.text ? plainNode(q.text) : null) : h("p", { class: "muted small" }, "The question text is not linked to this test."),
           q && q.image ? h("img", { src: q.image, alt: `Question ${d.q}`, style: "max-width:100%;border-radius:4px" }) : null,
           q && q.options && q.options.some(Boolean) ? h("div", { class: "opts" }, q.options.map((o, k) => o ? h("div", {}, `(${"ABCD"[k]}) ${o}`) : null)) : null,
           h("div", { class: "ra-facts" },
@@ -5365,7 +5452,7 @@ function drawPrint(view, papers, S, back) {
             h("div", {}, h("span", {}, "Marks"), h("b", {}, `${d.marks > 0 ? "+" : ""}${d.marks}`)),
             h("div", {}, h("span", {}, "Got it right"), h("b", {}, `${d.right_pct}% of students`)),
             d.time != null ? h("div", {}, h("span", {}, "Your time"), h("b", {}, fmtT(d.time)), h("span", { class: "small muted" }, `average ${fmtT(d.avg_time)}`)) : null),
-          q && q.solution ? h("details", { open: !isRight(d) }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : h("div", { style: "white-space:pre-wrap" }, q.solution)) : null,
+          q && q.solution ? h("details", { open: !isRight(d) }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(q.solution)) : null,
           h("div", { class: "qv-foot" },
             h("button", { class: "btn ghost small", type: "button", disabled: cur <= 0, onclick: () => step(-1) }, "‹ Previous"),
             h("button", { class: "btn ghost small", type: "button", disabled: cur >= list.length - 1, onclick: () => step(1) }, "Next ›")));
@@ -5767,9 +5854,9 @@ function drawPrint(view, papers, S, back) {
   // ---- adaptive practice: one question at a time; the next one is picked from the answers so far
   const AD_LV = l => lvPill(l);
   const adSecs = s => (s == null ? "—" : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`);
-  const adBody = q => [q.fmt === "html" ? richNode(q.text) : h("div", { style: "white-space:pre-wrap" }, q.text), q.image ? h("img", { src: q.image, alt: "", style: "max-width:100%" }) : null,
+  const adBody = q => [q.fmt === "html" ? richNode(q.text) : plainNode(q.text), q.image ? h("img", { src: q.image, alt: "", style: "max-width:100%" }) : null,
     q.options && q.options.some(Boolean) ? h("div", { class: "opts" }, q.options.map((o, j) => (o ? h("div", {}, `(${"ABCD"[j]}) `, q.fmt === "html" ? richNode(o) : o) : null))) : null];
-  const adSol = (q, open) => q.solution ? h("details", { open }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : h("div", { style: "white-space:pre-wrap" }, q.solution)) : null;
+  const adSol = (q, open) => q.solution ? h("details", { open }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(q.solution)) : null;
   const adTopic = q => q.topic || q.chapter;
   async function adaptiveView(view, P) {
     const back = h("a", { href: "#/practice" }, "‹ Practice");
@@ -6858,7 +6945,7 @@ function drawPrint(view, papers, S, back) {
     if (P.kind === "adaptive") return adaptiveView(view, P);
     const back = h("a", { href: "#/practice" }, "‹ Practice");
     const Q = P.questions, A = { ...P.answers };
-    const body = q => (q.fmt === "html" ? richNode(q.text) : h("div", { style: "white-space:pre-wrap" }, q.text));
+    const body = q => (q.fmt === "html" ? richNode(q.text) : plainNode(q.text));
     const RES = { correct: ["Right", "ok"], wrong: ["Wrong", "bad"], blank: ["Skipped", ""] };
     if (P.submitted_at) {
       const acc = P.n_right + P.n_wrong ? Math.round((P.n_right / (P.n_right + P.n_wrong)) * 100) : 0;
@@ -6873,7 +6960,7 @@ function drawPrint(view, papers, S, back) {
           return h("div", { class: "card pr-review " + tone }, h("div", { class: "qv-head" }, h("b", {}, `Q${i + 1}`), h("span", { class: "pill " + tone }, label),
               h("span", { class: "small muted" }, [q.chapter, q.topic].filter(Boolean).join(" · ")), q.level ? lvPill(q.level) : null),
             body(q), h("div", { class: "ra-facts" }, h("div", {}, h("span", {}, "Your answer"), h("b", { class: "mono" }, A[q.id] || "—")), h("div", {}, h("span", {}, "Correct answer"), h("b", { class: "mono" }, q.answer || "—"))),
-            q.solution ? h("details", { open: q.result !== "correct" }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : h("div", { style: "white-space:pre-wrap" }, q.solution)) : null); }));
+            q.solution ? h("details", { open: q.result !== "correct" }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(q.solution)) : null); }));
       return;
     }
     let cur = Math.max(0, Q.findIndex(q => !A[q.id])), saveT = 0;
@@ -6966,10 +7053,10 @@ function drawPrint(view, papers, S, back) {
         let q = qCache.get(k);
         if (!q) { try { q = await GET(`/api/my/mistakes/${m.test_id}/${m.qno}`); qCache.set(k, q); } catch (e) { body.textContent = e.message; return; } }
         if (list[cur] !== m) return;
-        show(body, q.fmt === "html" ? richNode(q.text) : q.text ? h("div", { style: "white-space:pre-wrap" }, q.text) : null,
+        show(body, q.fmt === "html" ? richNode(q.text) : q.text ? plainNode(q.text) : null,
           q.image ? h("img", { src: q.image, alt: `Question ${m.qno}`, style: "max-width:100%;border-radius:4px" }) : null,
           q.options && q.options.some(Boolean) ? h("div", { class: "opts" }, q.options.map((o, j) => o ? h("div", {}, `(${"ABCD"[j]}) ${o}`) : null)) : null);
-        show(solBox, q.solution ? h("details", { open: true }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : h("div", { style: "white-space:pre-wrap" }, q.solution)) : h("p", { class: "small muted" }, "No solution for this question."));
+        show(solBox, q.solution ? h("details", { open: true }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(q.solution)) : h("p", { class: "small muted" }, "No solution for this question."));
       }
       closeFn = wideModal((b, close) => { bodyEl = b; closeFn = close; draw(); });
       document.addEventListener("keydown", keys);

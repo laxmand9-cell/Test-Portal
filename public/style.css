@@ -1471,3 +1471,17 @@ fieldset.psg-edit legend { font-weight: 600; padding: 0 4px; }
 .pp-theory table.th-table td, .th-look table.th-table td { border: .5pt solid #000; padding: .6mm 1.6mm; vertical-align: top }
 .pp-theory table.th-table tr:first-child td { font-weight: 700 }
 .pp-sec.pp-newpage { break-before: page; page-break-before: always }
+
+/* typed tables in plain-text questions (match the column: List-I and List-II side by side) and pictures inside the text */
+.plain .mcol-wrap, .rich .mcol-wrap { white-space: normal; margin: 8px 0; max-width: 100% }
+table.mcol { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: inherit; line-height: 1.45 }
+table.mcol th, table.mcol td { border: 1px solid var(--line); padding: 6px 9px; vertical-align: top; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0 }
+table.mcol th { font-weight: 700; background: var(--sunk); color: inherit; text-transform: none; letter-spacing: normal; font-size: inherit }
+table.mcol td .katex-display, table.mcol th .katex-display { overflow-x: auto; overflow-y: hidden; margin: .3em 0 }
+.plain img.in-img { display: block; max-width: 100%; height: auto; margin: 4px 0; background: #fff; border-radius: 4px }
+table.mcol img.in-img { display: inline-block; vertical-align: top; max-width: calc(100% - 2.4em); height: auto; margin: 0 0 2px .3em; background: #fff; border-radius: 4px }
+.plain img.in-img { max-height: 340px }
+@media (max-width: 520px) { table.mcol th, table.mcol td { padding: 5px 6px } table.mcol { font-size: .95em } }
+@media print { table.mcol th, table.mcol td { border-color: #888; padding: 3px 5px } table.mcol th { background: #f1f1f1 } }
+.pp-body table.mcol { font-size: .96em }
+.pp-body table.mcol img.in-img { width: auto; max-height: 30mm; object-fit: contain }

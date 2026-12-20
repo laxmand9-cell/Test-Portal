@@ -595,7 +595,49 @@ async function withPassages(rows, cut) {
 // for papers, online tests and reports: the passage is put in front of the question itself, so every screen shows it.
 // sameAs: on a printed paper, the next question of the same paragraph only points back to it
 const escHtml = s => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const preHtml = s => (s ? `<div class="pre">${escHtml(s)}</div>` : "");
+// plain text as HTML (the same rules as the screen's plainNode): "| a | b |" rows become a table, "![](/qimg/...)" a picture
+const PIC_LINK = /!\[[^\]\n]*\]\((\/qimg\/[0-9a-f]+\.(?:webp|jpg|png))\)/g;
+function rowCells(line) {
+  let s = line.trim(); if (!s.startsWith("|") || !s.endsWith("|") || s.length < 3) return null;
+  s = s.slice(1, -1);
+  const cells = []; let cur = "", dollar = false, paren = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "\\" && i + 1 < s.length) { const d = s[i + 1]; if (d === "(") paren = true; else if (d === ")") paren = false; cur += c + d; i++; continue; }
+    if (c === "$") dollar = !dollar;
+    if (c === "|" && !dollar && !paren) { cells.push(cur.trim()); cur = ""; } else cur += c;
+  }
+  cells.push(cur.trim());
+  return cells.length >= 2 ? cells : null;
+}
+const picHtml = t => escHtml(t).replace(PIC_LINK, (m, src) => `<img class="in-img" src="${src}" alt="Figure">`);
+function preHtml(text) {
+  if (!text) return "";
+  const s = String(text);
+  if (!s.includes("|") && !s.includes("](/qimg/")) return `<div class="pre">${escHtml(s)}</div>`;
+  const lines = s.split("\n"), out = []; let buf = [];
+  const isRule = r => r.every(c => /^:?-{2,}:?$/.test(c));
+  const flush = () => { if (buf.length) out.push(`<div class="pre">${picHtml(buf.join("\n"))}</div>`); buf = []; };
+  for (let i = 0; i < lines.length;) {
+    const run = [];
+    for (let j = i; j < lines.length; j++) { const c = rowCells(lines[j]); if (!c) break; run.push(c); }
+    if (run.length >= 2) {
+      let head = null, rows = run;
+      if (rows.length > 2 && isRule(rows[1])) { head = rows[0]; rows = rows.slice(2); }
+      else if (rows[0].filter(Boolean).every(c => /^(list|column|col\.?)\s*[-–—]?\s*\(?(i{1,2}|1|2|a|b)\)?\b/i.test(c.replace(/\*\*/g, "")))) { head = rows[0]; rows = rows.slice(1); }
+      rows = rows.filter(r => !isRule(r));
+      const n = Math.max(head ? head.length : 0, ...rows.map(r => r.length));
+      const cell = (tag, c) => `<${tag}>${picHtml(String(c || "").replace(/^\*\*(.*)\*\*$/, "$1"))}</${tag}>`;
+      const row = (tag, r) => `<tr>${Array.from({ length: n }, (_, k) => cell(tag, r[k])).join("")}</tr>`;
+      if (buf.length && buf[buf.length - 1].trim() === "") buf.pop();
+      flush();
+      out.push(`<div class="mcol-wrap"><table class="mcol${head ? "" : " nohead"}">${head ? `<thead>${row("th", head)}</thead>` : ""}<tbody>${rows.map(r => row("td", r)).join("")}</tbody></table></div>`);
+      i += run.length; if (i < lines.length && lines[i].trim() === "") i++;
+    } else { buf.push(lines[i]); i++; }
+  }
+  flush();
+  return out.join("");
+}
 function mergePassage(r, sameAs) {
   const p = r.passage; delete r.passage; delete r.passage_id;
   if (!p) return r;

@@ -121,7 +121,7 @@
       subjEl.textContent = s.subject.charAt(0) + s.subject.slice(1).toLowerCase();
       qhead.replaceChildren(h("b", {}, `Question ${q.qno}:`), h("span", { class: "nta-marks" }, `+${s.marks.correct}${s.marks.wrong ? `, −${Math.abs(s.marks.wrong)}` : ""}`));
       qtype.textContent = TYPE_NOTE[s.qtype];
-      X.show(qbody, q.fmt === "html" ? richNode(q.text) : h("div", { style: "white-space:pre-wrap" }, q.text || ""), q.image ? h("img", { src: q.image, alt: "", class: "nta-img" }) : null);
+      X.show(qbody, q.fmt === "html" ? richNode(q.text) : X.plainNode(q.text || ""), q.image ? h("img", { src: q.image, alt: "", class: "nta-img" }) : null);
       [...qbody.querySelectorAll("img")].forEach(i => i.setAttribute("draggable", "false"));
       sel = S.ans[q.qno] || "";
       drawAnswer();

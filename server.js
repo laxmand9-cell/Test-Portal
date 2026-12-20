@@ -536,6 +536,9 @@ const levelOf = SYL.levelOf;
 const yes = v => v === true || v === 1 || /^(1|y|yes|true|neet)$/i.test(String(v == null ? "" : v).trim());
 // Botany, Zoology and Biology questions live in the NEET bank; Physics and Chemistry questions can carry a NEET tag instead
 const isBio = s => /^(botany|zoology|biology)$/i.test(String(s || "").trim());
+// match the column: List-I / List-II written as lines (or as a maths table) are kept as typed table rows, every time a question is saved
+const MTABLE = require("./public/mtable.js");
+const asTable = (text, fmt) => (fmt === "html" ? text : MTABLE.convert(text) || text);
 function cleanQuestion(b) {
   const qtype = QTYPES.includes(b.qtype) ? b.qtype : bad("Choose a question type.");
   let options = Array.isArray(b.options) ? b.options.map(o => str(o, 4000)) : [];
@@ -556,7 +559,7 @@ function cleanQuestion(b) {
   return {
     subject, chapter: str(b.chapter, 120), topic: str(b.topic, 120), qtype,
     difficulty: SYL.fixLevel(b.difficulty, qtype, qstyle), exam: str(b.exam, 40),
-    text: str(b.text, 60000), image, options: JSON.stringify(options), answer, solution: str(b.solution, 60000),
+    text: asTable(str(b.text, 60000), b.fmt === "html" ? "html" : ""), image, options: JSON.stringify(options), answer, solution: str(b.solution, 60000),
     fmt: b.fmt === "html" ? "html" : "", source: str(b.source, 120), bank, qstyle, neet, ...paperOf(b), passage_id: null, _psg: psg,
   };
 }
@@ -891,6 +894,53 @@ function inOrderMatch(a, b) {
   }
   return (2 * prev[b.length]) / (a.length + b.length);
 }
+// ---- match the column: questions already in the bank whose lists are lines or a maths table, shown before and after, then changed
+const refOf = r => (r.paper ? `${r.exam || ""} ${r.year || ""} · ${r.paper} · Q${r.pqno || "?"}` : `Question ${r.id}`).trim();
+async function matchRows() {
+  return qa(`SELECT id, exam, year, paper, pqno, subject, chapter, qstyle, image, text FROM questions WHERE COALESCE(fmt,'')<>'html' AND COALESCE(hidden,0)<>2
+    AND (LOWER(text) LIKE '%list%' OR LOWER(text) LIKE '%column%') ORDER BY year DESC, exam, paper, pqno, id`);
+}
+const looksMatch = r => r.qstyle === "matrix" || /match/i.test(r.text || "") && /list|column/i.test(r.text || "");
+app.get("/api/match-tables", auth, central, wrap(async () => {
+  const ready = [], left = [];
+  for (const r of await matchRows()) {
+    const t = MTABLE.convert(r.text);
+    if (t) ready.push({ id: r.id, ref: refOf(r), subject: r.subject, chapter: r.chapter, before: r.text, after: t, image: r.image || "" });
+    else if (looksMatch(r) && !MTABLE.hasTable(r.text || "")) left.push({ id: r.id, ref: refOf(r), subject: r.subject, picture: !!r.image });
+  }
+  return { ready, left };
+}));
+app.post("/api/match-tables", auth, central, wrap(async req => {
+  const ids = Array.isArray((req.body || {}).ids) ? req.body.ids.map(Number).filter(Number.isInteger) : bad("No questions chosen.");
+  let changed = 0;
+  await tx(async () => {
+    for (const id of ids) {
+      const r = await q1("SELECT text, fmt FROM questions WHERE id=?", id);
+      if (!r || r.fmt === "html") continue;
+      const t = MTABLE.convert(r.text);
+      if (t) { await run("UPDATE questions SET text=? WHERE id=?", t, id); changed++; }
+    }
+  });
+  return { changed };
+}));
+// a match question typed again (its lists were a picture): found by exam, year, paper and question number; the new text
+// replaces the old, and its old picture is taken off when the new text holds the drawings itself
+app.post("/api/match-tables/replace", auth, central, wrap(async req => {
+  const b = req.body || {}, list = Array.isArray(b.items) ? b.items.slice(0, 100) : bad("Nothing sent.");
+  const out = [];
+  for (const it of list) {
+    const year = Number(it.year), pqno = Number(it.pqno), paper = str(it.paper, 60), exam = str(it.exam, 40);
+    const rows = await qa("SELECT id, exam, year, paper, pqno, subject, text, image FROM questions WHERE year=? AND paper=? AND pqno=? AND COALESCE(hidden,0)<>2", year, paper, pqno);
+    const hit = rows.filter(r => !exam || String(r.exam || "").toLowerCase() === exam.toLowerCase());
+    const text = asTable(str(it.text, 60000), "");
+    out.push({ row: it.row, ref: `${exam} ${year} · ${paper} · Q${pqno}`, found: hit.length, id: hit.length === 1 ? hit[0].id : null, before: hit.length === 1 ? hit[0].text : "", image: hit.length === 1 ? hit[0].image || "" : "", after: text, drop_picture: !!it.drop_picture });
+  }
+  if (b.save) {
+    if (out.some(o => o.found !== 1)) bad("Some rows don't match exactly one question. Nothing was saved.");
+    await tx(async () => { for (const o of out) await run(o.drop_picture ? "UPDATE questions SET text=?, image='' WHERE id=?" : "UPDATE questions SET text=? WHERE id=?", o.after, o.id); });
+  }
+  return { items: out, saved: !!b.save };
+}));
 app.get("/api/questions/duplicates", auth, central, wrap(async req => {
   const pct = Math.round(Math.min(100, Math.max(50, Number(req.query.min) || 80)));
   const min = pct / 100 - 1e-9;

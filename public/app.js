@@ -4,7 +4,7 @@
   // Heavy tools (scanning, PDF, Excel) load only on the admin screens that use them, so student phones download little.
   const LIBS = { jsqr: "/vendor/jsQR.js", qrcode: "/vendor/qrcode.js", jspdf: "/vendor/jspdf.umd.min.js", jszip: "/vendor/jszip.min.js",
     pdf: "/vendor/pdf.min.js", pdfworker: "/vendor/pdf.worker.min.js", xlsx: "/vendor/xlsx.full.min.js",
-    katex: "/vendor/katex/katex.min.js", katexauto: "/vendor/katex/auto-render.min.js", exam: "/exam.js", importer: "/import.js", docx: "/docx.js", tpl: "/vendor/tpl_core.js", charts: "/vendor/echarts-5.6.0.min.js", mathlive: "/vendor/mathlive/mathlive.min.js" };
+    katex: "/vendor/katex/katex.min.js", katexauto: "/vendor/katex/auto-render.min.js", exam: "/exam.js", importer: "/import.js", docx: "/docx.js", mtable: "/mtable.js", tpl: "/vendor/tpl_core.js", charts: "/vendor/echarts-5.6.0.min.js", mathlive: "/vendor/mathlive/mathlive.min.js" };
   const libLoads = {};
   const loadLib = k => (libLoads[k] = libLoads[k] || new Promise((res, rej) => {
     const s = document.createElement("script"); s.src = LIBS[k];
@@ -1518,6 +1518,7 @@
     show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Question bank"), h("p", { class: "sub" }, "Choose a bank, then PYQ or Non-PYQ, subject and chapter.")),
       h("div", { class: "row" }, h("a", { class: "btn ghost", href: "#/syllabus" }, "Chapters & subtopics"),
         h("button", { class: "btn ghost", type: "button", onclick: () => findDuplicates(() => load(true)) }, "Find duplicates"),
+        h("button", { class: "btn ghost", type: "button", onclick: () => matchTables(() => load(true)) }, "Match tables"),
         h("button", { class: "btn ghost", type: "button", onclick: () => wordBox(matching, params(), [BANK_TABS.find(b => b[0] === V.bank)[1], V.subject && nice(V.subject), V.chapter && V.chapter !== "__none" ? V.chapter : ""].filter(Boolean).join(" · ")) }, "Download Word"),
         h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
       tabsBox,
@@ -1526,6 +1527,82 @@
     load(false);
   }, ["central"]);
 
+  // match the column: questions in the bank whose List-I / List-II are lines or a maths table become typed tables
+  // (shown before and after first); questions whose lists were a picture can be typed again from an Excel sheet
+  function matchTables(after) {
+    modal((b, close) => {
+      const out = h("div", { class: "qlist" }), info = h("p", { class: "small muted", style: "margin:0" }, "Reading the question bank…");
+      const sheetIn = h("input", { type: "file", accept: ".xlsx,.xls" }), picsIn = h("input", { type: "file", accept: ".zip,image/png,image/jpeg,image/webp", multiple: true });
+      const rep = h("div", { class: "qlist" }), repInfo = h("p", { class: "small muted", style: "margin:0" });
+      const pics = new Map();
+      const one = (ref, sub, before, after, image) => h("div", { class: "qc" }, h("div", { class: "small" }, h("b", {}, ref), sub ? ` · ${sub}` : ""), plainNode(after),
+        image ? h("img", { src: image, alt: "Figure", class: "bk-img", style: "max-height:160px" }) : null,
+        h("details", {}, h("summary", { class: "small" }, "How it is now"), plainNode(before)));
+      async function load() {
+        const r = await GET("/api/match-tables");
+        const save = h("button", { class: "btn gold", type: "button", disabled: !r.ready.length, onclick: async () => {
+          save.disabled = true; save.textContent = "Changing…";
+          try { const x = await POST("/api/match-tables", { ids: r.ready.map(q => q.id) }); toast(`${x.changed} questions now show their lists as tables`); after && after(); load(); }
+          catch (e) { save.disabled = false; save.textContent = "Try again"; info.textContent = e.message; } } }, `Change these ${r.ready.length}`);
+        info.textContent = r.ready.length ? `${r.ready.length} match-the-column question${r.ready.length === 1 ? "" : "s"} can show List-I and List-II as a table. This is how each will look.` : "Every match-the-column question that can be read already shows its lists as a table.";
+        show(out, r.ready.length ? h("div", { class: "row" }, save) : null, ...r.ready.map(q => one(q.ref, q.subject, q.before, q.after, q.image)),
+          r.left.length ? h("details", { class: "card" }, h("summary", {}, `${r.left.length} match question${r.left.length === 1 ? "" : "s"} left as they are`),
+            h("p", { class: "small muted" }, "Their lists are a picture or are not written as two lists. Type them again with the Excel sheet below."),
+            h("ul", { class: "small" }, r.left.map(q => h("li", {}, `${q.ref} · ${q.subject}${q.picture ? " · has a picture" : ""}`)))) : null);
+      }
+      // Excel: Exam, Year, Paper, Q no, Question (with ![](name.png) for drawings in the zip), Remove picture (yes to take the old picture off)
+      const CELL_PIC = /!\[([^\]\n]*)\]\(([^)\n]+)\)/g;
+      const prevPics = t => String(t || "").replace(CELL_PIC, (m, a, n) => { const f = pics.get(n.trim().toLowerCase()); return f ? `![${a}](${URL.createObjectURL(f)})` : m; });
+      let rows = [];
+      picsIn.onchange = async () => {
+        for (const f of [...picsIn.files]) {
+          if (!/\.zip$/i.test(f.name)) { pics.set(f.name.toLowerCase(), f); continue; }
+          await need("jszip"); const z = await window.JSZip.loadAsync(f);
+          for (const e of Object.values(z.files)) { const ext = (e.name.split(".").pop() || "").toLowerCase(); if (e.dir || !["png", "jpg", "jpeg", "webp"].includes(ext)) continue;
+            pics.set(e.name.split("/").pop().toLowerCase(), new File([await e.async("blob")], e.name.split("/").pop(), { type: ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg" })); }
+        }
+        repInfo.textContent = `${pics.size} picture${pics.size === 1 ? "" : "s"} ready.`; if (rows.length) check();
+      };
+      sheetIn.onchange = async () => {
+        const f = sheetIn.files[0]; if (!f) return;
+        await need("xlsx"); const wb = window.XLSX.read(await f.arrayBuffer(), { type: "array" });
+        const data = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "" });
+        const col = (r, ...names) => { for (const k of Object.keys(r)) if (names.includes(k.trim().toLowerCase())) return String(r[k]).trim(); return ""; };
+        rows = data.map((r, i) => ({ row: i + 2, exam: col(r, "exam"), year: col(r, "year"), paper: col(r, "paper"), pqno: col(r, "q no", "qno", "question no"), text: col(r, "question"), drop_picture: /^y/i.test(col(r, "remove picture")) })).filter(r => r.text);
+        check();
+      };
+      async function check() {
+        const missing = [...new Set(rows.flatMap(r => [...r.text.matchAll(CELL_PIC)].map(m => m[2].trim())).filter(n => !pics.has(n.toLowerCase())))];
+        const r = await POST("/api/match-tables/replace", { items: rows });
+        const badRows = r.items.filter(x => x.found !== 1);
+        const save = h("button", { class: "btn gold", type: "button", disabled: !!(badRows.length || missing.length), onclick: async () => {
+          save.disabled = true; save.textContent = "Saving…";
+          try {
+            const saved = new Map(), items = [];
+            for (const x of rows) {
+              let t = x.text;
+              for (const m of [...t.matchAll(CELL_PIC)]) { const f = pics.get(m[2].trim().toLowerCase()); if (f && !saved.has(f)) saved.set(f, (await POST("/api/images", { data: await shrinkImage(f, 700) })).url); }
+              t = t.replace(CELL_PIC, (m, a, n) => { const f = pics.get(n.trim().toLowerCase()); return f && saved.has(f) ? `![${a}](${saved.get(f)})` : m; });
+              items.push({ ...x, text: t });
+            }
+            const s2 = await POST("/api/match-tables/replace", { items, save: true });
+            toast(`${s2.items.length} questions typed again`); rows = []; show(rep); repInfo.textContent = "Saved."; after && after(); load();
+          } catch (e) { save.disabled = false; save.textContent = "Try again"; repInfo.textContent = e.message; } } }, `Save ${r.items.length}`);
+        repInfo.textContent = missing.length ? `Pictures not chosen yet: ${missing.join(", ")}` : badRows.length ? `${badRows.length} row(s) don't match one question: ${badRows.map(x => `row ${x.row} (${x.ref}${x.found ? ", " + x.found + " found" : ", not found"})`).join("; ")}` : "Check each question below, then save.";
+        show(rep, h("div", { class: "row" }, save), ...r.items.map((x, i) => one(x.ref + (x.drop_picture ? " · old picture taken off" : ""), "", x.before, prevPics(rows[i].text.includes("|") ? x.after : rows[i].text), x.drop_picture ? "" : x.image)));
+      }
+      b.append(h("div", { style: "display:grid;gap:12px" }, h("h2", {}, "Match the column as tables"), info, out,
+        h("div", { class: "card", style: "display:grid;gap:8px" }, h("h3", { style: "margin:0" }, "Type a question again from Excel"),
+          h("p", { class: "small muted", style: "margin:0" }, "Columns: Exam, Year, Paper, Q no, Question, Remove picture. In Question, write each row of the two lists on its own line as | (P) ... | (1) ... |. A drawing in a cell is ![](P1.png), with the picture in the zip."),
+          h("label", { class: "f" }, "Excel sheet", sheetIn), h("label", { class: "f" }, "Pictures (zip or files)", picsIn), repInfo, rep),
+        h("div", { class: "row" }, h("button", { class: "btn ghost", type: "button", onclick: close }, "Close"))));
+      load().catch(e => { info.textContent = e.message; });
+    });
+    const card = $("#modal .modal-card"), m = $("#modal");
+    card.classList.add("wide");
+    const obs = new MutationObserver(() => { if (m.hidden) { card.classList.remove("wide"); obs.disconnect(); } });
+    obs.observe(m, { attributes: true, attributeFilter: ["hidden"] });
+  }
   // groups of identical / nearly identical questions, side by side, with delete; the teacher sets how close counts as a match
   function findDuplicates(after) {
     let pct = 80; try { pct = Math.min(100, Math.max(50, Number(localStorage.getItem("tp-dup-pct")) || 80)); } catch (e) { /* default */ }
@@ -2931,6 +3008,8 @@ Chapter: Newton's Laws of Motion` });
       if (mode === "word" && !word) { err.textContent = "Choose the Word file first (and wait until it says it has been read)."; show(result); return; }
       const raw = mode === "text" ? parseBulkText(pasteBox.value) : mode === "word" ? (word.templateTables ? word.questions.map(q => Object.assign({ solution: "", answer: "" }, q)) : parseBulkText(word.text)) : sheetRows ? parseBulkSheet(sheetRows) : [];
       if (!raw.length) { err.textContent = mode === "text" ? "Nothing to read yet. Paste questions in the box." : mode === "word" ? (word.templateTables ? "The template's question tables are empty. Fill at least one (the EXAMPLE tables are not uploaded)." : "No questions found in the Word file. Each question should start with Q1. or 1., or use the Word template.") : "Choose the Excel file first."; show(result); return; }
+      // match the column: List-I / List-II written as lines become a typed table, the same as the server keeps them
+      try { await need("mtable"); for (const q of raw) { const c = window.MTABLE.convert(q.text); if (c) q.text = c; } } catch (e) { /* the server still does it */ }
       items = raw.map(q => {
         if (mode !== "word") return bulkFinish(q, common());
         const probs = [], hasImg = IMG_TOKEN.test(q.text); IMG_TOKEN.lastIndex = 0;

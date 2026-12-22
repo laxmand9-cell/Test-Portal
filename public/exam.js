@@ -130,7 +130,12 @@
       [...qbody.querySelectorAll("img")].forEach(i => i.setAttribute("draggable", "false"));
       sel = S.ans[q.qno] || "";
       drawAnswer();
-      main.querySelector(".nta-qscroll").scrollTop = 0;
+      toTop();
+    }
+    // a new question opens at its top: on a phone it is the page that scrolls, not the question box
+    function toTop() {
+      for (let el = main.querySelector(".nta-qscroll"); el; el = el.parentElement) if (el.scrollTop) el.scrollTop = 0;
+      if (window.scrollY) window.scrollTo(0, 0);
     }
     function drawAnswer() {
       const q = Q[cur], s = secOf(cur), si = q.si;
@@ -142,8 +147,11 @@
             if (multi) { const set = new Set(sel); inp.checked ? set.add(L) : set.delete(L); sel = [...set].sort().join(""); } else sel = L;
           } });
           const text = q.options && q.options[k] ? q.options[k] : "";
-          return h("label", { class: "nta-opt" + (on ? " on" : "") }, inp, h("span", { class: "nta-optk" }, `(${opt(si, k)})`), text ? h("span", {}, text) : null);
+          // an option is drawn like the question: HTML or plain text, with its maths typeset
+          return h("label", { class: "nta-opt" + (on ? " on" : "") }, inp, h("span", { class: "nta-optk" }, `(${opt(si, k)})`),
+            text ? h("span", { class: "nta-optt" }, q.fmt === "html" ? richNode(text) : X.plainNode(text)) : null);
         }));
+        X.renderMath(answerBox);
         answerBox.querySelectorAll("input").forEach(i => i.addEventListener("change", () => answerBox.querySelectorAll(".nta-opt").forEach(l => l.classList.toggle("on", l.querySelector("input").checked))));
       } else {
         const field = h("input", { class: "nta-num", value: sel, inputmode: "decimal", "aria-label": "Your answer", autocomplete: "off" });

@@ -1502,3 +1502,9 @@ table.mcol img.in-img { display: inline-block; vertical-align: top; max-width: c
 .pyq-opt.key { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent) }
 .pyq-opt.mine { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 8%, transparent) }
 @media (max-width: 520px) { .pyq-row { grid-template-columns: minmax(0, 1fr) auto } .pyq-row > .pr-score { grid-column: 1 } }
+
+/* exam screen: an option's text (with typeset maths) sits beside its letter */
+.nta-optt { min-width: 0; overflow-wrap: anywhere }
+.nta-optt > .plain, .nta-optt > .rich { display: inline }
+.nta-optt .rich p { margin: 0 }
+.nta-optt .katex-display { margin: 4px 0 }

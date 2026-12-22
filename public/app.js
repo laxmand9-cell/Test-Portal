@@ -7052,7 +7052,7 @@ function drawPrint(view, papers, S, back) {
       const sub = h("select", { id: "pyq-sub", "aria-label": "Subject" }, subs.map(x => h("option", { value: x }, cap(x))));
       const ch = h("select", { id: "pyq-ch", "aria-label": "Chapter to add" });
       const fillCh = () => ch.replaceChildren(h("option", { value: "" }, "Add a chapter…"), h("option", { value: "*" }, `All ${cap(sub.value || "")} chapters`),
-        ...r.chapters.filter(c => c.subject === sub.value).map(c => h("option", { value: c.chapter }, `${c.chapter} (${c.n})`)));
+        ...r.chapters.filter(c => c.subject === sub.value).map(c => h("option", { value: c.chapter }, c.chapter)));
       sub.onchange = fillCh; if (subs.length) fillCh();
       const yrs = r.chapters.length ? [Math.min(...r.chapters.map(c => c.y0)), Math.max(...r.chapters.map(c => c.y1))] : [0, 0];
       const yrOpts = v => { const out = []; for (let y = yrs[1]; y >= yrs[0]; y--) out.push(h("option", { value: y, selected: y === v }, y)); return out; };

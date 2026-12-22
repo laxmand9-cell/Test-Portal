@@ -7449,8 +7449,81 @@ function drawPrint(view, papers, S, back) {
         h("div", {}, h("a", { class: "btn ghost", href: "#/settings/paper" }, "Change logo and name"))) : null,
       state.me.role === "central" ? h("div", { class: "card", style: "max-width:460px" }, h("h2", {}, "Backup"),
         h("p", { class: "small" }, "Downloads one file with everything: zones, students, question bank, tests and marks. Keep a copy every week, for example in Google Drive. If anything ever goes wrong, the portal can be restored from it."),
-        h("div", {}, h("a", { class: "btn", href: "/api/backup", download: "" }, "Download backup"))) : null);
+        h("div", {}, h("a", { class: "btn", href: "/api/backup", download: "" }, "Download backup"))) : null,
+      state.me.role === "central" ? bankCopyCard() : null);
   });
+
+  // copying the question bank to another copy of the portal: download the file here, load it there
+  function bankCopyCard() {
+    const msg = h("div", { class: "small" }), pick = h("input", { type: "file", accept: ".tpbank,.ndjson,.json", id: "bank-file-in" });
+    const go = h("div", {});
+    const lines = async function* (file) {
+      const reader = file.stream().pipeThrough(new TextDecoderStream()).getReader();
+      let rest = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        rest += value; const parts = rest.split("\n"); rest = parts.pop();
+        for (const l of parts) if (l.trim()) yield JSON.parse(l);
+      }
+      if (rest.trim()) yield JSON.parse(rest);
+    };
+    const nf = x => Number(x || 0).toLocaleString("en-IN");
+    const nw = (x, w) => `${nf(x)} ${w}${Number(x) === 1 ? "" : "s"}`;
+    async function load(file, meta, again) {
+      go.replaceChildren(); pick.disabled = true;
+      const map = { passages: {}, generators: {} }, total = { questions: 0, passages: 0, generators: 0, pictures: 0, notes: 0 }, notes = new Set(), want = meta.counts || {};
+      let batch = [], size = 0, sawEnd = false;
+      const send = async () => {
+        if (!batch.length) return;
+        const r = await POST("/api/bank-file", { items: batch, file: meta.id, again: !!again });
+        Object.assign(map.passages, r.passages); Object.assign(map.generators, r.generators);
+        for (const k in total) total[k] += r.added[k] || 0;
+        (r.notes || []).forEach(n => notes.add(n));
+        batch = []; size = 0;
+        msg.className = "small"; msg.textContent = `Loading… ${nf(total.pictures)} of ${nf(want.pictures)} pictures, ${nf(total.questions)} of ${nf(want.questions)} questions. Keep this page open.`;
+      };
+      try {
+        for await (const it of lines(file)) {
+          // paragraphs and generators must be in before the questions that point to them
+          if (it.t === "question" && batch.some(b => b.t !== "question")) await send();
+          if (it.t === "question" && it.row) {
+            if (it.row.passage_id != null) it.row.passage_id = map.passages[it.row.passage_id] ?? null;
+            if (it.row.tpl_id != null) it.row.tpl_id = map.generators[it.row.tpl_id] ?? null;
+          }
+          if (it.t === "end") { await send(); sawEnd = true; }
+          const len = JSON.stringify(it).length;
+          if (size + len > 6e6 || batch.length >= 300) await send();
+          batch.push(it); size += len;
+        }
+        await send();
+        msg.className = sawEnd ? "small ok" : "small err";
+        msg.replaceChildren(h("b", {}, sawEnd ? "Question bank loaded." : "The file ended early: it may be cut off. What was in it was loaded."),
+          ` Added ${nw(total.questions, "question")}, ${nw(total.passages, "paragraph")}, ${nw(total.generators, "generator")}, ${nw(total.pictures, "new picture")} and ${nw(total.notes, "chapter note")}.`,
+          ...[...notes].map(n => h("div", {}, n)));
+      } catch (x) {
+        msg.className = "small err";
+        const some = Object.values(total).some(Boolean);
+        msg.textContent = some ? `Stopped: ${x.message} ${nw(total.questions, "question")} had been added by then. Check the bank before loading this file again, or questions will be added twice.` : x.message;
+      }
+      pick.disabled = false; pick.value = "";
+    }
+    pick.onchange = async () => {
+      const file = pick.files[0]; go.replaceChildren(); msg.textContent = "";
+      if (!file) return;
+      let meta = null;
+      try { for await (const it of lines(file.slice(0, 64 * 1024).size < file.size ? new File([file.slice(0, 64 * 1024)], "x") : file)) { meta = it; break; } } catch (e) { /* shown below */ }
+      if (!meta || meta.format !== "test-portal-question-bank") { msg.className = "small err"; msg.textContent = "This is not a question bank file from the portal. Download one with the button above, on the portal you copy from."; return; }
+      const c = meta.counts || {};
+      msg.className = "small";
+      msg.textContent = `This file${meta.from ? " from " + meta.from : ""} (made ${String(meta.made_at || "").slice(0, 10)}) has ${nw(c.questions, "question")}, ${nw(c.passages, "paragraph")}, ${nw(c.generators, "generator")} and ${nw(c.pictures, "picture")}. They will be added to this portal's bank; nothing here is removed.`;
+      go.replaceChildren(h("button", { class: "btn", type: "button", onclick: () => load(file, meta, false) }, "Load into this portal"));
+    };
+    return h("div", { class: "card", style: "max-width:460px" }, h("h2", {}, "Copy the question bank"),
+      h("p", { class: "small" }, "For another copy of the portal (your own, or another institute's). The file holds only the question bank: questions, paragraphs, generators, pictures and chapter notes. No students, tests or marks."),
+      h("div", {}, h("a", { class: "btn ghost", href: "/api/bank-file", download: "" }, "Download question bank file")),
+      h("p", { class: "small", style: "margin-top:14px" }, "On the new portal, load the file here:"), pick, msg, go);
+  }
 
   // a page left open keeps the old screens and tools (e.g. the Word reader) until it is reloaded,
   // so when a new version goes live, say so (never reload by itself: someone may be typing or in a test)

@@ -194,4 +194,17 @@ async function openDatabase(env, appDir) {
   return { db: openSqlite(dataDir), dataDir, temporary };
 }
 
-module.exports = { openDatabase };
+// the columns each table has (from the table list above and the columns added later), e.g. to copy rows between two portals
+function tableColumns(table) {
+  const def = TABLES.find(t => t.split(" ")[0] === table);
+  if (!def) return [];
+  const body = def.slice(def.indexOf("(") + 1, def.lastIndexOf(")"));
+  const parts = []; let depth = 0, cur = "";
+  for (const ch of body) { if (ch === "(") depth++; if (ch === ")") depth--; if (ch === "," && !depth) { parts.push(cur); cur = ""; } else cur += ch; }
+  parts.push(cur);
+  const cols = parts.map(x => x.trim().split(/\s+/)[0]).filter(c => c && !/^(UNIQUE|PRIMARY|FOREIGN|CHECK)/i.test(c));
+  for (const [t, c] of ADDED_COLUMNS) if (t === table && !cols.includes(c)) cols.push(c);
+  return cols;
+}
+
+module.exports = { openDatabase, tableColumns };

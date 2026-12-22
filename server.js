@@ -11,7 +11,7 @@ const compression = require("compression");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
-const { openDatabase } = require("./db");
+const { openDatabase, tableColumns } = require("./db");
 const BANKTOOLS = require("./bank-tools");
 const OMR = require("./public/vendor/omr_core.js");
 const TPL = require("./public/vendor/tpl_core.js");
@@ -4133,6 +4133,92 @@ app.get("/api/backup", auth, central, wrap(async (req, res) => {
   }
   res.set("Content-Disposition", `attachment; filename="portal-backup-${stamp}.json"`);
   res.type("application/json").send(JSON.stringify({ format: "test-portal-backup", version: 1, made_at: new Date().toISOString(), tables: await db.dump() }));
+}));
+// ---- copying the question bank to another copy of the portal (a personal copy, another institute)
+// One file holds the bank only: questions, paragraphs, generators, their pictures, chapter notes and the chapter list.
+// Never students, admins, tests or marks. One JSON object a line, written and read a few hundred rows at a time,
+// so even a very big bank never sits whole in the server's memory.
+const BANK_FILE = "test-portal-question-bank";
+app.get("/api/bank-file", auth, central, wrap(async (req, res) => {
+  const stamp = new Date().toISOString().slice(0, 10);
+  const n = async t => Number((await q1(`SELECT COUNT(*) AS n FROM ${t}`)).n);
+  const counts = { questions: await n("questions"), passages: await n("passages"), generators: await n("templates"), pictures: await n("images"), notes: await n("chapter_theory") };
+  res.set("Content-Disposition", `attachment; filename="question-bank-${stamp}.tpbank"`);
+  res.type("application/x-ndjson");
+  const put = o => new Promise(ok => (res.write(JSON.stringify(o) + "\n") ? ok() : res.once("drain", ok)));
+  await put({ t: "meta", format: BANK_FILE, version: 1, id: crypto.randomBytes(8).toString("hex"), made_at: new Date().toISOString(), from: await instituteName(), counts });
+  const syl = await q1("SELECT value FROM settings WHERE key='syllabus'");
+  if (syl) await put({ t: "syllabus", value: syl.value });
+  // pictures first: a question that arrives later finds its picture already there
+  for (let after = ""; ;) {
+    const rows = await qa("SELECT id, type, data FROM images WHERE id>? ORDER BY id LIMIT 40", after);
+    if (!rows.length) break;
+    for (const r of rows) await put({ t: "picture", row: r });
+    after = rows[rows.length - 1].id;
+  }
+  for (const [t, table] of [["passage", "passages"], ["generator", "templates"], ["question", "questions"]])
+    for (let after = 0; ;) {
+      const rows = await qa(`SELECT * FROM ${table} WHERE id>? ORDER BY id LIMIT 300`, after);
+      if (!rows.length) break;
+      for (const r of rows) await put({ t, row: r });
+      after = rows[rows.length - 1].id;
+    }
+  for (const r of await qa("SELECT * FROM chapter_theory")) await put({ t: "notes", row: r });
+  await put({ t: "end", counts });
+  res.end();
+}));
+async function instituteName() { try { return ((await q1("SELECT value FROM settings WHERE key='paper.institute'")) || {}).value || ""; } catch (e) { return ""; } }
+// loading such a file: the page sends it in parts, in order. Paragraphs and generators get new numbers here;
+// the page keeps the old -> new numbers and puts them into the questions it sends after them.
+app.post("/api/bank-file", auth, central, wrap(async req => {
+  const items = Array.isArray((req.body || {}).items) ? req.body.items : bad("Nothing to load.");
+  const out = { passages: {}, generators: {}, added: { questions: 0, passages: 0, generators: 0, pictures: 0, notes: 0 }, skipped: { pictures: 0, notes: 0 }, notes: [] };
+  const keep = (table, row, drop = ["id"]) => {
+    const cols = tableColumns(table).filter(c => !drop.includes(c) && row[c] !== undefined);
+    return { cols, vals: cols.map(c => (c === "created_by" || c === "updated_by" ? req.user.id : row[c])) };
+  };
+  const ins = (table, k) => `INSERT INTO ${table} (${k.cols.join(", ")}) VALUES (${k.cols.map(() => "?").join(", ")})`;
+  await db.tx(async () => {
+    for (const it of items) {
+      const row = (it && it.row) || {};
+      if (!it || typeof it !== "object") continue;
+      if (it.t === "meta") {
+        if (it.format !== BANK_FILE) bad("This is not a question bank file from the portal.");
+        const done = await q1("SELECT value FROM settings WHERE key=?", "bankfile." + it.id);
+        if (done && !req.body.again) bad(`This file was already loaded here (${done.value}). Loading it again would add every question a second time.`);
+      } else if (it.t === "syllabus") {
+        const mine = await q1("SELECT value FROM settings WHERE key='syllabus'");
+        const qs = Number((await q1("SELECT COUNT(*) AS n FROM questions")).n);
+        if (!mine && !qs) { await run("INSERT INTO settings (key, value) VALUES ('syllabus', ?)", String(it.value || "")); out.notes.push("The chapter list was copied too."); }
+        else if (!mine || mine.value !== it.value) out.notes.push("This portal keeps its own chapter list; questions keep their chapter names from the file.");
+      } else if (it.t === "picture") {
+        if (!/^[0-9a-f]{16,40}$/.test(String(row.id || ""))) continue;
+        if (await q1("SELECT id FROM images WHERE id=?", row.id)) { out.skipped.pictures++; continue; }
+        await run("INSERT INTO images (id, type, data) VALUES (?,?,?)", row.id, String(row.type || ""), String(row.data || ""));
+        out.added.pictures++;
+      } else if (it.t === "passage") {
+        out.passages[row.id] = await db.insert(ins("passages", keep("passages", row)), ...keep("passages", row).vals);
+        out.added.passages++;
+      } else if (it.t === "generator") {
+        out.generators[row.id] = await db.insert(ins("templates", keep("templates", row)), ...keep("templates", row).vals);
+        out.added.generators++;
+      } else if (it.t === "question") {
+        const k = keep("questions", row);
+        await db.insert(ins("questions", k), ...k.vals);
+        out.added.questions++;
+      } else if (it.t === "notes") {
+        if (await q1("SELECT 1 AS x FROM chapter_theory WHERE subject=? AND chapter=?", row.subject, row.chapter)) { out.skipped.notes++; continue; }
+        const k = keep("chapter_theory", row, []);
+        await run(ins("chapter_theory", k), ...k.vals);
+        out.added.notes++;
+      } else if (it.t === "end") {
+        await run("DELETE FROM settings WHERE key=?", "bankfile." + req.body.file);
+        await run("INSERT INTO settings (key, value) VALUES (?,?)", "bankfile." + req.body.file, new Date().toISOString().slice(0, 10));
+        await audit(req, "question bank file loaded", JSON.stringify(it.counts || {}));
+      }
+    }
+  });
+  return out;
 }));
 app.get("/api/overview", auth, admin, wrap(async req => {
   const scope = await campusScope(req.user);

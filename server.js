@@ -13,6 +13,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 const { openDatabase, tableColumns } = require("./db");
 const BANKTOOLS = require("./bank-tools");
+const DUPES = require("./dupes");
 const OMR = require("./public/vendor/omr_core.js");
 const TPL = require("./public/vendor/tpl_core.js");
 
@@ -127,6 +128,8 @@ const central = (req, res, next) => (req.user.role !== "central" ? res.status(40
 const wrap = fn => async (req, res) => {
   try { const out = await fn(req, res); if (out !== undefined && !res.headersSent) res.json(out); }
   catch (e) {
+    // part of a long answer was already sent (a reply sent in pieces): it can only be cut off
+    if (res.headersSent) { console.error(e); return res.destroy(); }
     if (e instanceof HttpError) return res.status(e.status).json({ error: e.message });
     const m = String(e && e.message);
     if (/UNIQUE constraint failed: users.username/.test(m)) return res.status(400).json({ error: "That username is already taken." });
@@ -874,26 +877,6 @@ app.post("/api/questions/bulk", auth, central, wrap(async req => {
   await keepAdvancedLevels();
   return { changed };
 }));
-// duplicate finder: the match percentage is how many of the two questions' words (numbers included) appear in the same order,
-// counting the question text and its options; HTML, pictures' code, spacing and maths commands like \frac are ignored
-function qWords(html, options) {
-  let opts = []; try { opts = JSON.parse(options || "[]"); } catch (e) { /* no options */ }
-  return [html, ...(Array.isArray(opts) ? opts : [])].map(t => String(t || "")).join(" ")
-    .replace(/<img[^>]*>/g, " fig ").replace(/<[^>]+>/g, " ").replace(/&[a-z#0-9]+;/gi, " ")
-    .replace(/\\[a-zA-Z]+/g, " ").toLowerCase().replace(/[^a-z0-9.]+/g, " ").replace(/(^|\s)\.+|\.+(?=\s|$)/g, " ").trim().split(/\s+/).filter(Boolean);
-}
-// 2 x (words shared in the same order) / (words in both): 1 = the same question word for word
-function inOrderMatch(a, b) {
-  if (!a.length || !b.length) return a.length === b.length ? 1 : 0;
-  if (a.length < b.length) [a, b] = [b, a];
-  let prev = new Uint16Array(b.length + 1), cur = new Uint16Array(b.length + 1);
-  for (let i = 1; i <= a.length; i++) {
-    const x = a[i - 1];
-    for (let j = 1; j <= b.length; j++) cur[j] = x === b[j - 1] ? prev[j - 1] + 1 : (prev[j] > cur[j - 1] ? prev[j] : cur[j - 1]);
-    [prev, cur] = [cur, prev];
-  }
-  return (2 * prev[b.length]) / (a.length + b.length);
-}
 // ---- match the column: questions already in the bank whose lists are lines or a maths table, shown before and after, then changed
 const refOf = r => (r.paper ? `${r.exam || ""} ${r.year || ""} · ${r.paper} · Q${r.pqno || "?"}` : `Question ${r.id}`).trim();
 async function matchRows() {
@@ -941,57 +924,10 @@ app.post("/api/match-tables/replace", auth, central, wrap(async req => {
   }
   return { items: out, saved: !!b.save };
 }));
-app.get("/api/questions/duplicates", auth, central, wrap(async req => {
-  const pct = Math.round(Math.min(100, Math.max(50, Number(req.query.min) || 80)));
-  const min = pct / 100 - 1e-9;
-  // only questions in the bank: hidden ones (kept for old tests) and generator copies are left out,
-  // and so are questions that are only a picture, since their words can't be compared
-  const all = await qa("SELECT id, text, options, subject FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL");
-  const rows = [], raw = [];
-  let pictures = 0;
-  for (const r of all) { const w = qWords(r.text, r.options); if (!w.some(x => x !== "fig")) { pictures++; continue; } rows.push(r); raw.push(w); }
-  const ids = new Map(), words = raw.map(w0 => w0.slice(0, 400).map(w => { let k = ids.get(w); if (k == null) ids.set(w, (k = ids.size)); return k; }));
-  const bags = words.map(w => { const m = new Map(); for (const x of w) m.set(x, (m.get(x) || 0) + 1); return m; });
-  // the most two questions can match if word order is ignored: a quick check before the exact count
-  const bagMatch = (a, c) => { let A = bags[a], C = bags[c]; if (A.size > C.size) [A, C] = [C, A]; let same = 0;
-    for (const [k, n] of A) { const m = C.get(k); if (m) same += Math.min(n, m); } return (2 * same) / (words[a].length + words[c].length || 1); };
-  // candidates: questions sharing a 4-word run that isn't common to many questions
-  const buckets = new Map();
-  words.forEach((w, i) => { const seen = new Set(); for (let k = 0; k + 3 < w.length; k++) { const g = w[k] + "," + w[k + 1] + "," + w[k + 2] + "," + w[k + 3]; if (seen.has(g)) continue; seen.add(g);
-    let b = buckets.get(g); if (!b) buckets.set(g, (b = [])); if (b.length < 40) b.push(i); else b.full = true; } if (w.length && w.length < 4) { const g = "#" + w.join(","); const b = buckets.get(g) || []; b.push(i); buckets.set(g, b); } });
-  const parent = rows.map((_, i) => i), find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-  const tried = new Set();
-  for (const b of buckets.values()) {
-    if (b.length < 2 || b.full) continue;
-    for (let x = 0; x < b.length; x++) for (let y = x + 1; y < b.length; y++) {
-      const a = Math.min(b[x], b[y]), c = Math.max(b[x], b[y]), key = a * 1e6 + c;
-      if (tried.has(key)) continue; tried.add(key);
-      if (find(a) === find(c)) continue;
-      if (rows[a].subject.toLowerCase() !== rows[c].subject.toLowerCase()) continue;
-      const la = words[a].length, lc = words[c].length;
-      if ((2 * Math.min(la, lc)) / (la + lc) < min || bagMatch(a, c) < min) continue;
-      if (inOrderMatch(words[a], words[c]) >= min) parent[find(a)] = find(c);
-    }
-  }
-  const groups = new Map();
-  rows.forEach((r, i) => { const p = find(i); if (!groups.has(p)) groups.set(p, []); groups.get(p).push(i); });
-  const out = [];
-  for (const g of groups.values()) {
-    if (g.length < 2) continue;
-    // the question most like the others goes first; each other one shows how much it matches that first one
-    let first = g[0];
-    if (g.length > 2 && g.length <= 12) { let best = -1; for (const a of g) { let t = 0; for (const c of g) if (c !== a) t += inOrderMatch(words[a], words[c]); if (t > best) { best = t; first = a; } } }
-    const rest = g.filter(i => i !== first).map(i => ({ i, m: inOrderMatch(words[first], words[i]) })).sort((x, y) => y.m - x.m);
-    const order = [first, ...rest.map(x => x.i)];
-    // each later question shows its closest match among the questions above or below it in the group (A is 100% itself)
-    const match = order.map((a, k) => { if (!k) return { pct: 100, with: 0 }; let best = 0, w = 0;
-      order.forEach((c, j) => { if (j === k || (order.length > 12 && j)) return; const m = j ? inOrderMatch(words[a], words[c]) : rest[k - 1].m; if (m > best) { best = m; w = j; } });
-      return { pct: Math.floor(best * 100 + 1e-9), with: w }; });
-    out.push({ similarity: Math.max(...match.slice(1).map(x => x.pct)), ids: order.map(i => rows[i].id), match });
-  }
-  out.sort((a, b) => b.similarity - a.similarity || b.ids.length - a.ids.length);
-  return { groups: out.slice(0, 300), total: out.length, checked: rows.length, pictures, min: pct };
-}));
+// duplicate finder: the match percentage is how many of the two questions' words (numbers included) appear in the same order,
+// counting the question text and its options; HTML, pictures' code, spacing and maths commands like \frac are ignored
+// (dupes.js: read a page at a time and kept as numbered words, so a big bank never sits whole in memory)
+app.get("/api/questions/duplicates", auth, central, wrap(async req => DUPES.findDuplicates(db, req.query.min)));
 app.get("/api/questions/:id", auth, admin, wrap(async req => {
   const q = await q1("SELECT * FROM questions WHERE id=?", req.params.id);
   if (!q) throw new HttpError(404, "Not found");
@@ -2173,7 +2109,7 @@ async function varietyOf(rows) {
   }
   return rows;
 }
-app.get("/api/templates", auth, admin, wrap(async req => {
+app.get("/api/templates", auth, admin, wrap(async (req, res) => {
   // every chapter with its number of generators and questions possible (light: no generator bodies)
   if (req.query.summary) {
     const all = await varietyOf(await qa("SELECT id, subject, chapter, variety, updated_at FROM templates WHERE COALESCE(hidden,0)=0"));
@@ -2199,16 +2135,45 @@ app.get("/api/templates", auth, admin, wrap(async req => {
     matching = Number((await q1(`SELECT COUNT(*) AS n FROM templates WHERE ${w.join(" AND ")}`, ...a)).n);
   }
   const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 10)), offset = Math.max(0, Number(req.query.offset) || 0);
-  const raw = await varietyOf(await qa(`SELECT * FROM templates WHERE ${w.join(" AND ")} ORDER BY subject, chapter, ${paged ? "COALESCE(topic,''), difficulty, " : ""}title${paged ? ` LIMIT ${limit} OFFSET ${offset}` : ""}`, ...a));
-  const rows = raw.map(r => Object.assign(tplOut(r), { variety: r._v.total, variety_sets: r._v.sets, variety_forms: r._v.forms }));
-  const ids = rows.map(r => r.id);
-  const uses = new Map(ids.length ? (await qa(`SELECT q.tpl_id, COUNT(DISTINCT q.id) AS made, COUNT(DISTINCT tq.test_id) AS papers FROM questions q LEFT JOIN test_questions tq ON tq.question_id=q.id
-                                   WHERE q.tpl_id IN (${ids.map(() => "?").join(",")}) GROUP BY q.tpl_id`, ...ids)).map(r => [r.tpl_id, r]) : []);
-  rows.forEach(r => { const u = uses.get(r.id) || {}; r.made = Number(u.made || 0); r.papers = Number(u.papers || 0); delete r._v; });
-  if (paged) return { rows, matching, facets };
+  // one page of generators, with their number of versions and how often they were used
+  const order = `ORDER BY subject, chapter, ${paged ? "COALESCE(topic,''), difficulty, " : ""}title, id`;
+  const withUses = async raw => {
+    await varietyOf(raw);
+    const rows = raw.map(r => Object.assign(tplOut(r), { variety: r._v.total, variety_sets: r._v.sets, variety_forms: r._v.forms }));
+    const ids = rows.map(r => r.id);
+    const uses = new Map(ids.length ? (await qa(`SELECT q.tpl_id, COUNT(DISTINCT q.id) AS made, COUNT(DISTINCT tq.test_id) AS papers FROM questions q LEFT JOIN test_questions tq ON tq.question_id=q.id
+                                     WHERE q.tpl_id IN (${ids.map(() => "?").join(",")}) GROUP BY q.tpl_id`, ...ids)).map(r => [r.tpl_id, r]) : []);
+    rows.forEach(r => { const u = uses.get(r.id) || {}; r.made = Number(u.made || 0); r.papers = Number(u.papers || 0); delete r._v; });
+    return rows;
+  };
+  if (paged) return { rows: await withUses(await qa(`SELECT * FROM templates WHERE ${w.join(" AND ")} ${order} LIMIT ${limit} OFFSET ${offset}`, ...a)), matching, facets };
+  // every generator (the Word import's duplicate check, "match all to chapters"): sent 200 at a time as it is read,
+  // so thousands of generators never sit whole in the server's memory
+  res.type("application/json");
+  res.write('{"rows":[');
+  let first = true;
+  const allIds = (await qa(`SELECT id FROM templates WHERE ${w.join(" AND ")} ${order}`, ...a)).map(r => r.id);
+  for (let i = 0; i < allIds.length; i += TPL_PAGE) {
+    const part = allIds.slice(i, i + TPL_PAGE), at = new Map(part.map((id, k) => [id, k]));
+    const raw = (await qa(`SELECT * FROM templates WHERE id IN (${part.map(() => "?").join(",")})`, ...part)).sort((x, y) => at.get(x.id) - at.get(y.id));
+    const rows = await withUses(raw);
+    if (res.destroyed) return;   // the page was closed: stop reading
+    for (const r of rows) { if (!res.write((first ? "" : ",") + JSON.stringify(r))) await new Promise(ok => { res.once("drain", ok); res.once("close", ok); }); first = false; }
+  }
   const chapters = await qa("SELECT subject, chapter, COUNT(*) AS n FROM templates WHERE COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter ORDER BY chapter");
-  return { rows, chapters };
+  res.end('],"chapters":' + JSON.stringify(chapters) + "}");
 }));
+const TPL_PAGE = 200;
+// every generator's duplicate key, read a page at a time (spec text can be long; thousands of generators)
+async function eachTemplateKey(fn) {
+  let last = 0;
+  for (;;) {
+    const rows = await qa("SELECT id, title, spec FROM templates WHERE COALESCE(hidden,0)=0 AND id > ? ORDER BY id LIMIT 400", last);
+    if (!rows.length) return;
+    for (const r of rows) { let k = null; try { k = TPL.key(JSON.parse(r.spec || "{}")); } catch (e) { /* a broken generator matches nothing */ } if (k != null && fn(r, k) === false) return; }
+    last = rows[rows.length - 1].id;
+  }
+}
 // every chapter and subtopic in the question banks (generators use the same names)
 // the chapter list comes first, in its order (with 0 where the bank has none yet); names only in the bank follow
 app.get("/api/bank-topics", auth, admin, wrap(async () => {
@@ -2228,10 +2193,9 @@ async function storeTplImage(t) { if (/^data:image\/(png|jpeg|webp);base64,/.tes
 // the same generator must not be saved twice (e.g. one Word file uploaded twice)
 async function noDuplicate(spec, selfId) {
   const k = TPL.key(spec);
-  for (const r of await qa("SELECT id, title, spec FROM templates WHERE COALESCE(hidden,0)=0")) {
-    if (String(r.id) === String(selfId)) continue;
-    try { if (TPL.key(JSON.parse(r.spec || "{}")) === k) bad(`This generator is already in the portal as “${r.title}”.`); } catch (e) { if (e.status) throw e; }
-  }
+  let same = null;
+  await eachTemplateKey((r, rk) => { if (String(r.id) !== String(selfId) && rk === k) { same = r.title; return false; } });
+  if (same !== null) bad(`This generator is already in the portal as “${same}”.`);
 }
 app.post("/api/templates", auth, central, wrap(async req => {
   const t0 = await placeFromList(cleanTemplate(req.body || {}, true)); await noDuplicate(t0.spec);
@@ -2249,9 +2213,7 @@ app.post("/api/templates/bulk", auth, central, wrap(async req => {
   if (!items.length) bad("Nothing to save.");
   if (items.length > TPL_BULK_MAX) bad(`Send at most ${TPL_BULK_MAX} generators at a time.`);
   const syl = await getSyllabus(), have = new Map();
-  for (const r of await qa("SELECT title, spec FROM templates WHERE COALESCE(hidden,0)=0")) {
-    try { have.set(TPL.key(JSON.parse(r.spec || "{}")), r.title); } catch (e) { /* a broken generator matches nothing */ }
-  }
+  await eachTemplateKey((r, k) => { have.set(k, r.title); });
   const results = [];
   for (const b of items) {
     try {

@@ -6966,8 +6966,7 @@ function drawPrint(view, papers, S, back) {
     const chaptersCard = h("div", { class: "card" }, h("div", { class: "head" }, h("div", {}, h("h2", {}, "My chapters"),
         h("p", { class: "small muted", style: "margin:2px 0 0" }, rows.length ? "Weakest first. Tap a chapter to see its concepts; Practise gives questions one at a time that adjust to your answers." : "")), rows.length ? crLegend() : null),
       rows.length ? h("div", { class: "pr-chlist" }, rows.map(chRow))
-        : h("p", { class: "empty" }, "Your chapters appear here after your first results are published (for tests made from the question bank)."),
-      rd.untouched.length ? h("p", { class: "small muted", style: "margin:10px 0 0" }, "Concepts you haven't met yet: " + rd.untouched.map(c => `${c.chapter} (${c.total})`).join(", ")) : null);
+        : h("p", { class: "empty" }, "Your chapters appear here after your first results are published (for tests made from the question bank)."));
 
     // 3. mistakes from tests
     const mcount = k => mk.items.filter(i => i.result === k).length;

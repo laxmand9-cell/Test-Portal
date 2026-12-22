@@ -3336,6 +3336,188 @@ app.post("/api/my/practice/:id/submit", auth, wrap(async req => {
   return { ok: true };
 }));
 
+// ---- PYQ tests a student writes on their own, on the online-test screen: a whole past paper (one slot, as it was set),
+// or a paper made from many past papers (chosen subjects / chapters and years). Marked like the real exam; nothing is shared.
+const PYQ_EXAMS = ["JEE Main", "JEE Advanced"];
+const SUBJ_ORDER = ["PHYSICS", "CHEMISTRY", "MATHEMATICS"];
+const subjUp = x => (/^math/i.test(x) ? "MATHEMATICS" : String(x || "").toUpperCase());
+// a question that is in a paper not yet published stays out, so an upcoming test (and its answers) can't be seen this way
+const NOT_UPCOMING = "NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND x.published=0)";
+const selfLayout = st => (st.sheet ? OMR.getLayout(st.sheet) : JSON.parse(st.layout || "{}"));
+const layoutMax = layout => layout.sections.reduce((n, s) => n + (s.attempt || s.count) * s.marks.correct, 0);
+// marks of a paper made from many papers: the exam's own marking for each kind of question
+const SELF_MARKS = {
+  "JEE Main": { single: { correct: 4, wrong: -1 }, multi: { correct: 4, wrong: -2, partial: true }, integer: { correct: 4, wrong: -1 }, decimal: { correct: 4, wrong: -1 } },
+  "JEE Advanced": { single: { correct: 3, wrong: -1 }, multi: { correct: 4, wrong: -2, partial: true }, integer: { correct: 4, wrong: 0 }, decimal: { correct: 4, wrong: 0 } },
+};
+const QT_NAME = { single: "single correct", multi: "one or more correct", integer: "numerical", decimal: "numerical" };
+async function mySelfTest(req) {
+  if (req.user.role !== "student") forbid();
+  const st = await q1("SELECT * FROM self_tests WHERE id=? AND student_id=?", Number(req.params.id), req.user.id);
+  if (!st) throw new HttpError(404, "This PYQ test was not found.");
+  return st;
+}
+async function selfQuestions(st, full) {
+  const qmap = JSON.parse(st.qmap || "{}"), ids = Object.values(qmap).map(Number);
+  const rows = ids.length ? await withPassages(await qa(`SELECT id, subject, chapter, topic, qtype, text, image, options, fmt, passage_id, answer, solution, exam, year, paper, pqno FROM questions WHERE ${inList("id", ids)}`)) : [];
+  const byId = new Map(rows.map(r => [Number(r.id), r]));
+  return { qmap, byId };
+}
+async function finishSelf(st, state) {
+  if (st.submitted_at) return;
+  const clean = cleanState(state || JSON.parse(st.state || "{}")), layout = selfLayout(st);
+  const { qmap, byId } = await selfQuestions(st);
+  const key = Object.fromEntries(Object.entries(qmap).map(([qno, id]) => [qno, (byId.get(Number(id)) || {}).answer || ""]));
+  const sc = OMR.scoreAll([{ roll: "", test: "self", paper: "", status: "", layout: "self", answers: answersFromState(clean, layout) }], { "*": key }, () => layout)[0];
+  await run("UPDATE self_tests SET state=?, submitted_at=?, score=?, max=?, result=? WHERE id=? AND submitted_at IS NULL", JSON.stringify(clean), Date.now(), sc.total, layoutMax(layout),
+    JSON.stringify({ subjects: sc.subjects, correct: sc.correct, partial: sc.partial, wrong: sc.wrong, blank: sc.blank }), st.id);
+}
+// tests whose time ran out while the student was away are marked with what was saved
+async function finishLateSelf(studentId) {
+  for (const st of await qa("SELECT * FROM self_tests WHERE student_id=? AND submitted_at IS NULL AND ends_at IS NOT NULL AND ends_at < ?", studentId, Date.now() - 60000)) await finishSelf(st);
+}
+const selfRow = st => ({ id: st.id, kind: st.kind, title: st.title, exam: st.exam, paper_key: st.paper_key, created_at: st.created_at, duration: st.duration,
+  questions: Object.keys(JSON.parse(st.qmap || "{}")).length, status: st.submitted_at ? "submitted" : st.started_at ? "in_progress" : "new",
+  started_at: st.started_at, ends_at: st.ends_at, submitted_at: st.submitted_at, score: st.score, max: st.max });
+app.get("/api/my/pyq", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  await finishLateSelf(req.user.id);
+  const exam = PYQ_EXAMS.includes(req.query.exam) ? req.query.exam : "JEE Main";
+  // whole papers: every question in the bank, with an answer, and none of them in an upcoming test
+  const rows = await qa(`SELECT exam, year, paper, COUNT(*) AS n, SUM(CASE WHEN answer != '' THEN 1 ELSE 0 END) AS answered, SUM(CASE WHEN ${NOT_UPCOMING} THEN 0 ELSE 1 END) AS upcoming
+    FROM questions WHERE exam=? AND COALESCE(paper,'') != '' AND COALESCE(hidden,0)=0 AND tpl_id IS NULL GROUP BY exam, year, paper`, exam);
+  const mine = (await qa("SELECT * FROM self_tests WHERE student_id=? ORDER BY id DESC LIMIT 100", req.user.id)).map(selfRow);
+  const papers = rows.map(r => {
+    const n = Number(r.n), sheet = paperSheet(r.exam, Number(r.year), r.paper, n), L = sheet ? OMR.getLayout(sheet) : null;
+    const ready = !!L && n === OMR.totalQ(L) && Number(r.answered) === n && !Number(r.upcoming);
+    const key = `${r.exam}|${r.year}|${r.paper}`, tries = mine.filter(m => m.paper_key === key);
+    return { key, exam: r.exam, year: Number(r.year), paper: r.paper, n, ready, why: ready ? "" : !L ? "not set up for online writing yet" : Number(r.upcoming) ? "in an upcoming test" : "being added to the bank",
+      tries: tries.length, best: tries.filter(m => m.status === "submitted").reduce((b, m) => (b == null || m.score > b.score ? m : b), null), open: (tries.find(m => m.status !== "submitted") || {}).id || null };
+  }).sort((a, b) => b.year - a.year || paperSortKey(a.paper) - paperSortKey(b.paper) || a.paper.localeCompare(b.paper));
+  // chapters for a paper made from many papers
+  const chapters = (await qa(`SELECT subject, chapter, COUNT(*) AS n, MIN(year) AS y0, MAX(year) AS y1 FROM questions WHERE exam=? AND COALESCE(paper,'') != '' AND COALESCE(hidden,0)=0 AND tpl_id IS NULL
+      AND answer != '' AND qtype IN ('single','multi','integer','decimal') AND chapter != '' AND ${NOT_UPCOMING} GROUP BY subject, chapter`, exam))
+    .map(r => ({ subject: subjUp(r.subject), chapter: r.chapter, n: Number(r.n), y0: Number(r.y0), y1: Number(r.y1) }))
+    .sort((a, b) => SUBJ_ORDER.indexOf(a.subject) - SUBJ_ORDER.indexOf(b.subject) || a.chapter.localeCompare(b.chapter));
+  return { exam, papers, chapters, mine };
+}));
+app.post("/api/my/pyq", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const b = req.body || {}, now = Date.now();
+  const open = await q1("SELECT COUNT(*) AS n FROM self_tests WHERE student_id=? AND submitted_at IS NULL", req.user.id);
+  if (Number(open.n) >= 10) bad("Finish or submit your unfinished PYQ tests first (10 are open).");
+  if (b.kind === "paper") {
+    const pp = pastPaperKey(b.paper) || bad("Choose a paper.");
+    if (!PYQ_EXAMS.includes(pp.exam)) bad("Choose a JEE Main or JEE Advanced paper.");
+    const n = Number((await q1("SELECT COUNT(*) AS n FROM questions WHERE exam=? AND year=? AND paper=? AND COALESCE(hidden,0)=0 AND tpl_id IS NULL", pp.exam, pp.year, pp.paper)).n);
+    const sheet = paperSheet(pp.exam, pp.year, pp.paper, n), L = sheet ? OMR.getLayout(sheet) : null;
+    if (!L) bad("This paper can't be written online yet.");
+    const { links } = await paperLinks(pp, L);
+    if (Object.keys(links).length !== OMR.totalQ(L)) bad("This paper is not complete in the bank yet.");
+    const ids = Object.values(links);
+    const chk = await q1(`SELECT SUM(CASE WHEN answer = '' THEN 1 ELSE 0 END) AS noans, SUM(CASE WHEN ${NOT_UPCOMING} THEN 0 ELSE 1 END) AS upcoming FROM questions WHERE ${inList("id", ids)}`);
+    if (Number(chk.noans)) bad("Some answers of this paper are not in the bank yet, so it can't be marked.");
+    if (Number(chk.upcoming)) bad("This paper is part of an upcoming test, so it can't be written yet.");
+    const id = await insert(`INSERT INTO self_tests (student_id, kind, title, exam, paper_key, sheet, qmap, duration, created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+      req.user.id, "paper", `${pp.exam} ${pp.year} · ${pp.paper}`, pp.exam, `${pp.exam}|${pp.year}|${pp.paper}`, sheet, JSON.stringify(links), 180, now);
+    return { id };
+  }
+  // a paper made from many past papers
+  const exam = PYQ_EXAMS.includes(b.exam) ? b.exam : bad("Choose JEE Main or JEE Advanced.");
+  const count = [15, 20, 25, 30, 45, 60, 75, 90].includes(Number(b.count)) ? Number(b.count) : 30;
+  const y0 = Math.max(2000, Number(b.from) || 2000), y1 = Math.min(2100, Number(b.to) || 2100);
+  const chosen = (Array.isArray(b.chapters) ? b.chapters : []).slice(0, 40).map(c => ({ subject: subjUp(str(c.subject, 40)), chapter: str(c.chapter, 120) })).filter(c => c.subject);
+  if (!chosen.length) bad("Choose at least one subject or chapter.");
+  const types = (Array.isArray(b.types) ? b.types : []).filter(t => ["single", "multi", "integer", "decimal"].includes(t));
+  const all = await qa(`SELECT id, subject, chapter, qtype, year, paper, pqno, passage_id FROM questions WHERE exam=? AND COALESCE(paper,'') != '' AND COALESCE(hidden,0)=0 AND tpl_id IS NULL
+      AND answer != '' AND qtype IN ('single','multi','integer','decimal') AND year BETWEEN ? AND ? AND ${NOT_UPCOMING}`, exam, y0, y1);
+  const pool = all.filter(q => (!types.length || types.includes(q.qtype) || (types.includes("integer") && q.qtype === "decimal"))
+    && chosen.some(c => c.subject === subjUp(q.subject) && (!c.chapter || c.chapter === q.chapter)));
+  if (!pool.length) bad("No past-paper questions match these choices. Choose more chapters or years.");
+  // questions from the student's earlier PYQ tests come last
+  const had = new Set((await qa("SELECT qmap FROM self_tests WHERE student_id=? ORDER BY id DESC LIMIT 30", req.user.id)).flatMap(r => Object.values(JSON.parse(r.qmap || "{}")).map(Number)));
+  const shuffle = a => a.map(x => [Math.random(), x]).sort((p, q) => p[0] - q[0]).map(x => x[1]);
+  const per = Math.ceil(count / chosen.length), picked = new Set();
+  const sibs = q => (q.passage_id ? pool.filter(x => x.passage_id === q.passage_id) : [q]);
+  const take = list => { for (const q of list) { if (picked.size >= count) break; if (picked.has(q.id)) continue; const g = sibs(q); if (picked.size + g.length > count + 3) continue; g.forEach(x => picked.add(x.id)); } };
+  for (const c of chosen) {
+    const mineC = pool.filter(q => c.subject === subjUp(q.subject) && (!c.chapter || c.chapter === q.chapter));
+    const before = picked.size, want = Math.min(count, before + per);
+    for (const q of [...shuffle(mineC.filter(q => !had.has(q.id))), ...shuffle(mineC.filter(q => had.has(q.id)))]) { if (picked.size >= want) break; if (!picked.has(q.id)) { const g = sibs(q); if (picked.size + g.length <= count + 3) g.forEach(x => picked.add(x.id)); } }
+  }
+  take([...shuffle(pool.filter(q => !had.has(q.id))), ...shuffle(pool.filter(q => had.has(q.id)))]);   // fill up if a chapter had too few
+  // the paper: subject by subject (Physics, Chemistry, Maths), each in the exam's order of question kinds; a paragraph's questions stay together
+  const TYPE_ORDER = ["single", "multi", "integer", "decimal"];
+  const qs = pool.filter(q => picked.has(q.id)).sort((p, q) => SUBJ_ORDER.indexOf(subjUp(p.subject)) - SUBJ_ORDER.indexOf(subjUp(q.subject))
+    || TYPE_ORDER.indexOf(p.qtype === "decimal" ? "integer" : p.qtype) - TYPE_ORDER.indexOf(q.qtype === "decimal" ? "integer" : q.qtype)
+    || (q.year - p.year) || String(p.paper).localeCompare(String(q.paper)) || (p.pqno - q.pqno));
+  const sections = [], qmap = {};
+  qs.forEach((q, i) => {
+    const subj = subjUp(q.subject), qt = q.qtype === "decimal" ? "decimal" : q.qtype, last = sections[sections.length - 1];
+    if (!last || last.subject !== subj || last.qtype !== qt) sections.push(OMR.section(`${subj[0] + subj.slice(1).toLowerCase()} - ${QT_NAME[qt]}`, subj, qt, 0, Object.assign({}, SELF_MARKS[exam][qt])));
+    sections[sections.length - 1].count++; qmap[i + 1] = q.id;
+  });
+  const perQ = exam === "JEE Main" ? 2.4 : 180 / 54, duration = Math.max(10, Math.round((qs.length * perQ) / 5) * 5);
+  const names = [...new Set(chosen.map(c => c.chapter || `${c.subject[0] + c.subject.slice(1).toLowerCase()} (all chapters)`))];
+  const title = `${exam} PYQs · ${names.length === 1 ? names[0] : `${names[0]} + ${names.length - 1} more`}`;
+  const id = await insert(`INSERT INTO self_tests (student_id, kind, title, exam, layout, qmap, duration, created_at) VALUES (?,?,?,?,?,?,?,?)`,
+    req.user.id, "custom", title.slice(0, 160), exam, JSON.stringify({ id: "SELF", title: title.slice(0, 160), sections }), JSON.stringify(qmap), duration, now);
+  return { id, questions: qs.length, duration };
+}));
+// what the instructions page shows
+app.get("/api/my/pyq/:id", auth, wrap(async req => {
+  let st = await mySelfTest(req);
+  if (!st.submitted_at && st.ends_at && st.ends_at < Date.now() - 60000) { await finishSelf(st); st = await mySelfTest(req); }
+  const r = selfRow(st);
+  if (!st.submitted_at) return r;
+  // the result, question by question
+  const layout = selfLayout(st), state = JSON.parse(st.state || "{}"), { qmap, byId } = await selfQuestions(st);
+  const key = Object.fromEntries(Object.entries(qmap).map(([qno, id]) => [qno, (byId.get(Number(id)) || {}).answer || ""]));
+  const sc = OMR.scoreAll([{ roll: "", test: "self", paper: "", status: "", layout: "self", answers: answersFromState(state, layout) }], { "*": key }, () => layout)[0];
+  const secOf = Object.fromEntries(OMR.questionIndex(layout).map(x => [x.qno, x.sec]));
+  const subjectMax = {}; for (const s of layout.sections) subjectMax[s.subject] = (subjectMax[s.subject] || 0) + (s.attempt || s.count) * s.marks.correct;
+  return Object.assign(r, { result: JSON.parse(st.result || "{}"), subject_max: subjectMax, sections: layout.sections.map(s => ({ name: s.name, subject: s.subject, qtype: s.qtype, count: s.count, marks: s.marks, attempt: s.attempt || null })),
+    detail: sc.detail.map(d => { const q = byId.get(Number(qmap[d.q])) || {}, sec = secOf[d.q] || {};
+      const m = mergePassage({ text: q.text, image: q.image, options: JSON.parse(q.options || "[]"), fmt: q.fmt, passage: q.passage, solution: q.solution });
+      return { qno: d.q, subject: d.subject, chapter: q.chapter || "", topic: q.topic || "", qtype: q.qtype, marked: d.marked, key: d.key, result: d.result, marks: d.marks, full: sec.marks ? sec.marks.correct : 0,
+        text: m.text, image: m.image, options: m.options, fmt: m.fmt, solution: m.solution || "", ref: q.paper ? `${q.exam} ${q.year} · ${q.paper} · Q${q.pqno}` : "",
+        time: Math.round(((state.time || {})[d.q]) || 0) }; }) });
+}));
+app.post("/api/my/pyq/:id/start", auth, wrap(async req => {
+  let st = await mySelfTest(req);
+  if (st.submitted_at) bad("You have already submitted this test.");
+  const now = Date.now();
+  if (st.ends_at && st.ends_at < now) { await finishSelf(st); bad("The time for this test is over. Your saved answers were submitted."); }
+  if (!st.started_at) { await run("UPDATE self_tests SET started_at=?, ends_at=? WHERE id=? AND started_at IS NULL", now, now + st.duration * 60000, st.id); st = await mySelfTest(req); }
+  const layout = selfLayout(st), { qmap, byId } = await selfQuestions(st);
+  const questions = OMR.questionIndex(layout).map(({ qno, si }) => { const q = byId.get(Number(qmap[qno]));
+    return q ? { qno, si, ...mergePassage({ text: q.text, image: q.image, options: JSON.parse(q.options || "[]"), fmt: q.fmt, passage: q.passage }) } : { qno, si, missing: true }; });
+  if (questions.some(q => q.missing)) bad("A question of this test is no longer in the bank. Make a new test.");
+  return { test: { id: st.id, code: "PYQ", name: st.title, sheet_title: layout.title }, now, ends_at: st.ends_at, state: JSON.parse(st.state || "{}"),
+    sections: layout.sections.map(s => ({ name: s.name, subject: s.subject, qtype: s.qtype, count: s.count, options: s.options, marks: s.marks })), questions,
+    max_exits: 0, exits: 0, candidate: { name: req.user.name || req.user.username, roll: req.user.roll } };
+}));
+app.put("/api/my/pyq/:id/save", auth, wrap(async req => {
+  const st = await mySelfTest(req);
+  if (st.submitted_at) return { submitted: true };
+  if (st.ends_at && Date.now() > st.ends_at + 60000) { await finishSelf(st, (req.body || {}).state); return { submitted: true, reason: "time" }; }
+  await run("UPDATE self_tests SET state=? WHERE id=? AND submitted_at IS NULL", JSON.stringify(cleanState((req.body || {}).state)), st.id);
+  return { ok: true };
+}));
+app.post("/api/my/pyq/:id/submit", auth, wrap(async req => {
+  const st = await mySelfTest(req);
+  if (!st.submitted_at) await finishSelf(st, (req.body || {}).state);
+  return { ok: true };
+}));
+// leaving the window is not counted in a student's own PYQ test
+app.post("/api/my/pyq/:id/exit", auth, wrap(async () => ({ ok: true })));
+app.delete("/api/my/pyq/:id", auth, wrap(async req => {
+  const st = await mySelfTest(req);
+  if (st.started_at && !st.submitted_at) bad("This test has started. Submit it instead.");
+  await run("DELETE FROM self_tests WHERE id=?", st.id);
+  return { ok: true };
+}));
+
 // ---- adaptive practice: one question at a time; every subtopic keeps its own level (L1 to L5), which moves with the student's answers.
 // Two right in a row on a subtopic (each within 3 minutes) moves it up a level; a wrong answer or a skip moves it down.
 // A missed generator question comes back two questions later with new numbers; a missed bank question brings a generator question on the same subtopic.

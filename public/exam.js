@@ -12,7 +12,8 @@
   const TYPE_NOTE = { single: "Only one option is correct.", multi: "One or more options may be correct.", integer: "Enter an integer using the keypad.", decimal: "Enter a numerical value using the keypad." };
 
   // ------------------------------------------------------------------ instructions
-  function instructions(view, t, onStart) {
+  function instructions(view, t, onStart, o) {
+    o = o || {};
     const ok = h("input", { type: "checkbox", id: "nta-agree" });
     const go = h("button", { class: "nta-btn green", type: "button", disabled: true }, "PROCEED");
     ok.onchange = () => (go.disabled = !ok.checked);
@@ -39,17 +40,21 @@
           h("li", {}, "To change your answer, select another option and save it again. To remove a saved answer, click Clear Response."),
           h("li", {}, "For numerical questions, enter the answer using the on-screen keypad."),
           h("li", {}, "Sections are shown as tabs at the top. Click a section's name to see its questions."),
-          t.max_exits > 0 ? h("li", {}, h("b", {}, "Do not leave the test window. "), `Switching to another app, tab or window, or minimising the browser, is counted as an exit. You get a warning each time. After ${t.max_exits} exits, the next exit submits your test automatically.`)
+          o.self ? h("li", {}, "This is your own practice paper: leaving the window is not counted, and your score and solutions are shown as soon as you submit.")
+          : t.max_exits > 0 ? h("li", {}, h("b", {}, "Do not leave the test window. "), `Switching to another app, tab or window, or minimising the browser, is counted as an exit. You get a warning each time. After ${t.max_exits} exits, the next exit submits your test automatically.`)
             : h("li", {}, h("b", {}, "Do not leave the test window. "), "Switching to another app, tab or window, or minimising the browser, is counted as an exit. Every exit is recorded and shown to your teachers, and from the 5th exit you will get a warning."),
           h("li", {}, "The screen is kept on during the test, so you can solve on paper. If your screen still goes dark by itself while you are not touching it, that is not counted as an exit. Do not switch the screen off yourself."),
           h("li", {}, "If your internet connection drops, do not close the page. Your answers are saved every few seconds, and you can log in again to continue. The clock keeps running.")),
         h("label", { class: "nta-agree" }, ok, " I have read and understood the instructions. I agree that I will not use any unfair means during this test."),
-        h("div", { class: "nta-inst-foot" }, h("a", { class: "nta-btn", href: "#/my" }, "‹ Back"), go))));
+        h("div", { class: "nta-inst-foot" }, h("a", { class: "nta-btn", href: o.back || "#/my" }, "‹ Back"), go))));
   }
 
   // ------------------------------------------------------------------ exam
-  async function exam(view, id) {
-    const P = await POST(`/api/my/cbt/${id}/start`);
+  // o.base: where this paper's start / save / submit live (a student's own PYQ paper has its own); o.self: such a paper
+  async function exam(view, id, o) {
+    o = o || {};
+    const base = o.base || `/api/my/cbt/${id}`;
+    const P = await POST(`${base}/start`);
     const offset = Date.now() - P.now; // device clock vs server clock
     const S = Object.assign({ ans: {}, mark: {}, seen: {}, time: {}, cur: 0 }, P.state || {});
     for (const k of ["ans", "mark", "seen", "time", "fa"]) S[k] = S[k] || {};
@@ -183,7 +188,7 @@
     async function save(force) {
       if (finished || saving || (!dirty && !force)) return;
       saving = true; const was = dirty; dirty = false;
-      try { const r = await PUT(`/api/my/cbt/${id}/save`, { state: S }); net.hidden = true; if (r.submitted) done(true, false, r.reason); }
+      try { const r = await PUT(`${base}/save`, { state: S }); net.hidden = true; if (r.submitted) done(true, false, r.reason); }
       catch (e) { dirty = dirty || was; net.hidden = false; }
       finally { saving = false; }
     }
@@ -215,7 +220,7 @@
       clearInterval(timerId); clearInterval(saveId);
       if (auto) toast(reason === "exits" ? "You left the test window too many times. Your test is being submitted." : "Time is up. Your test is being submitted.");
       for (let i = 0; i < 5; i++) {
-        try { await POST(`/api/my/cbt/${id}/submit`, { state: S }); return done(false, false, reason); }
+        try { await POST(`${base}/submit`, { state: S }); return done(false, false, reason); }
         catch (e) { net.hidden = false; await new Promise(r => setTimeout(r, 2000 * (i + 1))); }
       }
       done(false, true);
@@ -230,9 +235,11 @@
           h("h2", {}, failed ? "Could not reach the server" : "Your test has been submitted"),
           h("p", {}, failed ? "Your answers were saved up to the last few seconds. When the time is over they are submitted automatically. You can close this page."
             : reason === "exits" ? `You left the test window more than ${MAXX} times, so your test was submitted automatically with the answers you had saved.`
-            : byServer ? "The time was over, so your saved answers were submitted." : "Thank you. Your answers are recorded. Results will appear in My results once your institute publishes them."),
+            : byServer ? "The time was over, so your saved answers were submitted." : o.self ? "Thank you. Your score and the solutions are ready." : "Thank you. Your answers are recorded. Results will appear in My results once your institute publishes them."),
           summaryTable(),
-          h("div", { class: "nta-inst-foot" }, h("a", { class: "nta-btn green", href: "#/my" }, "Go to My results")))));
+          h("div", { class: "nta-inst-foot" }, h("a", { class: "nta-btn green", href: o.after || "#/my",
+            // the result may be at this same address (a student's own PYQ paper): then show it without waiting for a change of address
+            onclick: e => { if (location.hash === (o.after || "#/my")) { e.preventDefault(); window.dispatchEvent(new HashChangeEvent("hashchange")); } } }, o.afterLabel || "Go to My results")))));
       document.body.classList.remove("exam-mode");
     }
 
@@ -247,7 +254,7 @@
     const act = () => (lastAct = Date.now());
     ["pointerdown", "keydown", "touchstart", "wheel", "mousemove"].forEach(ev => root.addEventListener(ev, act, { passive: true }));
     function report(e) {
-      const url = `/api/my/cbt/${id}/exit`, body = JSON.stringify({ kind: e.kind, counted: e.c });
+      const url = `${base}/exit`, body = JSON.stringify({ kind: e.kind, counted: e.c });
       let sent = false;
       try { sent = navigator.sendBeacon && navigator.sendBeacon(url, new Blob([body], { type: "application/json" })); } catch (x) { sent = false; }
       if (!sent) POST(url, { kind: e.kind, counted: e.c }).catch(() => {});
@@ -283,9 +290,11 @@
     }
     function onBlur() { if (document.visibilityState === "visible") { clearTimeout(blurTimer); blurTimer = setTimeout(() => { if (!document.hasFocus()) goneAway("window"); }, 2000); } }
     function onFocus() { clearTimeout(blurTimer); if (document.visibilityState === "visible") cameBack(); }
-    document.addEventListener("visibilitychange", onVis);
-    window.addEventListener("blur", onBlur);
-    window.addEventListener("focus", onFocus);
+    if (!o.self) {   // in a student's own practice paper, leaving the window is not counted
+      document.addEventListener("visibilitychange", onVis);
+      window.addEventListener("blur", onBlur);
+      window.addEventListener("focus", onFocus);
+    } else document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") lock(); });
     lock(); drawExits();
 
     S.seen[Q[cur].qno] = true;

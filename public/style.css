@@ -1485,3 +1485,20 @@ table.mcol img.in-img { display: inline-block; vertical-align: top; max-width: c
 @media print { table.mcol th, table.mcol td { border-color: #888; padding: 3px 5px } table.mcol th { background: #f1f1f1 } }
 .pp-body table.mcol { font-size: .96em }
 .pp-body table.mcol img.in-img { width: auto; max-height: 30mm; object-fit: contain }
+
+/* PYQ tests */
+.pr-pyq { display: flex; align-items: center; justify-content: space-between; gap: 12px; text-decoration: none; color: inherit; flex-wrap: wrap }
+.pr-pyq h2 { margin: 0 }
+.pyq-years { display: grid; gap: 8px }
+.pyq-year > summary { cursor: pointer; padding: 6px 0 }
+.pyq-list { display: grid; gap: 6px; margin: 4px 0 8px }
+.pyq-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px }
+.pyq-row.off { opacity: .6 }
+.pyq-t { display: grid; min-width: 0 }
+.pyq-t b { overflow-wrap: anywhere }
+.pyq-yr { display: inline-flex; align-items: center; gap: 6px }
+.pyq-opts { display: grid; gap: 4px; margin: 6px 0 }
+.pyq-opt { display: flex; gap: 6px; align-items: baseline; padding: 4px 8px; border-radius: 8px; border: 1px solid transparent; min-width: 0 }
+.pyq-opt.key { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent) }
+.pyq-opt.mine { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 8%, transparent) }
+@media (max-width: 520px) { .pyq-row { grid-template-columns: minmax(0, 1fr) auto } .pyq-row > .pr-score { grid-column: 1 } }

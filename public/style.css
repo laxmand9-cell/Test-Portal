@@ -806,6 +806,12 @@ body.menu-open .scrim { z-index: 55 }
 .pr-opt { min-width: 64px; padding: 10px 16px; border-radius: 12px; border: 2px solid var(--line); background: var(--surface); color: var(--fg); font: 700 15px var(--font); cursor: pointer }
 .pr-opt:hover { border-color: var(--navy) }
 .pr-opt.on { background: var(--navy); border-color: var(--navy); color: var(--surface) }
+.pr-opts.list { display: grid; gap: 10px }
+.pr-opts.list .pr-opt { display: flex; align-items: flex-start; gap: 10px; width: 100%; text-align: left; font-weight: 500; padding: 12px 14px; min-width: 0 }
+.pr-ol { font-weight: 700; flex: none }
+.pr-ot { min-width: 0; overflow-wrap: anywhere; white-space: normal !important } .pr-ot img { max-width: 100% }
+.pr-opts.list .pr-opt.on .pr-ot, .pr-opts.list .pr-opt.on .pr-ot * { color: var(--surface) }
+.pr-opts.review .pr-opt { cursor: default } .pr-opts.review .pr-opt.right { border-color: var(--ok); background: var(--ok-soft) } .pr-opts.review .pr-opt.wrong { border-color: var(--bad); background: var(--bad-soft) }
 .pr-review { display: grid; gap: 12px; border-left: 4px solid var(--line) }
 .pr-review.ok { border-left-color: var(--ok) } .pr-review.bad { border-left-color: var(--bad) }
 @media (max-width: 640px) {

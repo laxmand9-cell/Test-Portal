@@ -5954,8 +5954,9 @@ function drawPrint(view, papers, S, back) {
     const checkBtn = h("button", { class: "btn gold", type: "button", disabled: true }, "Check answer");
     const skipBtn = h("button", { class: "btn ghost", type: "button" }, "I don't know");
     const answer = q.qtype === "single"
-      ? h("div", { class: "pr-opts", role: "radiogroup", "aria-label": "Your answer" }, ["A", "B", "C", "D"].map(o => h("button", { type: "button", role: "radio", "aria-checked": "false", class: "pr-opt",
-          onclick: e => { ans = ans === o ? "" : o; [...e.target.parentNode.children].forEach(x => { const on = x.textContent === `(${ans})`; x.classList.toggle("on", on); x.setAttribute("aria-checked", String(on)); }); checkBtn.disabled = !ans; } }, `(${o})`)))
+      ? h("div", { class: "pr-opts" + (prHasOpts(q) ? " list" : ""), role: "radiogroup", "aria-label": "Your answer" }, ["A", "B", "C", "D"].map((o, i) => h("button", { type: "button", role: "radio", "aria-checked": "false", class: "pr-opt", "data-o": o,
+          onclick: e => { ans = ans === o ? "" : o; [...e.currentTarget.parentNode.children].forEach(x => { const on = x.dataset.o === ans; x.classList.toggle("on", on); x.setAttribute("aria-checked", String(on)); }); checkBtn.disabled = !ans; } },
+          h("span", { class: "pr-ol" }, `(${o})`), prOptText(q, i))))
       : h("label", { class: "f", style: "max-width:220px" }, "Your answer (number)", h("input", { id: "ad-num", inputmode: "decimal", autocomplete: "off",
           oninput: e => { ans = e.target.value.replace(/[^0-9.\-]/g, "").slice(0, 12); e.target.value = ans; checkBtn.disabled = !ans; },
           onkeydown: e => { if (e.key === "Enter" && ans) checkBtn.click(); } }));
@@ -7214,6 +7215,10 @@ function drawPrint(view, papers, S, back) {
   // older links (bookmarks, notifications) land on the one Practice page
   route(/^\/(concepts|errorbank)$/, () => { location.replace("#/practice"); }, ["student"]);
 
+  // the text of option i of a practice question (questions keep their options apart from the question text)
+  const prHasOpts = q => Array.isArray(q.options) && q.options.some(x => String(x || "").trim());
+  const prOptText = (q, i) => { const t = Array.isArray(q.options) ? String(q.options[i] || "") : ""; if (!t.trim()) return null;
+    const n = q.fmt === "html" ? richNode(t) : plainNode(t); n.classList.add("pr-ot"); return n; };
   route(/^\/practice\/(\d+)$/, async (view, id) => {
     const P = await GET(`/api/my/practice/${id}`);
     if (P.kind === "adaptive") return adaptiveView(view, P);
@@ -7233,7 +7238,8 @@ function drawPrint(view, papers, S, back) {
         ...Q.map((q, i) => { const [label, tone] = RES[q.result] || ["", ""];
           return h("div", { class: "card pr-review " + tone }, h("div", { class: "qv-head" }, h("b", {}, `Q${i + 1}`), h("span", { class: "pill " + tone }, label),
               h("span", { class: "small muted" }, [q.chapter, q.topic].filter(Boolean).join(" · ")), q.level ? lvPill(q.level) : null),
-            body(q), h("div", { class: "ra-facts" }, h("div", {}, h("span", {}, "Your answer"), h("b", { class: "mono" }, A[q.id] || "—")), h("div", {}, h("span", {}, "Correct answer"), h("b", { class: "mono" }, q.answer || "—"))),
+            body(q), prHasOpts(q) ? h("div", { class: "pr-opts list review" }, ["A", "B", "C", "D"].map((o, i) => h("div", { class: "pr-opt" + (String(q.answer || "").includes(o) ? " right" : A[q.id] === o ? " wrong" : "") },
+              h("span", { class: "pr-ol" }, `(${o})`), prOptText(q, i)))) : null, h("div", { class: "ra-facts" }, h("div", {}, h("span", {}, "Your answer"), h("b", { class: "mono" }, A[q.id] || "—")), h("div", {}, h("span", {}, "Correct answer"), h("b", { class: "mono" }, q.answer || "—"))),
             q.solution ? h("details", { open: q.result !== "correct" }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(q.solution)) : null); }));
       return;
     }
@@ -7246,8 +7252,8 @@ function drawPrint(view, papers, S, back) {
       count.textContent = `${Object.keys(A).filter(k => A[k]).length} of ${Q.length} answered`;
       show(pal, ...Q.map((x, i) => h("button", { type: "button", class: "pr-dot" + (A[x.id] ? " done" : "") + (i === cur ? " cur" : ""), "aria-label": `Question ${i + 1}${A[x.id] ? ", answered" : ""}`, onclick: () => { cur = i; draw(); } }, i + 1)));
       const answer = q.qtype === "single"
-        ? h("div", { class: "pr-opts", role: "radiogroup", "aria-label": "Your answer" }, ["A", "B", "C", "D"].map(o => h("button", { type: "button", role: "radio", "aria-checked": String(A[q.id] === o), class: "pr-opt" + (A[q.id] === o ? " on" : ""),
-            onclick: () => { A[q.id] = A[q.id] === o ? "" : o; save(); draw(); } }, `(${o})`)))
+        ? h("div", { class: "pr-opts" + (prHasOpts(q) ? " list" : ""), role: "radiogroup", "aria-label": "Your answer" }, ["A", "B", "C", "D"].map((o, i) => h("button", { type: "button", role: "radio", "aria-checked": String(A[q.id] === o), class: "pr-opt" + (A[q.id] === o ? " on" : ""),
+            onclick: () => { A[q.id] = A[q.id] === o ? "" : o; save(); draw(); } }, h("span", { class: "pr-ol" }, `(${o})`), prOptText(q, i))))
         : h("label", { class: "f", style: "max-width:220px" }, "Your answer (number)", h("input", { id: "pr-num", inputmode: "decimal", value: A[q.id] || "", autocomplete: "off",
             oninput: e => { A[q.id] = e.target.value.replace(/[^0-9.\-]/g, "").slice(0, 12); save(); count.textContent = `${Object.keys(A).filter(k => A[k]).length} of ${Q.length} answered`; } }));
       show(card, h("div", { class: "qv-head" }, h("b", {}, `Question ${cur + 1} of ${Q.length}`), h("span", { class: "small muted" }, [capS(q.subject), q.chapter].filter(Boolean).join(" · ")),

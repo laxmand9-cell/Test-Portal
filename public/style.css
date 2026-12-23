@@ -1508,3 +1508,31 @@ table.mcol img.in-img { display: inline-block; vertical-align: top; max-width: c
 .nta-optt > .plain, .nta-optt > .rich { display: inline }
 .nta-optt .rich p { margin: 0 }
 .nta-optt .katex-display { margin: 4px 0 }
+
+/* ---- student Practice: ways to practise, practice by chapter */
+.pw-sec { display: grid; gap: 14px; margin-top: 6px }
+.pw-h { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px }
+.pw-h h2 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -.01em; color: var(--fg) }
+.pw-h p { margin: 2px 0 0; color: var(--muted); font-size: 15.5px }
+.pw-all { font-weight: 600; text-decoration: none; white-space: nowrap }
+.pw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px }
+@media (min-width: 900px) { .pw-grid { grid-template-columns: repeat(4, minmax(0, 1fr)) } .pw-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
+.pw-tile { display: grid; align-content: start; gap: 8px; padding: 20px 18px; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 22px;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--navy) 6%, transparent); color: inherit; text-decoration: none; transition: transform .15s, box-shadow .15s, border-color .15s }
+a.pw-tile:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--navy) 35%, var(--line)); box-shadow: 0 8px 22px color-mix(in srgb, var(--navy) 12%, transparent) }
+a.pw-tile:active { transform: scale(.98) }
+.pw-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 6px }
+.pw-ic { width: 54px; height: 54px; border-radius: 16px; display: grid; place-items: center; color: color-mix(in srgb, #2f5bd3 85%, var(--navy));
+  background: color-mix(in srgb, #2f5bd3 11%, var(--surface)) }
+.pw-tile b { font-size: 19px; line-height: 1.25; font-weight: 800; color: var(--fg) }
+.pw-tile p { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.45 }
+.pc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 12px }
+.pc-tile { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 18px; min-width: 0;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--navy) 5%, transparent) }
+.pc-t { display: grid; gap: 4px; min-width: 0 } .pc-t b { font-size: 16px; overflow-wrap: anywhere }
+.pc-pc { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px }
+.pc-pc .meter { height: 7px; border-radius: 99px }
+.pc-tile.low .meter i { background: var(--bad) } .pc-tile.mid .meter i { background: var(--warn) } .pc-tile.good .meter i { background: var(--ok) }
+.pr-past { gap: 0; padding-top: 6px; padding-bottom: 6px }
+@media (max-width: 420px) { .pw-tile { padding: 16px 14px; border-radius: 18px } .pw-ic { width: 48px; height: 48px; border-radius: 14px } .pw-tile b { font-size: 17.5px } .pw-tile p { font-size: 14px } .pw-h h2 { font-size: 21px } }
+.pw-sec > .seg { justify-self: start; max-width: 100%; overflow-x: auto }

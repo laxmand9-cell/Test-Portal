@@ -6916,18 +6916,21 @@ function drawPrint(view, papers, S, back) {
     return d <= 0 ? "today" : d === 1 ? "tomorrow" : new Date(ms).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" }); };
   const ebState = i => i.state === "cleared" ? h("span", { class: "pill ok" }, "Cleared") : i.state === "due" ? h("span", { class: "pill bad" }, i.streak ? "1 more right to clear" : "Retry due")
     : h("span", { class: "pill" }, `Retry ${pdDay(i.due_at)}`);
-  route(/^\/practice$/, async view => {
-    const none = { chapters: [], untouched: [] };
-    const [rep, avail, past, rd, rt, mk] = await Promise.all([GET("/api/my/chapters"), GET("/api/my/practice/chapters"), GET("/api/my/practice"),
-      GET("/api/my/readiness").catch(() => none), GET("/api/my/retries").catch(() => ({ items: [], due: 0, later: 0, cleared: 0 })), GET("/api/my/mistakes").catch(() => ({ items: [], tests: 0, noQuestion: [] }))]);
-    const has = new Set(avail.map(a => `${a.subject}|${a.chapter}`));
-    const practiseBtn = (subject, chapter, cls) => has.has(`${subject}|${chapter}`)
-      ? h("button", { class: cls || "btn small", type: "button", onclick: e => { e.preventDefault(); e.stopPropagation(); startPractice([{ subject, chapter }]); } }, "Practise") : null;
-
-    // 1. today: the error bank
-    const byTpl = new Map(rt.items.map(i => [i.tpl_id, i]));
+  // ---- student Practice: "ways to practise" tiles, then practice by chapter, then recent practice
+  const PW_IC = {
+    mistakes: '<path d="M4 5h3M4 9h3M4 13h3M4 17h3"/><path d="M6 3h11a2 2 0 0 1 2 2v4"/><path d="M6 3v18h7"/><path d="M20.5 11.5a2.1 2.1 0 0 1 3 3L17 21l-4 1 1-4z"/>',
+    pyq: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6M9 9h2"/>',
+    mock: '<circle cx="12" cy="14" r="7.5"/><path d="M12 14l2.5-2.5M10 2.5h4M12 2.5v4"/>',
+    custom: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><path d="M15 5v4M9 10v4M17 15v4"/>',
+  };
+  const pwIcon = k => h("span", { class: "pw-ic", "aria-hidden": "true", html: `<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${PW_IC[k]}</svg>` });
+  const pwTile = (k, href, title, text, badge) => h("a", { class: "pw-tile", href },
+    h("div", { class: "pw-top" }, pwIcon(k), badge ? h("span", { class: "pill bad" }, badge) : null), h("b", {}, title), h("p", {}, text));
+  // concepts you got wrong, back with new numbers (the error bank)
+  function retryCard(rt) {
+    if (!rt.items.length) return null;
     const next = rt.items.filter(i => i.state === "later").sort((x, y) => x.due_at - y.due_at)[0];
-    const todayCard = rt.items.length ? h("div", { class: "card pr-today" + (rt.due ? " due" : "") },
+    return h("div", { class: "card pr-today" + (rt.due ? " due" : "") },
       h("div", { class: "head" }, h("div", {}, h("h2", {}, rt.due ? `${rt.due} question${rt.due === 1 ? "" : "s"} to retry today` : "Nothing to retry today"),
           h("p", { class: "small muted", style: "margin:2px 0 0" }, rt.due ? "Concepts you got wrong, back with new numbers. Get each right twice in a row to clear it."
             : next ? `Next retry ${pdDay(next.due_at)}. ${rt.cleared} cleared so far.` : `All ${rt.cleared} cleared. Well done!`)),
@@ -6935,10 +6938,22 @@ function drawPrint(view, papers, S, back) {
       h("details", { class: "pr-eb" }, h("summary", { class: "small" }, `What's in it: ${[rt.due && `${rt.due} due`, rt.later && `${rt.later} later`, rt.cleared && `${rt.cleared} cleared`].filter(Boolean).join(" · ")}`),
         h("div", { class: "cr-list" }, ["due", "later", "cleared"].flatMap(st => rt.items.filter(i => i.state === st)).map(i =>
           h("div", { class: "cr-row" }, h("span", { class: "cr-dot", style: `background:${i.state === "cleared" ? "var(--ok)" : i.state === "due" ? "var(--bad)" : "var(--gold)"}` }),
-            h("div", {}, h("b", {}, i.name), h("div", { class: "small muted" }, [i.chapter, i.topic].filter(Boolean).join(" · "), ` · wrong ${i.misses}×`)), ebState(i))))))
-      : null;
+            h("div", {}, h("b", {}, i.name), h("div", { class: "small muted" }, [i.chapter, i.topic].filter(Boolean).join(" · "), ` · wrong ${i.misses}×`)), ebState(i))))));
+  }
+  const SUBJ_RANK = ["physics", "chemistry", "mathematics", "maths", "biology", "botany", "zoology"];
+  const subjRank = x => (SUBJ_RANK.indexOf(String(x).toLowerCase()) + 1) || 99;
 
-    // 2. my chapters: how I did in tests, and (for chapters with generators) each concept
+  route(/^\/practice(?:\/(custom|chapters|mock))?$/, async (view, sub) => {
+    const none = { chapters: [], untouched: [] };
+    const [rep, avail, past, rd, rt] = await Promise.all([GET("/api/my/chapters"), GET("/api/my/practice/chapters"), GET("/api/my/practice"),
+      GET("/api/my/readiness").catch(() => none), GET("/api/my/retries").catch(() => ({ items: [], due: 0, later: 0, cleared: 0 }))]);
+    const has = new Set(avail.map(a => `${a.subject}|${a.chapter}`));
+    const practiseBtn = (subject, chapter, cls) => has.has(`${subject}|${chapter}`)
+      ? h("button", { class: cls || "btn small", type: "button", onclick: e => { e.preventDefault(); e.stopPropagation(); startPractice([{ subject, chapter }]); } }, "Practise") : null;
+    const byTpl = new Map(rt.items.map(i => [i.tpl_id, i]));
+    const back = h("a", { href: "#/practice" }, "‹ Practice");
+
+    // my chapters: how I did in tests, and (for chapters with generators) each concept: how I did in tests, and (for chapters with generators) each concept
     const chs = new Map();
     const ch = (subject, chapter) => { const k = `${subject}|${chapter}`; if (!chs.has(k)) chs.set(k, { subject, chapter, test: null, cc: null }); return chs.get(k); };
     for (const c of rep.chapters) ch(c.subject, c.chapter).test = c;
@@ -6968,16 +6983,8 @@ function drawPrint(view, papers, S, back) {
       rows.length ? h("div", { class: "pr-chlist" }, rows.map(chRow))
         : h("p", { class: "empty" }, "Your chapters appear here after your first results are published (for tests made from the question bank)."));
 
-    // 3. mistakes from tests
-    const mcount = k => mk.items.filter(i => i.result === k).length;
-    const topCh = [...mk.items.reduce((m, i) => m.set(i.chapter || "Not tagged", (m.get(i.chapter || "Not tagged") || 0) + 1), new Map())].sort((x, y) => y[1] - x[1]).slice(0, 3);
-    const mistakesCard = h("div", { class: "card" }, h("div", { class: "head" }, h("div", {}, h("h2", {}, "Mistakes from tests"),
-        h("p", { class: "small muted", style: "margin:2px 0 0" }, mk.items.length
-          ? `${mcount("wrong")} wrong · ${mcount("blank")} skipped${mcount("partial") ? ` · ${mcount("partial")} partly right` : ""} in ${mk.tests} test${mk.tests === 1 ? "" : "s"}. Most in ${topCh.map(([c, n]) => `${c} (${n})`).join(", ")}.`
-          : "Questions you get wrong or skip in tests are listed here, with solutions.")),
-      mk.items.length ? h("a", { class: "btn", href: "#/practice/mistakes" }, "Review mistakes ›") : null));
-
-    // 4. make my own practice test (folded away)
+    // ---- Make my own practice (Custom practice)
+    if (sub === "custom") {
     const picked = new Map(rep.weak.map(w => [`${w.subject}|${w.chapter}`, { subject: w.subject, chapter: w.chapter }]));
     const chipsBox = h("div", { class: "qchips" }), startBtn = h("button", { class: "btn gold", type: "button" }, "Start practice");
     const count = h("select", { id: "pr-count", "aria-label": "Number of questions" }, [10, 15, 20, 25].map(n => h("option", { value: n }, `${n} questions`)));
@@ -6999,24 +7006,92 @@ function drawPrint(view, papers, S, back) {
     }
     startBtn.onclick = () => startPractice([...picked.values()].filter(c => has.has(`${c.subject}|${c.chapter}`)).length ? [...picked.values()] : [], { count: +count.value, level: level.value, retry: retry.checked, mode: mode.value });
     drawPicked(); mode.onchange();
-    const ownCard = h("details", { class: "card", open: !rows.length }, h("summary", {}, h("b", {}, "Make my own practice test"), h("span", { class: "small muted" }, " · choose chapters and number of questions")),
-      h("div", { style: "display:grid;gap:12px;margin-top:12px" }, chipsBox, h("div", { class: "row filters" }, addSub, addCh),
+    const ownCard = h("div", { class: "card" }, h("h2", {}, "Choose chapters"),
+      h("div", { style: "display:grid;gap:12px" }, chipsBox, h("div", { class: "row filters" }, addSub, addCh),
         h("div", { class: "row filters" }, mode, count, level, retryBox), h("div", { class: "row" }, startBtn)));
 
-    // 5. past practice
-    const pastCard = past.length ? h("details", { class: "card", open: past.some(p => !p.submitted_at) }, h("summary", {}, h("b", {}, "Past practice"), h("span", { class: "small muted" }, ` · ${past.length}`)),
-      h("div", { class: "pr-past", style: "margin-top:10px" }, past.map(p => h("a", { class: "pr-row", href: `#/practice/${p.id}` },
+      return show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, "Custom practice"),
+        h("p", { class: "sub" }, "Pick chapters, how many questions and how you want to practise."))), ownCard);
+    }
+    // ---- every chapter, with concepts
+    if (sub === "chapters") {
+      const seen = new Set(rows.map(c => `${c.subject}|${c.chapter}`));
+      const fresh = avail.filter(a => !seen.has(`${a.subject}|${a.chapter}`)).sort((x, y) => subjRank(x.subject) - subjRank(y.subject) || x.chapter.localeCompare(y.chapter));
+      return show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, "Practice by chapter"),
+          h("p", { class: "sub" }, "Weakest first. Tap a chapter to see its concepts. Practise gives questions one at a time that adjust to your answers."))),
+        rows.length ? h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "Chapters you have started"), crLegend()), h("div", { class: "pr-chlist" }, rows.map(chRow))) : null,
+        fresh.length ? h("div", { class: "card" }, h("h2", {}, rows.length ? "Not started yet" : "Chapters"),
+          h("div", { class: "pc-grid" }, fresh.map(a => chapterTile(a.subject, a.chapter, null)))) : null,
+        !rows.length && !fresh.length ? h("div", { class: "card" }, h("p", { class: "empty" }, "No chapters to practise yet.")) : null);
+    }
+    // ---- mock tests: the institute's online tests, and a full mock from past questions
+    if (sub === "mock") {
+      const online = await onlineTestsCard();
+      const pick = h("div", { class: "pw-grid two" });
+      const make = async (exam, count, btn) => {
+        btn.disabled = true;
+        try {
+          const r = await GET("/api/my/pyq?exam=" + encodeURIComponent(exam));
+          const subs = [...new Set(r.chapters.map(c => c.subject))];
+          if (!subs.length) return toast(`No ${exam} questions are in the bank yet.`);
+          const x = await POST("/api/my/pyq", { kind: "custom", exam, chapters: subs.map(subject => ({ subject, chapter: "" })), count, types: [], mock: true });
+          location.hash = `#/pyq/${x.id}`;
+        } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+      };
+      for (const [exam, count, text] of [["JEE Main", 75, "A full JEE Main paper made from past questions, Physics, Chemistry and Maths, 3 hours."],
+        ["JEE Advanced", 54, "A full JEE Advanced-style paper from past questions, with that exam's marking."]]) {
+        const btn = h("button", { class: "btn gold", type: "button" }, "Start");
+        btn.onclick = () => make(exam, count, btn);
+        pick.append(h("div", { class: "pw-tile static" }, h("div", { class: "pw-top" }, pwIcon("mock")), h("b", {}, exam), h("p", {}, text), h("div", {}, btn)));
+      }
+      return show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, "Mock tests"),
+          h("p", { class: "sub" }, "Full tests with a timer, on the exam screen. Score and solutions right after."))),
+        online, h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Full mock test"), h("p", {}, "A new paper every time."))), pick));
+    }
+
+    // ---- the Practice home
+    const pastCard = past.length ? h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Recent practice"))),
+      h("div", { class: "card pr-past" }, past.slice(0, 8).map(p => h("a", { class: "pr-row", href: `#/practice/${p.id}` },
         h("div", { class: "pr-row-t" }, h("b", {}, p.kind === "retry" ? "Retry with new numbers" : p.title, p.kind === "adaptive" ? h("span", { class: "pill gold", style: "margin-left:6px" }, "Adaptive") : null),
           h("span", { class: "small muted" }, `${new Date(p.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })} · ${p.kind === "adaptive" && !p.submitted_at ? `${p.answered} of ${p.target} answered` : `${p.count} questions`}`)),
         p.submitted_at ? h("span", { class: "pr-score" }, h("b", {}, `${p.score} / ${p.max}`), h("span", { class: "small muted" }, `${p.n_right} right · ${p.n_wrong} wrong`)) : h("span", { class: "pill warn" }, "Continue"),
         h("span", { class: "rr-go", "aria-hidden": "true" }, "›"))))) : null;
 
-    const pyqCard = h("a", { class: "card pr-pyq", href: "#/pyq" },
-      h("div", {}, h("h2", {}, "Past papers (PYQ)"), h("p", { class: "small muted", style: "margin:2px 0 0" }, "Write a whole JEE paper as it was set, with the real timer, or make a paper from many past papers. Score and solutions right after.")),
-      h("span", { class: "btn gold" }, "Open ›"));
-    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Practice"),
-        h("p", { class: "sub" }, "Retry what you got wrong, master each chapter and review your test mistakes, all in one place."))),
-      todayCard, pyqCard, chaptersCard, mistakesCard, ownCard, pastCard);
+    function chapterTile(subject, chapter, c) {
+      const pc = c ? score(c) : null;
+      return h("div", { class: "pc-tile" + (pc == null ? "" : pc < 40 ? " low" : pc < 60 ? " mid" : " good") },
+        h("div", { class: "pc-t" }, h("b", {}, chapter),
+          pc == null ? h("span", { class: "small muted" }, `${capS(subject)} · Not started`)
+            : h("div", { class: "pc-pc" }, h("div", { class: "meter" }, h("i", { style: `width:${Math.max(3, pc)}%` })), h("span", { class: "small" }, `${pc}% ${c.cc ? "ready" : "right"}`))),
+        practiseBtn(subject, chapter, "btn small ghost"));
+    }
+    // chapters for the home: the weakest ones you have started, then ones you can start
+    const started = new Map(rows.map(c => [`${c.subject}|${c.chapter}`, c]));
+    const all = [...rows.filter(c => has.has(`${c.subject}|${c.chapter}`)),
+      ...avail.filter(a => !started.has(`${a.subject}|${a.chapter}`)).sort((x, y) => subjRank(x.subject) - subjRank(y.subject) || x.chapter.localeCompare(y.chapter))];
+    const subjects = [...new Set(all.map(c => c.subject))].sort((x, y) => subjRank(x) - subjRank(y));
+    let subj = ""; try { subj = localStorage.getItem("tp-pr-subj") || ""; } catch (e) { /* default */ }
+    if (!subjects.includes(subj)) subj = subjects[0] || "";
+    const seg = h("div", { class: "seg", role: "group", "aria-label": "Subject" }), grid = h("div", { class: "pc-grid" });
+    const drawChapters = () => {
+      seg.replaceChildren(...subjects.map(x => h("button", { type: "button", class: x === subj ? "on" : "", "aria-pressed": String(x === subj),
+        onclick: () => { subj = x; try { localStorage.setItem("tp-pr-subj", x); } catch (e) { /* not kept */ } drawChapters(); } }, capS(x))));
+      const list = all.filter(c => c.subject === subj).slice(0, 6);
+      show(grid, ...(list.length ? list.map(c => chapterTile(c.subject, c.chapter, started.get(`${c.subject}|${c.chapter}`))) : [h("p", { class: "empty" }, "No chapters to practise yet.")]));
+    };
+    drawChapters();
+    const mkDue = rt.due ? `${rt.due} to retry` : null;
+    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Practice"), h("p", { class: "sub" }, "Practise a little every day. Your weak spots come back until you have mastered them."))),
+      rt.due ? retryCard(rt) : null,
+      h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Ways to practise"), h("p", {}, "Choose what you want to solve."))),
+        h("div", { class: "pw-grid" },
+          pwTile("mistakes", "#/practice/mistakes", "My mistakes", "Solve the questions you got wrong again.", mkDue),
+          pwTile("pyq", "#/pyq", "PYQ papers", "Solve papers from previous years."),
+          pwTile("mock", "#/practice/mock", "Mock tests", "Take a full test with a timer."),
+          pwTile("custom", "#/practice/custom", "Custom practice", "Make your own set from any chapter."))),
+      h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Practice by chapter")), h("a", { class: "pw-all", href: "#/practice/chapters" }, "See all ›")),
+        subjects.length > 1 ? seg : null, grid),
+      pastCard);
   }, ["student"]);
   // ================================================================ PYQ tests: a whole past paper, or a paper made from many past papers
   const pyqWhen = t => new Date(t).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
@@ -7308,7 +7383,8 @@ function drawPrint(view, papers, S, back) {
     fCh.onchange = () => { syncLists(fCh.value, ""); draw(); };
     fTp.onchange = draw;
     syncLists(pref.ch || "", pref.tp || "");
-    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/practice" }, "‹ Practice"), h("h1", {}, "Mistakes from tests"), h("p", { class: "sub" }, "Every question you got wrong or skipped, in all your tests so far. Tap one to try it again and see the solution."))),
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/practice" }, "‹ Practice"), h("h1", {}, "My mistakes"), h("p", { class: "sub" }, "Every question you got wrong or skipped, in all your tests so far. Tap one to try it again and see the solution."))),
+      retryCard(await GET("/api/my/retries").catch(() => ({ items: [], due: 0, later: 0, cleared: 0 }))),
       tiles,
       h("div", { class: "card" }, h("div", { class: "row filters" }, fType, fSub, fCh, fTp, fTest, fSort,
         h("label", { class: "imp-check" }, fHide, h("span", {}, "Hide the answer until I tap Show")))),

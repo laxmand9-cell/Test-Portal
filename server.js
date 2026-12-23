@@ -3421,7 +3421,8 @@ app.post("/api/my/pyq", auth, wrap(async req => {
   });
   const perQ = exam === "JEE Main" ? 2.4 : 180 / 54, duration = Math.max(10, Math.round((qs.length * perQ) / 5) * 5);
   const names = [...new Set(chosen.map(c => c.chapter || `${c.subject[0] + c.subject.slice(1).toLowerCase()} (all chapters)`))];
-  const title = `${exam} PYQs · ${names.length === 1 ? names[0] : `${names[0]} + ${names.length - 1} more`}`;
+  // a full mock (every subject, whole syllabus) is named as one
+  const title = b.mock ? `${exam} mock test` : `${exam} PYQs · ${names.length === 1 ? names[0] : `${names[0]} + ${names.length - 1} more`}`;
   const id = await insert(`INSERT INTO self_tests (student_id, kind, title, exam, layout, qmap, duration, created_at) VALUES (?,?,?,?,?,?,?,?)`,
     req.user.id, "custom", title.slice(0, 160), exam, JSON.stringify({ id: "SELF", title: title.slice(0, 160), sections }), JSON.stringify(qmap), duration, now);
   return { id, questions: qs.length, duration };

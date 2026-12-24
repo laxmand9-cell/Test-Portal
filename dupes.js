@@ -51,17 +51,25 @@ function bagShare(A, C) {
   return same;
 }
 
+// a question that belongs to a paragraph (comprehension): linked to one, marked as one, or with the paragraph typed in its text
+const PARA_START = /^\s*(?:<[^>]+>\s*)*(?:paragraph|passage|comprehension)\b/i;
+function isParagraphQ(r) {
+  return r.passage_id != null || String(r.qstyle || "").toLowerCase() === "paragraph" || PARA_START.test(String(r.text || ""));
+}
+
 async function findDuplicates(db, minPct) {
   const pct = Math.round(Math.min(100, Math.max(50, Number(minPct) || 80)));
   const min = pct / 100 - 1e-9;
   const dict = new Map(), subjNo = new Map();
   const qid = [], subj = [], words = [];
-  let pictures = 0, last = 0;
+  let pictures = 0, paragraphs = 0, last = 0;
   // 1. read the bank a page at a time; keep each question only as numbered words
   for (;;) {
-    const rows = await db.qa("SELECT id, text, options, subject FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL AND id > ? ORDER BY id LIMIT " + PAGE, last);
+    const rows = await db.qa("SELECT id, text, options, subject, passage_id, qstyle FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL AND id > ? ORDER BY id LIMIT " + PAGE, last);
     if (!rows.length) break;
     for (const r of rows) {
+      // paragraph questions are left out: questions on one paragraph are short and alike by design
+      if (isParagraphQ(r)) { paragraphs++; continue; }
       const w = qWords(r.text, r.options);
       if (!w.some(x => x !== "fig")) { pictures++; continue; }
       const n = Math.min(w.length, MAX_WORDS), arr = new Int32Array(n);
@@ -141,7 +149,7 @@ async function findDuplicates(db, minPct) {
     out.push({ similarity: Math.max(...match.slice(1).map(x => x.pct)), ids: order.map(i => qid[i]), match });
   }
   out.sort((a, b) => b.similarity - a.similarity || b.ids.length - a.ids.length);
-  return { groups: out.slice(0, 300), total: out.length, checked: N, pictures, min: pct };
+  return { groups: out.slice(0, 300), total: out.length, checked: N, pictures, paragraphs, min: pct };
 }
 
 // one search at a time: a second press waits for the first instead of doubling the memory used

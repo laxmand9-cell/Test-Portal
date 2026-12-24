@@ -1645,8 +1645,9 @@
       if (me !== run) return;
       goBtn.disabled = slider.disabled = false;
       const skipped = r.pictures ? ` ${r.pictures} question${r.pictures === 1 ? " that is" : "s that are"} only a picture can't be compared and ${r.pictures === 1 ? "is" : "are"} left out.` : "";
+      const paraSkip = r.paragraphs ? ` ${r.paragraphs} paragraph question${r.paragraphs === 1 ? " is" : "s are"} left out.` : "";
       info.textContent = (r.total ? `${r.total} group${r.total === 1 ? "" : "s"} of questions that match ${r.min}% or more, among ${r.checked} in the bank. Keep one in each group and delete the others. (NTA sometimes repeats a question in a later year; those are real repeats you may want to keep.)`
-        : `No questions match ${r.min}% or more among ${r.checked} in the bank.${r.min > 50 ? " Lower the match % to look wider." : ""}`) + skipped;
+        : `No questions match ${r.min}% or more among ${r.checked} in the bank.${r.min > 50 ? " Lower the match % to look wider." : ""}`) + skipped + paraSkip;
       show(list); shown = 0;
       if (r.groups.length) await drawGroups(r, 0, 30);
     }

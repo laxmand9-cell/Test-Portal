@@ -1404,7 +1404,7 @@
       if (paperMode() && !V.ppaper) return loadPapers();
       const n = +size.value, jee = V.bank !== "portal";
       const p = params();
-      p.set("limit", n); p.set("offset", page * n); p.set("full", "1"); p.set("gens", "1");
+      p.set("limit", n); p.set("offset", page * n); p.set("full", "1");
       const [r] = await Promise.all([GET("/api/questions?" + p), loadSyl().catch(() => null)]), F = r.facets;
       if (r.gens && r.gens.rows.length) await need("tpl").catch(() => { r.gens = null; });
       void jee; return drawLoaded(r, F, n, keepPage);
@@ -1469,7 +1469,7 @@
         h("button", { type: "button", role: "tab", class: "gen-tab", onclick: () => (location.hash = "#/templates") }, h("b", {}, "Question generator"), h("span", {}, "New numbers every time")));
       const jee = V.bank !== "portal", pc = F.pyq_counts || {};
       pyqBox.hidden = !jee;
-      pyqBox.replaceChildren(...[["1", "PYQ", pc.pyq], ["0", "Non-PYQ", pc.practice], ["", "All", (pc.pyq || 0) + (pc.practice || 0)]].map(([v, t, c]) =>
+      pyqBox.replaceChildren(...[["1", "PYQ", pc.pyq], ["0", "Non-PYQ", pc.practice], ...(pc.gen != null ? [["gen", "Generators", pc.gen]] : []), ["", "All questions", (pc.pyq || 0) + (pc.practice || 0)]].map(([v, t, c]) =>
         h("button", { type: "button", class: V.pyq === v ? "on" : "", "aria-pressed": String(V.pyq === v), onclick: () => pick("pyq", v) }, t, h("small", {}, ` ${c || 0}`))));
       drawViewSeg(F);
     }
@@ -1501,14 +1501,12 @@
       ids.length = 0; ids.push(...r.rows.map(x => x.id));
       count.textContent = matching ? `${matching} question${matching === 1 ? "" : "s"} · showing ${page * n + 1}–${page * n + r.rows.length}` : "";
       const emptyMsg = !((F.banks || {})[V.bank]) ? (V.bank === "neet" ? "No NEET questions yet: Physics and Chemistry questions with the NEET tag, and Botany and Zoology questions, show here." : V.bank === "eapcet" ? "The EAPCET bank is empty for now." : V.bank === "portal" ? "No questions here yet. Questions from papers you import (a test's Questions tab → Import from PDF) and questions you add yourself appear here." : "This bank is empty.") : "No questions match these filters.";
-      // generators first: each is one entry that makes new numbers every time it is used
-      const G = r.gens && r.gens.rows.length ? r.gens : null;
-      const genPart = G ? h("section", { class: "gen-list" }, h("h3", { class: "small", style: "margin:0" }, `${G.total} question generator${G.total === 1 ? "" : "s"} here`,
-          h("span", { class: "muted", style: "font-weight:400" }, " · one entry each, with new numbers every time a paper or a practice uses it"), G.total > G.rows.length ? h("span", { class: "muted", style: "font-weight:400" }, ` · first ${G.rows.length} shown, all on the `) : null,
-          G.total > G.rows.length ? h("a", { href: "#/templates" }, "Question generator page") : null),
-        G.rows.map(t => genCard(t))) : null;
-      if (G) count.textContent += `${count.textContent ? " · " : ""}${G.total} generator${G.total === 1 ? "" : "s"}`;
-      show(list, genPart, ...(r.rows.length ? r.rows.map((x, i) => questionCard(x, pm && x.pqno ? x.pqno : page * n + i + 1, ids, null, r.rows[i - 1])) : G ? [] : [h("p", { class: "empty" }, emptyMsg)]));
+      // the Generators filter: generators page by page (each makes new numbers every time a paper or a practice uses it)
+      if (r.gen_mode) {
+        const G = r.gens || { rows: [] };
+        count.textContent = matching ? `${matching} generator${matching === 1 ? "" : "s"} · showing ${page * n + 1}–${page * n + G.rows.length} · new numbers every time one is used` : "";
+        show(list, ...(G.rows.length ? G.rows.map(t => genCard(t)) : [h("p", { class: "empty" }, "No generators match. Make or upload them on the Question generator page.")]));
+      } else show(list, ...(r.rows.length ? r.rows.map((x, i) => questionCard(x, pm && x.pqno ? x.pqno : page * n + i + 1, ids, null, r.rows[i - 1])) : [h("p", { class: "empty" }, emptyMsg)]));
       drawPager(pager); drawPager(pagerTop);
       if (keepPage === true) list.scrollIntoView({ block: "start", behavior: "smooth" });
     }

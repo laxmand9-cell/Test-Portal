@@ -748,6 +748,32 @@ async function bankCounts() {
 }
 // generators shown in the question bank: each one is ONE entry (it makes new numbers every time it is used).
 // They sit in the JEE Main bank (and under JEE Advanced when level 4 or 5); never with past-year papers.
+function genWhere(qy) {
+  const where = ["COALESCE(hidden,0)=0"], args = [];
+  const many = (k, col = k) => { const vals = String(qy[k] || "").split("|").map(v => v.trim()).filter(Boolean).slice(0, 200);
+    if (vals.length) { where.push(`${col} IN (${vals.map(() => "?").join(",")})`); args.push(...vals.map(v => (col.startsWith("lower(") ? str(v, 120).toLowerCase() : str(v, 120)))); } };
+  many("subject", "lower(subject)"); many("chapter"); many("topic"); many("qtype"); many("difficulty");
+  if (qy.bank === "adv") where.push("difficulty IN ('L4','L5')");
+  if (qy.q) { where.push("(title LIKE ? OR topic LIKE ? OR chapter LIKE ? OR spec LIKE ?)"); const l = `%${str(qy.q, 60)}%`; args.push(l, l, l, l); }
+  return { where, args };
+}
+// the bank's "Generators" filter: generators page by page, and filter lists made from generators
+async function bankGenPage(qy, limit, offset) {
+  const { where, args } = genWhere(qy), W = where.join(" AND ");
+  const total = Number((await q1(`SELECT COUNT(*) AS n FROM templates WHERE ${W}`, ...args)).n);
+  const rows = total ? await qa(`SELECT id, title, subject, chapter, topic, qtype, difficulty, spec, image FROM templates WHERE ${W} ORDER BY subject, chapter, topic, title, id LIMIT ${limit} OFFSET ${offset}`, ...args) : [];
+  // lists: by subject and chapter within the bank only (not narrowed by the chosen chapter)
+  const bw = ["COALESCE(hidden,0)=0"]; if (qy.bank === "adv") bw.push("difficulty IN ('L4','L5')");
+  const B = bw.join(" AND ");
+  const chapters = (await qa(`SELECT subject, chapter, COUNT(*) AS n FROM templates WHERE ${B} AND COALESCE(chapter,'')<>'' GROUP BY subject, chapter`)).map(r => ({ subject: r.subject, chapter: r.chapter, n: Number(r.n) }));
+  const topics = (await qa(`SELECT subject, chapter, topic, COUNT(*) AS n FROM templates WHERE ${B} AND COALESCE(topic,'')<>'' GROUP BY subject, chapter, topic`)).map(r => ({ subject: r.subject, chapter: r.chapter, topic: r.topic, n: Number(r.n) }));
+  const subject_counts = Object.fromEntries((await qa(`SELECT subject, COUNT(*) AS n FROM templates WHERE ${B} GROUP BY subject`)).map(r => [r.subject, Number(r.n)]));
+  return { total, rows: rows.map(r => Object.assign(tplOut(r), { difficulty: levelOf(r.difficulty) })), chapters, topics, subject_counts };
+}
+async function bankGenCount(bank) {
+  if (!["", "main", "adv"].includes(bank || "")) return 0;
+  return Number((await q1(`SELECT COUNT(*) AS n FROM templates WHERE COALESCE(hidden,0)=0${bank === "adv" ? " AND difficulty IN ('L4','L5')" : ""}`)).n);
+}
 async function bankGenerators(qy) {
   const bank = qy.bank || "";
   if (!["", "main", "adv"].includes(bank) || qy.pyq === "1" || qy.paper || qy.pyqpaper || qy.papers || qy.exam || qy.year || qy.ids || qy.tpl || qy.qstyle || qy.chapter === "__none" || qy.hidden === "1") return null;
@@ -762,6 +788,8 @@ async function bankGenerators(qy) {
   return { total, rows: rows.map(r => Object.assign(tplOut(r), { difficulty: levelOf(r.difficulty) })) };
 }
 app.get("/api/questions", auth, admin, wrap(async req => {
+  const genMode = req.query.pyq === "gen";
+  if (genMode) req.query = Object.assign({}, req.query, { pyq: "" });
   const { w, args } = questionFilter(req.query);
   const full = req.query.full === "1";
   const limit = Math.min(Math.max(1, Number(req.query.limit) || 100), full ? 50 : 300), offset = Math.max(0, Number(req.query.offset) || 0);
@@ -791,6 +819,12 @@ app.get("/api/questions", auth, admin, wrap(async req => {
                    exam_counts: Object.fromEntries((await qa(`SELECT exam, COUNT(*) AS n FROM questions WHERE ${BX} AND exam != '' GROUP BY exam`, ...bxa)).map(r => [r.exam, Number(r.n)])),
                    pyq_counts: bkw ? await q1(`SELECT SUM(CASE WHEN year IS NOT NULL OR COALESCE(exam,'') != '' THEN 1 ELSE 0 END) AS pyq,
                      SUM(CASE WHEN year IS NULL AND COALESCE(exam,'') = '' THEN 1 ELSE 0 END) AS practice FROM questions WHERE ${bkw.w} AND COALESCE(hidden,0)=0 AND tpl_id IS NULL`, ...bkw.a) : null };
+  if (["main", "adv"].includes(req.query.bank) && facets.pyq_counts) facets.pyq_counts.gen = await bankGenCount(req.query.bank);
+  if (genMode) {
+    const G = await bankGenPage(req.query, limit, offset);
+    Object.assign(facets, { chapters: G.chapters, topics: G.topics, subject_counts: G.subject_counts, untagged: [] });
+    return { rows: [], facets, gens: { total: G.total, rows: G.rows }, offset, limit, matching: G.total, gen_mode: true, total: 0 };
+  }
   const gens = req.query.gens === "1" && offset === 0 ? await bankGenerators(req.query) : null;
   return { rows, facets, gens, offset, limit, matching: (await q1(`SELECT COUNT(*) AS n FROM questions WHERE ${w}`, ...args)).n, total: (await q1("SELECT COUNT(*) AS n FROM questions WHERE COALESCE(hidden,0)<>2")).n };   // not counting questions a bank clear kept only for old tests
 }));

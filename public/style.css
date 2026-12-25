@@ -1568,3 +1568,6 @@ a.pt-tile:hover { border-color: color-mix(in srgb, var(--navy) 35%, var(--line))
 .pt-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); gap: 10px; align-items: center }
 .pt-fields select { width: 100% } .pt-fields .pyq-yr select { width: auto; flex: 1 }
 .pt-tile .pill { white-space: nowrap; flex: none }
+.pt-opts { display: flex; flex-wrap: wrap; gap: 10px; align-items: center }
+.pt-opts select, .pt-own .pt-fields select { width: auto; max-width: 100% }
+.pt-own .pt-fields { display: flex; flex-wrap: wrap; gap: 10px }

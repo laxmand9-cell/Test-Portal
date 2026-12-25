@@ -7099,17 +7099,41 @@ function drawPrint(view, papers, S, back) {
   const pyqWhen = t => new Date(t).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
   const pyqStatus = m => m.status === "submitted" ? h("span", { class: "pr-score" }, h("b", {}, `${m.score} / ${m.max}`), h("span", { class: "small muted" }, pyqWhen(m.submitted_at)))
     : m.status === "in_progress" ? h("span", { class: "pill warn" }, "Continue") : h("span", { class: "pill" }, "Not started");
-  route(/^\/pyq$/, async view => {
-    let exam = "JEE Main"; try { exam = localStorage.getItem("tp-pyq-exam") || exam; } catch (e) { /* default */ }
-    const seg = h("div", { class: "seg", role: "group", "aria-label": "Exam" }), body = h("div", { style: "display:grid;gap:26px" });
-    async function load() {
-      seg.replaceChildren(...["JEE Main", "JEE Advanced"].map(x => h("button", { type: "button", class: exam === x ? "on" : "", "aria-pressed": String(exam === x),
-        onclick: () => { exam = x; try { localStorage.setItem("tp-pyq-exam", x); } catch (e) { /* not kept */ } load(); } }, x)));
-      show(body, h("div", { class: "card" }, h("p", { class: "muted" }, "Loading…")));
-      const r = await GET("/api/my/pyq?exam=" + encodeURIComponent(exam));
-      const go = async b => { try { const x = await POST("/api/my/pyq", b); location.hash = `#/pyq/${x.id}`; } catch (e) { toast(e.message); } };
+  // ---- PYQ: choose the exam, then past papers or make your own test
+  const PYQ_EX = { main: "JEE Main", adv: "JEE Advanced" };
+  const capW = x => (x ? x[0].toUpperCase() + x.slice(1).toLowerCase() : "");
+  const pyqGo = async (b, btn) => { if (btn) btn.disabled = true;
+    try { const x = await POST("/api/my/pyq", b); location.hash = `#/pyq/${x.id}`; } catch (e) { toast(e.message); } finally { if (btn) btn.disabled = false; } };
+  // my PYQ tests for one exam, as tiles
+  const pyqMine = (mine, exam) => { const L = mine.filter(m => m.exam === exam); return L.length ? h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "My PYQ tests"))),
+    h("div", { class: "pt-grid" }, L.slice(0, 12).map(m => h("a", { class: "pt-tile mine", href: `#/pyq/${m.id}` },
+      h("div", { class: "pw-top" }, h("span", { class: "pt-k" }, new Date(m.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", ...(new Date(m.created_at).getFullYear() === new Date().getFullYear() ? {} : { year: "2-digit" }) })),
+        m.status === "submitted" ? h("span", { class: "pt-best" }, h("b", {}, `${m.score}/${m.max}`), h("span", {}, "score")) : h("span", { class: "pill warn" }, m.status === "in_progress" ? "In progress" : "Not started")),
+      h("b", { class: "pt-t" }, m.title), h("span", { class: "pt-m" }, `${m.questions} questions · ${m.duration} min`))))) : null; };
 
-      // 1. a whole paper: year chips, then one tile per paper
+  route(/^\/pyq$/, async view => {
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/practice" }, "‹ Practice"), h("h1", {}, "Past papers (PYQ)"),
+        h("p", { class: "sub" }, "Questions from real JEE papers, on the same screen as the exam. Score and solutions right after you submit."))),
+      h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Choose your exam"))),
+        h("div", { class: "pw-grid two" },
+          pwTile("pyq", "#/pyq/main", "JEE Main", "Past papers and tests from JEE Main. +4 / −1 marking."),
+          pwTile("mock", "#/pyq/adv", "JEE Advanced", "Past papers and tests from JEE Advanced, with each year's marking."))));
+  }, ["student"]);
+
+  route(/^\/pyq\/(main|adv)(?:\/(papers|own))?$/, async (view, ek, sub) => {
+    const exam = PYQ_EX[ek], r = await GET("/api/my/pyq?exam=" + encodeURIComponent(exam));
+    const back = sub ? h("a", { href: `#/pyq/${ek}` }, `‹ ${exam}`) : h("a", { href: "#/pyq" }, "‹ Past papers");
+    // ---- the exam: past papers or make your own test
+    if (!sub) {
+      const nP = r.papers.filter(p => p.ready).length;
+      return show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, exam), h("p", { class: "sub" }, "Write a real past paper, or make your own test from past questions."))),
+        h("div", { class: "pw-grid two" },
+          pwTile("pyq", `#/pyq/${ek}/papers`, "Past papers", nP ? "Full slots exactly as they were set, with a 3-hour timer." : "No full papers are ready yet."),
+          pwTile("custom", `#/pyq/${ek}/own`, "Make your own test", "All three subjects together, or one chapter at a time.")),
+        pyqMine(r.mine, exam));
+    }
+    // ---- past papers: year chips, a tile per paper
+    if (sub === "papers") {
       const years = [...new Set(r.papers.map(p => p.year))];
       let year = years[0];
       const yrChips = h("div", { class: "pyq-chips", role: "group", "aria-label": "Year" }), grid = h("div", { class: "pt-grid" });
@@ -7119,62 +7143,53 @@ function drawPrint(view, papers, S, back) {
         h("span", { class: "pt-k" }, `${exam} ${p.year}`), h("b", { class: "pt-t" }, p.paper),
         h("span", { class: "pt-m" }, p.ready ? `3 hours · ${p.n} questions${p.tries ? ` · written ${p.tries}×` : ""}` : p.why),
         !p.ready ? null : p.open ? h("a", { class: "btn gold pt-go", href: `#/pyq/${p.open}` }, "Continue")
-          : h("button", { class: "btn pt-go" + (p.tries ? " ghost" : " gold"), type: "button", onclick: e => { e.currentTarget.disabled = true; const t = e.currentTarget; go({ kind: "paper", paper: p.key }).finally(() => (t.disabled = false)); } }, p.tries ? "Write again" : "Start"));
+          : h("button", { class: "btn pt-go" + (p.tries ? " ghost" : " gold"), type: "button", onclick: e => pyqGo({ kind: "paper", paper: p.key }, e.currentTarget) }, p.tries ? "Write again" : "Start"));
       const drawYear = () => {
         yrChips.replaceChildren(...years.map(y => h("button", { type: "button", class: "pyq-chip" + (y === year ? " on" : ""), "aria-pressed": String(y === year), onclick: () => { year = y; drawYear(); } }, String(y))));
         show(grid, ...r.papers.filter(p => p.year === year).map(paperTile));
       };
       if (years.length) drawYear();
-      const fullCard = h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Full papers"),
-          h("p", {}, `One slot exactly as it was set: same questions, same order, ${exam === "JEE Main" ? "+4 / −1" : "that year's"} marking, 3-hour timer.`))),
-        r.papers.length ? h("div", { style: "display:grid;gap:12px" }, yrChips, grid) : h("div", { class: "card" }, h("p", { class: "empty" }, `No ${exam} papers are in the bank yet.`)));
-
-      // 2. a paper made from many past papers
-      const subs = [...new Set(r.chapters.map(c => c.subject))], cap = x => x[0] + x.slice(1).toLowerCase();
-      const picked = new Map(), chips = h("div", { class: "qchips" });
-      const sub = h("select", { id: "pyq-sub", "aria-label": "Subject" }, subs.map(x => h("option", { value: x }, cap(x))));
-      const ch = h("select", { id: "pyq-ch", "aria-label": "Chapter to add" });
-      const fillCh = () => ch.replaceChildren(h("option", { value: "" }, "Add a chapter…"), h("option", { value: "*" }, `All ${cap(sub.value || "")} chapters`),
-        ...r.chapters.filter(c => c.subject === sub.value).map(c => h("option", { value: c.chapter }, c.chapter)));
-      sub.onchange = fillCh; if (subs.length) fillCh();
-      const yrs = r.chapters.length ? [Math.min(...r.chapters.map(c => c.y0)), Math.max(...r.chapters.map(c => c.y1))] : [0, 0];
-      const yrOpts = v => { const out = []; for (let y = yrs[1]; y >= yrs[0]; y--) out.push(h("option", { value: y, selected: y === v }, y)); return out; };
-      const from = h("select", { id: "pyq-from", "aria-label": "From year" }, yrOpts(yrs[0])), to = h("select", { id: "pyq-to", "aria-label": "To year" }, yrOpts(yrs[1]));
-      const count = h("select", { id: "pyq-count", "aria-label": "Number of questions" }, [15, 20, 25, 30, 45, 60, 75, 90].map(n => h("option", { value: n, selected: n === 30 }, `${n} questions`)));
-      const kinds = h("select", { id: "pyq-kinds", "aria-label": "Kinds of questions" }, [["", "All kinds of questions"], ["single", "Only single correct"], ...(exam === "JEE Advanced" ? [["multi", "Only one or more correct"]] : []), ["integer", "Only numerical"]]
-        .map(([v, t]) => h("option", { value: v }, t)));
-      const make = h("button", { class: "btn gold", type: "button" }, "Make my paper");
-      const drawChips = () => { show(chips, ...(picked.size ? [...picked].map(([k, c]) => h("span", { class: "chip pr-chip" }, c.chapter || `All ${cap(c.subject)}`, c.chapter ? h("span", { class: "muted small" }, ` · ${cap(c.subject)}`) : null,
-          h("button", { type: "button", "aria-label": `Remove ${c.chapter || c.subject}`, onclick: () => { picked.delete(k); drawChips(); } }, "✕")))
-        : [h("span", { class: "small muted" }, "No chapters chosen yet. Add whole subjects or chapters below.")])); make.disabled = !picked.size; };
-      ch.onchange = () => { if (!ch.value) return; const c = ch.value === "*" ? { subject: sub.value, chapter: "" } : { subject: sub.value, chapter: ch.value };
-        // a whole subject replaces its chapters; a chapter replaces its whole subject
-        if (!c.chapter) { for (const k of [...picked.keys()]) if (k.startsWith(c.subject + "|")) picked.delete(k); }
-        else picked.delete(`${c.subject}|`);
-        picked.set(`${c.subject}|${c.chapter}`, c); ch.value = ""; drawChips(); };
-      make.onclick = () => { make.disabled = true;
-        go({ kind: "custom", exam, chapters: [...picked.values()], from: Math.min(+from.value, +to.value), to: Math.max(+from.value, +to.value), count: +count.value, types: kinds.value ? [kinds.value] : [] })
-          .finally(() => (make.disabled = !picked.size)); };
-      drawChips();
-      const ownCard = h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Make your own paper"),
-          h("p", {}, "Past questions from the chapters and years you choose. A paragraph's questions stay together."))),
-        h("div", { class: "pt-own" }, h("div", { class: "pt-own-h" }, pwIcon("custom"), h("div", {}, h("b", {}, "Mix past papers"), h("span", { class: "pt-m" }, "Questions you have already had come last."))),
-          r.chapters.length ? h("div", { style: "display:grid;gap:12px" }, chips, h("div", { class: "pt-fields" }, sub, ch),
-            h("div", { class: "pt-fields" }, h("label", { class: "pyq-yr small" }, "From ", from), h("label", { class: "pyq-yr small" }, "to ", to), count, kinds), h("div", {}, make))
-            : h("p", { class: "empty" }, `No ${exam} past-paper questions with answers are in the bank yet.`)));
-
-      // 3. my PYQ tests
-      const mine = r.mine.filter(m => m.exam === exam);
-      const mineCard = mine.length ? h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "My PYQ tests"))),
-        h("div", { class: "pt-grid" }, mine.slice(0, 12).map(m => h("a", { class: "pt-tile mine", href: `#/pyq/${m.id}` },
-          h("div", { class: "pw-top" }, h("span", { class: "pt-k" }, new Date(m.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", ...(new Date(m.created_at).getFullYear() === new Date().getFullYear() ? {} : { year: "2-digit" }) })), m.status === "submitted" ? h("span", { class: "pt-best" }, h("b", {}, `${m.score}/${m.max}`), h("span", {}, "score"))
-            : h("span", { class: "pill warn" }, m.status === "in_progress" ? "In progress" : "Not started")),
-          h("b", { class: "pt-t" }, m.title), h("span", { class: "pt-m" }, `${m.questions} questions · ${m.duration} min`))))) : null;
-      show(body, fullCard, ownCard, mineCard);
+      return show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, "Past papers"),
+          h("p", { class: "sub" }, `${exam}: one slot exactly as it was set. Same questions, same order, ${ek === "main" ? "+4 / −1" : "that year's"} marking, 3-hour timer.`))),
+        years.length ? h("div", { style: "display:grid;gap:14px" }, yrChips, grid) : h("div", { class: "card" }, h("p", { class: "empty" }, `No ${exam} papers are in the bank yet.`)));
     }
-    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/practice" }, "‹ Practice"), h("h1", {}, "Past papers (PYQ)"),
-        h("p", { class: "sub" }, "Write past JEE papers on the same screen as the real exam. Your score and the solutions come right after you submit."))), h("div", { class: "pt-seg" }, seg), body);
-    await load();
+    // ---- make your own test: all three subjects, or one chapter
+    if (!r.chapters.length) return show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, "Make your own test"))),
+      h("div", { class: "card" }, h("p", { class: "empty" }, `No ${exam} past-paper questions with answers are in the bank yet.`)));
+    const subs = [...new Set(r.chapters.map(c => c.subject))].sort((x, y) => subjRank(x) - subjRank(y));
+    const yrs = [Math.min(...r.chapters.map(c => c.y0)), Math.max(...r.chapters.map(c => c.y1))];
+    const yrOpts = v => { const out = []; for (let y = yrs[1]; y >= yrs[0]; y--) out.push(h("option", { value: y, selected: y === v }, y)); return out; };
+    const from = h("select", { id: "pyq-from", "aria-label": "From year" }, yrOpts(yrs[0])), to = h("select", { id: "pyq-to", "aria-label": "To year" }, yrOpts(yrs[1]));
+    const kinds = h("select", { id: "pyq-kinds", "aria-label": "Kinds of questions" }, [["", "All kinds of questions"], ["single", "Only single correct"], ...(ek === "adv" ? [["multi", "Only one or more correct"]] : []), ["integer", "Only numerical"]]
+      .map(([v, t]) => h("option", { value: v }, t)));
+    const ask = (chapters, count, btn, mock) => pyqGo({ kind: "custom", exam, chapters, from: Math.min(+from.value, +to.value), to: Math.max(+from.value, +to.value), count, types: kinds.value ? [kinds.value] : [], mock: !!mock }, btn);
+    // all three subjects
+    const fullN = ek === "main" ? 75 : 54;
+    const allCount = h("select", { id: "pyq-all-count", "aria-label": "Number of questions" }, [30, 45, 60, fullN, 90].filter((x, i, a) => a.indexOf(x) === i).sort((a, b) => a - b)
+      .map(n => h("option", { value: n, selected: n === fullN }, n === fullN ? `${n} questions (full paper)` : `${n} questions`)));
+    const allBtn = h("button", { class: "btn gold pt-go", type: "button" }, "Start test");
+    allBtn.onclick = () => ask(subs.map(subject => ({ subject, chapter: "" })), +allCount.value, allBtn, true);
+    const allCard = h("div", { class: "pt-own" }, h("div", { class: "pt-own-h" }, pwIcon("mock"), h("div", {}, h("b", {}, subs.map(capW).join(" + ")), h("span", { class: "pt-m" }, "All chapters of every subject, sections in exam order."))),
+      h("div", { class: "pt-fields" }, allCount), allBtn);
+    // one chapter (or one whole subject)
+    let subj = subs[0];
+    const seg = h("div", { class: "seg", role: "group", "aria-label": "Subject" }), grid = h("div", { class: "pc-grid" });
+    const chCount = h("select", { id: "pyq-ch-count", "aria-label": "Questions per chapter test" }, [10, 15, 20, 25, 30].map(n => h("option", { value: n, selected: n === 20 }, `${n} questions`)));
+    const chTile = (c, label) => { const btn = h("button", { class: "btn small gold", type: "button" }, "Start");
+      btn.onclick = () => ask([{ subject: c.subject, chapter: c.chapter }], +chCount.value, btn);
+      return h("div", { class: "pc-tile" }, h("div", { class: "pc-t" }, h("b", {}, label || c.chapter), h("span", { class: "small muted" }, `${capW(c.subject)} · ${c.y0 === c.y1 ? c.y0 : `${c.y0}–${c.y1}`}`)), btn); };
+    const drawSub = () => {
+      seg.replaceChildren(...subs.map(x => h("button", { type: "button", class: x === subj ? "on" : "", "aria-pressed": String(x === subj), onclick: () => { subj = x; drawSub(); } }, capW(x))));
+      const L = r.chapters.filter(c => c.subject === subj).sort((x, y) => x.chapter.localeCompare(y.chapter));
+      show(grid, chTile({ subject: subj, chapter: "", y0: Math.min(...L.map(c => c.y0)), y1: Math.max(...L.map(c => c.y1)) }, `All ${capW(subj)} chapters`), ...L.map(c => chTile(c)));
+    };
+    drawSub();
+    show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, "Make your own test"),
+        h("p", { class: "sub" }, `${exam} past questions. Questions you have already had come last; a paragraph's questions stay together.`))),
+      h("div", { class: "pt-opts" }, h("label", { class: "pyq-yr small" }, "Years ", from), h("label", { class: "pyq-yr small" }, "to ", to), kinds),
+      h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "All three subjects"), h("p", {}, "A full test across the syllabus."))), allCard),
+      h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Chapter test"), h("p", {}, "One chapter at a time."))),
+        h("div", { class: "pt-opts" }, subs.length > 1 ? seg : null, chCount), grid));
   }, ["student"]);
   route(/^\/pyq\/(\d+)$/, async (view, id) => {
     const T = await GET(`/api/my/pyq/${id}`);
@@ -7182,7 +7197,7 @@ function drawPrint(view, papers, S, back) {
     if (T.status !== "submitted") {
       await need("exam");
       if (T.status === "in_progress") return window.TPExam.exam(view, id, examOpts);
-      return window.TPExam.instructions(view, { name: T.title, code: "PYQ", questions: T.questions, duration: T.duration, max_exits: 0 }, () => window.TPExam.exam(view, id, examOpts), { self: true, back: "#/pyq" });
+      return window.TPExam.instructions(view, { name: T.title, code: "PYQ", questions: T.questions, duration: T.duration, max_exits: 0 }, () => window.TPExam.exam(view, id, examOpts), { self: true, back: `#/pyq/${T.exam === "JEE Advanced" ? "adv" : "main"}` });
     }
     // the result
     const D = T.detail, R = T.result || {}, cap = x => (x ? x[0] + x.slice(1).toLowerCase() : "");
@@ -7211,8 +7226,8 @@ function drawPrint(view, papers, S, back) {
     filt.onchange = draw; fsub.onchange = draw;
     const again = T.kind === "paper" ? h("button", { class: "btn gold", type: "button", onclick: async e => { e.target.disabled = true;
         try { const x = await POST("/api/my/pyq", { kind: "paper", paper: T.paper_key }); location.hash = `#/pyq/${x.id}`; } catch (x) { toast(x.message); e.target.disabled = false; } } }, "Write this paper again")
-      : h("a", { class: "btn gold", href: "#/pyq" }, "Make another paper");
-    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/pyq" }, "‹ Past papers"), h("h1", {}, T.title),
+      : h("a", { class: "btn gold", href: `#/pyq/${T.exam === "JEE Advanced" ? "adv" : "main"}/own` }, "Make another test");
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: `#/pyq/${T.exam === "JEE Advanced" ? "adv" : "main"}` }, `‹ ${T.exam || "Past papers"}`), h("h1", {}, T.title),
         h("p", { class: "sub" }, `${T.questions} questions · submitted ${new Date(T.submitted_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} · ${mins} of ${T.duration} minutes used`)), again),
       h("div", { class: "stats" }, h("div", { class: "stat gold" }, h("b", {}, `${T.score} / ${T.max}`), h("span", {}, "Score")),
         h("div", { class: "stat ok" }, h("b", {}, (R.correct || 0) + (R.partial || 0)), h("span", {}, "Right")), h("div", { class: "stat warn" }, h("b", {}, R.wrong || 0), h("span", {}, "Wrong")),

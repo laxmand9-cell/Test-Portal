@@ -1606,3 +1606,21 @@ a.pt-tile:hover { border-color: color-mix(in srgb, var(--navy) 35%, var(--line))
 .mkb-l { display: flex; flex-wrap: wrap; gap: 6px 16px }
 .mk-marks { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-top: 4px }
 .btn.ok { background: var(--ok); border-color: var(--ok); color: #fff }
+
+/* ---- My mistakes: full question cards */
+.mk-sub { display: grid; gap: 12px } .mk-sub > .head h2 { margin: 0 }
+.mk-ch2 { display: grid; gap: 10px } .mk-ch2 h3 { margin: 6px 0 0; font-size: 17px }
+.mk-topic { display: grid; gap: 10px }
+.mkc { display: grid; gap: 12px; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--bad); border-radius: 16px; min-width: 0 }
+.mkc.clarified { border-left-color: var(--ok) } .mkc.revisit { border-left-color: var(--warn) }
+.mkc-h { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px }
+.mkc-src { display: grid; gap: 1px; min-width: 0 } .mkc-src b { overflow-wrap: anywhere }
+.mkc-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start }
+.mkc-body { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere }
+.mkc-reveal { display: grid; gap: 10px }
+.mkc-tag { margin-left: auto; flex: none; font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 99px; background: var(--bad-soft); color: var(--bad) }
+.mkc-tag.ok { background: var(--ok-soft); color: var(--ok) }
+.pr-opts.review .pr-opt.mine:not(.wrong) { border-color: var(--ok) }
+.mkc-reveal.hidden-ans .pr-opt.right:not(.mine) { border-color: var(--line); background: transparent }
+.mkc-reveal.hidden-ans .mkc-tag.ok, .mkc-reveal.hidden-ans .mkc-key, .mkc-reveal.hidden-ans .mkc-sol { display: none }
+.mkc-sol summary { cursor: pointer; font-weight: 700 }

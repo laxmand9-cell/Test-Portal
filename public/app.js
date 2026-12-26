@@ -7377,7 +7377,7 @@ function drawPrint(view, papers, S, back) {
     const MARK = { clarified: ["Clarified", "ok"], revisit: ["Revisit", "warn"] };
     const markOf = i => i.mark || "none";
     const setMark = async (m, status) => { const was = m.mark; m.mark = m.mark === status ? "" : status;
-      try { await PUT("/api/my/mistake-mark", { key: m.key, status: m.mark }); } catch (e) { m.mark = was; toast(e.message); } };
+      try { await PUT("/api/my/mistake-mark", { key: m.mkey, status: m.mark }); } catch (e) { m.mark = was; toast(e.message); } };
     const markBox = h("div", { class: "pyq-chips", role: "group", "aria-label": "Clarified or not" });
     const drawMarks = inSrc => markBox.replaceChildren(...[["", "Any status"], ["none", "Not clarified"], ["revisit", "Revisit"], ["clarified", "Clarified"]].map(([k, t]) =>
       h("button", { type: "button", class: "pyq-chip" + (k === mk ? " on" : ""), "aria-pressed": String(k === mk), onclick: () => { mk = k; draw(); } }, t,
@@ -7391,7 +7391,7 @@ function drawPrint(view, papers, S, back) {
     const srcBox = h("div", { class: "pyq-chips", role: "group", "aria-label": "Where the mistakes are from" });
     const drawSrc = () => srcBox.replaceChildren(...SRC.map(([k, t]) => h("button", { type: "button", class: "pyq-chip" + (k === src ? " on" : ""), "aria-pressed": String(k === src),
       onclick: () => { src = k; drawSrc(); draw(); } }, t, h("small", { style: "font-weight:500;opacity:.75" }, ` ${(k ? r.counts[k] : r.counts.all) || 0}`))));
-    const fHide = h("input", { type: "checkbox", id: "mk-hide", checked: pref.hide !== false });
+    const fHide = h("input", { type: "checkbox", id: "mk-hide", checked: pref.hide === true });
     // chapter and subtopic lists follow the subject (and chapter) chosen
     const fCh = h("select", { id: "mk-ch", "aria-label": "Chapter" }), fTp = h("select", { id: "mk-tp", "aria-label": "Subtopic" });
     const NONE = "__none", val = el => (el.value === NONE ? "" : el.value), any = el => el.disabled || el.value === "";
@@ -7411,7 +7411,7 @@ function drawPrint(view, papers, S, back) {
     const markBtns = m => { const box = h("div", { class: "mk-marks" });
       const drawB = () => box.replaceChildren(h("span", { class: "small muted" }, "Mark this question:"),
         ...[["clarified", "✓ Clarified"], ["revisit", "↻ Revisit"]].map(([k, t]) => h("button", { type: "button", class: "btn small " + (m.mark === k ? (k === "clarified" ? "ok" : "gold") : "ghost"), "aria-pressed": String(m.mark === k),
-          onclick: async () => { await setMark(m, k); drawB(); } }, t)));
+          onclick: async () => { await setMark(m, k); drawB(); if (!$("#modal").hidden) return; const y = scrollY; draw(true); scrollTo(0, y); } }, t)));
       drawB(); return box; };
     function popup(list, i) {
       let cur = i, bodyEl, closeFn;
@@ -7456,6 +7456,7 @@ function drawPrint(view, papers, S, back) {
     function draw() {
       keep();
       if (tab === "profile") return drawProfile();
+      if (arguments[0] !== true) lim = 15;
       const inSrc = r.items.filter(i => !src || i.srcs.includes(src));
       drawMarks(inSrc);
       const list = inSrc.filter(i => (!mk || markOf(i) === mk) && (!fType.value || i.result === fType.value) && (!fSub.value || cap(i.subject) === fSub.value)
@@ -7480,23 +7481,57 @@ function drawPrint(view, papers, S, back) {
         bySub.set(s, new Map(meta.map(([c, tps]) => [c, tps])));
       }
       ord.splice(0, ord.length, ...[...bySub.values()].flatMap(chs => [...chs.values()].flatMap(tps => [...tps.values()].flat())));
-      const open = ord.length <= 25;
-      const row = m => { const [label, tone] = RES[m.result] || [m.result, ""];
-        return h("button", { class: "mk-row", type: "button", onclick: () => popup(ord, ord.indexOf(m)) },
-          h("span", { class: "qdot " + tone }, m.times > 1 ? `${m.times}×` : "•"), h("span", { class: "mk-main" }, h("b", {}, m.ref || SRC_NAME[m.src]), h("span", { class: "small muted" }, ` · ${SRC_NAME[m.src]} · ${m.date ? fmtDate(m.date) : ""}`)),
-          m.mark ? h("span", { class: "pill " + MARK[m.mark][1] }, MARK[m.mark][0]) : h("span", { class: "pill " + tone }, label),
-          m.level ? h("span", { class: "mk-hide pill " + lvCls(m.level) }, lvLabel(m.level)) : h("span", { class: "mk-hide" })); };
+      // full cards, a page at a time: question, options, your answer, the correct answer, solution, Clarified / Revisit
+      const shown = ord.slice(0, lim), want = [];
+      const card = m => { const [label, tone] = RES[m.result] || [m.result, ""], k = m.qid ? `q${m.qid}` : `${m.test_id}:${m.qno}`;
+        const body = h("div", { class: "mkc-body" }, h("span", { class: "small muted" }, "Loading the question…"));
+        const el = h("article", { class: "mkc" + (m.mark ? " " + m.mark : "") },
+          h("div", { class: "mkc-h" }, h("div", { class: "mkc-src" }, h("b", {}, m.ref || SRC_NAME[m.src]), h("span", { class: "small muted" }, [SRC_NAME[m.src], m.qno && m.src !== "practice" ? `Q${m.qno}` : "", m.date ? fmtDate(m.date) : ""].filter(Boolean).join(" · "))),
+            h("div", { class: "mkc-pills" }, h("span", { class: "pill " + tone }, label), m.times > 1 ? h("span", { class: "pill bad" }, `${m.times}× wrong`) : null, m.level ? h("span", { class: "pill " + lvCls(m.level) }, lvLabel(m.level)) : null)),
+          body);
+        if (qCache.has(k)) fillCard(body, m, qCache.get(k)); else want.push([m, k, body]);
+        return el; };
       show(box, ...[...bySub].map(([s, chs]) => {
-        const n = [...chs.values()].reduce((a, tps) => a + [...tps.values()].reduce((x, l) => x + l.length, 0), 0);
-        return h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, s), h("span", { class: "pill" }, `${n} question${n === 1 ? "" : "s"}`)),
-          ...[...chs].map(([c, tps]) => {
-            const all = [...tps.values()].flat(), w = all.filter(m => m.result === "wrong").length, sk = all.filter(m => m.result === "blank").length;
-            return h("details", { class: "mk-ch", open },
-              h("summary", {}, h("b", {}, c || "Chapter not tagged"), h("span", { class: "small muted" }, ` · ${all.length}` + (w && sk ? ` (${w} wrong, ${sk} skipped)` : ""))),
-              ...[...tps].map(([t, l]) => h("div", { class: "mk-topic" }, t ? h("div", { class: "mk-th small" }, t) : null, ...l.map(row))));
-          }));
+        const inS = [...chs.values()].flatMap(tps => [...tps.values()].flat()).filter(m => shown.includes(m));
+        if (!inS.length) return null;
+        return h("div", { class: "mk-sub" }, h("div", { class: "head" }, h("h2", {}, s), h("span", { class: "pill" }, `${[...chs.values()].reduce((a, tps) => a + [...tps.values()].reduce((x, l) => x + l.length, 0), 0)} questions`)),
+          ...[...chs].map(([c, tps]) => { const L = [...tps.values()].flat().filter(m => shown.includes(m)); if (!L.length) return null;
+            return h("section", { class: "mk-ch2" }, h("h3", {}, c || "Chapter not tagged", h("span", { class: "small muted", style: "font-weight:500" }, ` · ${[...tps.values()].flat().length}`)),
+              ...[...tps].map(([t, l]) => { const LL = l.filter(m => shown.includes(m)); return LL.length ? h("div", { class: "mk-topic" }, t ? h("div", { class: "mk-th small" }, t) : null, ...LL.map(card)) : null; })); }));
       }),
-      null);
+      ord.length > lim ? h("button", { class: "btn ghost", type: "button", style: "justify-self:center", onclick: () => { lim += 15; draw(true); } }, `Show more (${ord.length - lim} left)`) : null);
+      loadCards(want);
+    }
+    let lim = 15;
+    async function loadCards(want) {
+      const ids = [...new Set(want.filter(([m]) => m.qid).map(([m]) => m.qid))];
+      for (let i = 0; i < ids.length; i += 50) {
+        try { const r2 = await GET("/api/my/questions?ids=" + ids.slice(i, i + 50).join(",")); for (const [id, q] of Object.entries(r2.rows)) qCache.set(`q${id}`, q); } catch (e) { /* shown per card */ }
+      }
+      for (const [m, k, body] of want) {
+        if (!qCache.has(k) && !m.qid) { try { qCache.set(k, await GET(`/api/my/mistakes/${m.test_id}/${m.qno}`)); } catch (e) { /* below */ } }
+        if (qCache.has(k)) fillCard(body, m, qCache.get(k)); else body.replaceChildren(h("span", { class: "small muted" }, "This question can't be shown."));
+      }
+    }
+    function fillCard(body, m, q) {
+      const key = String(m.key || q.answer || "").toUpperCase().replace(/\s/g, ""), mine = String(m.marked || "").toUpperCase().replace(/\s/g, "");
+      const hasOpts = Array.isArray(q.options) && q.options.some(x => String(x || "").trim());
+      const ansBox = h("div", { class: "mkc-ans" });
+      const opts = hasOpts ? h("div", { class: "pr-opts list review" }, ["A", "B", "C", "D"].map((L, j) => {
+        const isKey = key.includes(L), isMine = mine.includes(L);
+        return h("div", { class: "pr-opt" + (isMine && !isKey ? " wrong" : "") + (isKey ? " right key" : "") + (isMine ? " mine" : "") },
+          h("span", { class: "pr-ol" }, `(${L})`), prOptText(q, j), isMine ? h("span", { class: "mkc-tag" }, "Your answer") : null, isKey ? h("span", { class: "mkc-tag ok" }, "Correct") : null); })) : null;
+      ansBox.append(h("div", { class: "ra-facts" }, h("div", {}, h("span", {}, "Your answer"), h("b", { class: "mono" }, m.marked || "Skipped")),
+        h("div", { class: "mkc-key" }, h("span", {}, "Correct answer"), h("b", { class: "mono" }, m.key || q.answer || "—"))));
+      const sol = q.solution ? h("details", { class: "mkc-sol" }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(q.solution)) : null;
+      const hide = fHide.checked, wrap = h("div", { class: "mkc-reveal" + (hide ? " hidden-ans" : "") });
+      const showBtn = hide ? h("button", { class: "btn small", type: "button", onclick: () => { wrap.classList.remove("hidden-ans"); showBtn.remove(); } }, "Show answer and solution") : null;
+      body.replaceChildren(...[q.fmt === "html" ? richNode(q.text || "") : plainNode(q.text || ""),
+        q.image ? h("img", { src: q.image, alt: "Question figure", style: "max-width:100%;border-radius:6px" }) : null,
+        h("div", { class: "mkc-reveal-wrap" }), markBtns(m)].filter(Boolean));
+      wrap.append(opts || "", ansBox, sol || "");
+      body.children[body.children.length - 2].replaceWith(...[wrap, showBtn].filter(Boolean));
+      renderMath(body);
     }
     [fType, fSort, fHide].forEach(f => (f.onchange = draw));
     function drawList() { draw(); }

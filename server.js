@@ -4047,7 +4047,7 @@ app.get("/api/my/mistakes-all", auth, wrap(async req => {
     seen.set(k, Object.assign({}, a, { times: 1, srcs: new Set([a.src]) }));
   }
   const marks = new Map((await qa("SELECT mkey, status FROM mistake_marks WHERE student_id=?", req.user.id)).map(r => [r.mkey, r.status]));
-  const items = [...seen.entries()].map(([k, x]) => Object.assign(x, { srcs: [...x.srcs], key: k, mark: marks.get(k) || "" }));
+  const items = [...seen.entries()].map(([k, x]) => Object.assign(x, { srcs: [...x.srcs], mkey: k, mark: marks.get(k) || "" }));
   const counts = { all: items.length }; for (const x of items) for (const s of x.srcs) counts[s] = (counts[s] || 0) + 1;
   return { items: items.slice(0, 600), counts, answered: att.length, profile: mistakeProfile(att) };
 }));
@@ -4062,6 +4062,14 @@ app.put("/api/my/mistake-mark", auth, wrap(async req => {
     if (status) await run("INSERT INTO mistake_marks (student_id, mkey, status, updated_at) VALUES (?,?,?,?)", req.user.id, key, status, Date.now());
   });
   return { ok: true, key, status };
+}));
+// many such questions at once, for the list of mistakes
+app.get("/api/my/questions", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const ids = String(req.query.ids || "").split(",").map(Number).filter(n => n > 0).slice(0, 60);
+  if (!ids.length) return { rows: {} };
+  const qs = await withPassages(await qa(`SELECT id, text, image, options, solution, fmt, qtype, answer, passage_id FROM questions WHERE ${inList("id", ids)} AND COALESCE(hidden,0)=0 AND ${NOT_UPCOMING}`));
+  return { rows: Object.fromEntries(qs.map(m => [m.id, Object.assign(mergePassage({ text: m.text, image: m.image, options: JSON.parse(m.options || "[]"), fmt: m.fmt, passage: m.passage, solution: m.solution }), { qtype: m.qtype, answer: m.answer })])) };
 }));
 // one question the student got wrong, with its solution (not a question of a test that has not happened yet)
 app.get("/api/my/question/:id", auth, wrap(async req => {

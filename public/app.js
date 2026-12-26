@@ -1723,6 +1723,24 @@
   }
 
   // ready-made questions keep their options as "(A) …" lines at the end of the text: split them off so they can be clicked
+  // a question whose options are kept apart, but whose text also lists them at the end ("(A) 6 (B) 2 (C) 3 (D) 5"):
+  // the list is dropped from the text, so the options don't show twice
+  function stemOnly(x) {
+    const t = String(x.text || "");
+    if (!(x.options || []).some(o => String(o || "").trim())) return t;
+    if (x.fmt === "html") { const at = t.search(/<p>\s*\((A|a|1)\)/); if (at < 0) return t;
+      const tail = t.slice(at), re = /<p>\s*\(([A-Da-d1-4])\)\s*([\s\S]*?)<\/p>/g; const n = (tail.match(re) || []).length;
+      return n >= 2 && n <= 4 && !tail.replace(re, "").trim() ? t.slice(0, at) : t; }
+    // plain text: the last "(A)" that is followed by (B), (C) [, (D)] and nothing long after
+    const m = t.match(/\s*\(\s*[Aa1]\s*\)[^]*?\(\s*[Bb2]\s*\)[^]*?\(\s*[Cc3]\s*\)(?:[^]*?\(\s*[Dd4]\s*\))?[^]*$/);
+    if (!m) return t;
+    const tail = m[0], parts = tail.split(/\(\s*[A-Da-d1-4]\s*\)/).slice(1);
+    if (parts.length < 3 || parts.length > 4 || parts.some(p => p.length > 260)) return t;
+    // only when the listed parts really are the options (most of them match)
+    const nz = v => String(v || "").replace(/<[^>]+>|[\s$\\{}.,;:]/g, "").toLowerCase();
+    const same = parts.filter((p, i) => { const a = nz(p), b = nz(x.options[i]); return a && b && (a === b || a.startsWith(b.slice(0, 24)) || b.startsWith(a.slice(0, 24))); }).length;
+    return same >= Math.max(2, parts.length - 1) ? t.slice(0, m.index).trimEnd() : t;
+  }
   function splitOptions(x) {
     if ((x.options || []).some(Boolean) || x.fmt !== "html" || !(x.qtype === "single" || x.qtype === "multi")) return { stem: x.text, options: x.options || [] };
     const t = x.text || "", at = t.search(/<p>\s*\((A|1)\)/);
@@ -6055,7 +6073,7 @@ function drawPrint(view, papers, S, back) {
   // ---- adaptive practice: one question at a time; the next one is picked from the answers so far
   const AD_LV = l => lvPill(l);
   const adSecs = s => (s == null ? "—" : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`);
-  const adBody = q => [q.fmt === "html" ? richNode(q.text) : plainNode(q.text), q.image ? h("img", { src: q.image, alt: "", style: "max-width:100%" }) : null,
+  const adBody = q => [q.fmt === "html" ? richNode(stemOnly(q)) : plainNode(stemOnly(q)), q.image ? h("img", { src: q.image, alt: "", style: "max-width:100%" }) : null,
     q.options && q.options.some(Boolean) ? h("div", { class: "opts" }, q.options.map((o, j) => (o ? h("div", {}, `(${"ABCD"[j]}) `, q.fmt === "html" ? richNode(o) : o) : null))) : null];
   const adSol = (q, open) => q.solution ? h("details", { open }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(q.solution)) : null;
   const adTopic = q => q.topic || q.chapter;
@@ -7368,7 +7386,7 @@ function drawPrint(view, papers, S, back) {
     if (P.kind === "adaptive") return adaptiveView(view, P);
     const back = h("a", { href: "#/practice" }, "‹ Practice");
     const Q = P.questions, A = { ...P.answers };
-    const body = q => (q.fmt === "html" ? richNode(q.text) : plainNode(q.text));
+    const body = q => (q.fmt === "html" ? richNode(stemOnly(q)) : plainNode(stemOnly(q)));
     const RES = { correct: ["Right", "ok"], wrong: ["Wrong", "bad"], blank: ["Skipped", ""] };
     if (P.submitted_at) {
       const acc = P.n_right + P.n_wrong ? Math.round((P.n_right / (P.n_right + P.n_wrong)) * 100) : 0;
@@ -7495,7 +7513,7 @@ function drawPrint(view, papers, S, back) {
         let q = qCache.get(k);
         if (!q) { try { q = await GET(m.qid ? `/api/my/question/${m.qid}` : `/api/my/mistakes/${m.test_id}/${m.qno}`); qCache.set(k, q); } catch (e) { body.textContent = e.message; return; } }
         if (list[cur] !== m) return;
-        show(body, q.fmt === "html" ? richNode(q.text) : q.text ? plainNode(q.text) : null,
+        show(body, q.fmt === "html" ? richNode(stemOnly(q)) : q.text ? plainNode(stemOnly(q)) : null,
           q.image ? h("img", { src: q.image, alt: `Question ${m.qno}`, style: "max-width:100%;border-radius:4px" }) : null,
           q.options && q.options.some(Boolean) ? h("div", { class: "opts" }, q.options.map((o, j) => o ? h("div", {}, `(${"ABCD"[j]}) ${o}`) : null)) : null);
         show(solBox, q.solution ? h("details", { open: true }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(q.solution)) : h("p", { class: "small muted" }, "No solution for this question."));
@@ -7581,7 +7599,7 @@ function drawPrint(view, papers, S, back) {
       const showBtn = hide ? h("button", { class: "btn small", type: "button", onclick: () => { wrap.classList.remove("hidden-ans"); showBtn.remove(); } }, "Show answer and solution") : null;
       const simBtn = m.qid ? h("button", { class: "btn small gold", type: "button", onclick: async e => { const b = e.currentTarget; b.disabled = true;
         try { const x = await POST("/api/my/similar", { qid: m.qid, mkey: m.mkey }); location.hash = `#/practice/${x.id}`; } catch (er) { toast(er.message); b.disabled = false; } } }, "Practise similar") : null;
-      body.replaceChildren(...[q.fmt === "html" ? richNode(q.text || "") : plainNode(q.text || ""),
+      body.replaceChildren(...[q.fmt === "html" ? richNode(stemOnly(q)) : plainNode(stemOnly(q)),
         q.image ? h("img", { src: q.image, alt: "Question figure", style: "max-width:100%;border-radius:6px" }) : null,
         h("div", { class: "mkc-reveal-wrap" }), markBtns(m, simBtn)].filter(Boolean));
       wrap.append(opts || "", ansBox, sol || "");

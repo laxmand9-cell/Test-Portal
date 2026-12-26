@@ -5838,7 +5838,7 @@ function drawPrint(view, papers, S, back) {
             delta != null ? h("span", { class: "hero-chip " + (delta >= 0 ? "up" : "down") }, `${delta >= 0 ? "▲" : "▼"} ${Math.abs(delta)} points from the test before`) : null)) : null),
       installHint(),
       await onlineTestsCard(),
-      await errorBankCard(),
+      null,
       await attendanceCard(),
       tests.length ? progressView(tests) : null,
       h("h2", { class: "tc-title" }, "My tests"),

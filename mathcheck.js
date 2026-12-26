@@ -43,18 +43,36 @@ function mathError(tex, display) {
   finally { console.warn = warn; }
 }
 
-// what the page shows as separate pieces of text: HTML is cut at its tags; plain text at table cells and pictures
-const PIC = /!\[[^\]\n]*\]\([^)\n]+\)/g;
+// what the page shows as separate pieces of text: HTML is cut at its tags; plain text as plainNode (app.js) cuts it:
+// two or more "| … | … |" lines in a row are a table (each cell its own piece, a | inside $ … $ or \( … \) is not a cut),
+// and stored pictures ![](/qimg/…) sit between pieces
+const PIC = /!\[[^\]\n]*\]\((?:\/qimg\/[0-9a-f]+\.(?:webp|jpg|png)|blob:[^)\s]+)\)/g;
 const ENT = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&nbsp;": " " };
+function cellsOf(line) {
+  let s = line.trim(); if (!s.startsWith("|") || !s.endsWith("|") || s.length < 3) return null;
+  s = s.slice(1, -1);
+  const cells = []; let cur = "", dollar = false, paren = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "\\" && i + 1 < s.length) { const d = s[i + 1]; if (d === "(") paren = true; else if (d === ")") paren = false; cur += c + d; i++; continue; }
+    if (c === "$") dollar = !dollar;
+    if (c === "|" && !dollar && !paren) { cells.push(cur.trim()); cur = ""; } else cur += c;
+  }
+  cells.push(cur.trim());
+  return cells.length >= 2 ? cells : null;
+}
 function nodes(text, fmt) {
   const t = String(text || "");
   if (fmt === "html") return t.split(/<[^>]*>/).map(s => s.replace(/&(amp|lt|gt|quot|#39|nbsp);/g, m => ENT[m]));
-  const out = [];
+  if (!t.includes("|") && !t.includes("](/qimg/") && !t.includes("](blob:")) return [t];
+  const lines = t.split("\n"), out = [];
   let buf = [];
   const flush = () => { if (buf.length) out.push(buf.join("\n")); buf = []; };
-  for (const line of t.split("\n")) {
-    const cells = /^\s*\|.*\|\s*$/.test(line) ? line.trim().slice(1, -1).split("|") : null;
-    if (cells && cells.length >= 2) { flush(); out.push(...cells); } else buf.push(line);
+  for (let i = 0; i < lines.length;) {
+    const run = [];
+    for (let j = i; j < lines.length; j++) { const c = cellsOf(lines[j]); if (!c) break; run.push(c); }
+    if (run.length >= 2) { flush(); run.forEach(r => out.push(...r.map(c => c.replace(/^\*\*(.*)\*\*$/, "$1")))); i += run.length; }
+    else { buf.push(lines[i]); i++; }
   }
   flush();
   return out.flatMap(s => s.split(PIC));

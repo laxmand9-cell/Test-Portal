@@ -1540,7 +1540,7 @@
         for (const kind of ["question", "passage"]) {
           let next = 0, seen = 0;
           while (next != null) {
-            const r = await GET(`/api/math-check?kind=${kind}&after=${next}&limit=300`);
+            const r = await GET(`/api/math-check?kind=${kind}&after=${next}&limit=2000`);
             items.push(...r.items); seen += r.scanned; next = r.next;
             info.textContent = `Reading the question bank… ${seen} ${kind === "passage" ? "paragraphs" : "questions"} read, ${items.length} slips so far.`;
           }

@@ -979,12 +979,20 @@ function mcItems(kind, r, full) {
 }
 app.get("/api/math-check", auth, central, wrap(async req => {
   const kind = req.query.kind === "passage" ? "passage" : "question";
-  const after = Math.max(0, Number(req.query.after) || 0), limit = Math.min(Math.max(1, Number(req.query.limit) || 300), 500), full = req.query.full === "1";
-  const rows = kind === "passage" ? await qa("SELECT id, text, fmt FROM passages WHERE id>? ORDER BY id LIMIT ?", after, limit)
-    : await qa("SELECT id, exam, year, paper, pqno, subject, chapter, fmt, text, options, solution FROM questions WHERE id>? ORDER BY id LIMIT ?", after, limit);
+  const after = Math.max(0, Number(req.query.after) || 0), limit = Math.min(Math.max(1, Number(req.query.limit) || 300), 5000), full = req.query.full === "1";
+  // read 250 rows at a time and let other visitors in between, so a long check never holds up a test being written
   const items = [];
-  for (const r of rows) items.push(...mcItems(kind, r, full));
-  return { kind, items, scanned: rows.length, next: rows.length === limit ? rows[rows.length - 1].id : null };
+  let from = after, scanned = 0, last = after, more = true;
+  while (scanned < limit && more) {
+    const n = Math.min(250, limit - scanned);
+    const rows = kind === "passage" ? await qa("SELECT id, text, fmt FROM passages WHERE id>? ORDER BY id LIMIT ?", from, n)
+      : await qa("SELECT id, exam, year, paper, pqno, subject, chapter, fmt, text, options, solution FROM questions WHERE id>? ORDER BY id LIMIT ?", from, n);
+    for (const r of rows) items.push(...mcItems(kind, r, full));
+    scanned += rows.length; more = rows.length === n;
+    if (rows.length) { last = rows[rows.length - 1].id; from = last; }
+    await new Promise(ok => setImmediate(ok));
+  }
+  return { kind, items, scanned, next: more ? last : null };
 }));
 async function mcRow(kind, id) {
   return kind === "passage" ? q1("SELECT id, text, fmt FROM passages WHERE id=?", id) : q1("SELECT id, exam, year, paper, pqno, subject, chapter, fmt, text, options, solution FROM questions WHERE id=?", id);
@@ -998,20 +1006,37 @@ async function mcSave(kind, r, field, value) {
   return run("UPDATE questions SET options=? WHERE id=?", r.options, r.id);
 }
 const mcValue = (kind, r, field) => (kind === "passage" ? r.text || "" : (MATHCK.questionFields(r).find(f => f.field === field) || {}).value);
+// every change is kept (before and after, whole) so it can be checked or undone later
+async function mcLog(list) {
+  const key = `mathfix.log.${new Date().toISOString()}.${crypto.randomBytes(3).toString("hex")}`;
+  await run("INSERT INTO settings (key, value) VALUES (?, ?)", key, JSON.stringify(list.map(x => Object.assign({ at: new Date().toISOString() }, x))));
+}
+app.get("/api/math-check/log", auth, central, wrap(async req => {
+  const full = req.query.full === "1";
+  const rows = await qa("SELECT key, value FROM settings WHERE key LIKE 'mathfix.log.%' ORDER BY key");
+  const out = [];
+  for (const r of rows) for (const x of JSON.parse(r.value || "[]")) {
+    const c = full ? { before: x.before, after: x.after } : MATHCK.around(x.before, x.after);
+    out.push(Object.assign({}, x, c));
+  }
+  return { changes: out };
+}));
 // every safe fix for the chosen questions and paragraphs
 app.post("/api/math-check/fix", auth, central, wrap(async req => {
   const b = req.body || {}, list = [];
   for (const id of (Array.isArray(b.questions) ? b.questions : []).slice(0, 300)) list.push(["question", Number(id)]);
   for (const id of (Array.isArray(b.passages) ? b.passages : []).slice(0, 300)) list.push(["passage", Number(id)]);
   let changed = 0, fields = 0;
+  const log = [];
   await tx(async () => {
     for (const [kind, id] of list) {
       const r = await mcRow(kind, id); if (!r) continue;
       let any = false;
       const fl = kind === "passage" ? [{ field: "passage", value: r.text || "" }] : MATHCK.questionFields(r);
-      for (const f of fl) { const v = MATHCK.fix(f.value, r.fmt); if (v != null && v !== f.value) { await mcSave(kind, r, f.field, v); fields++; any = true; } }
+      for (const f of fl) { const v = MATHCK.fix(f.value, r.fmt); if (v != null && v !== f.value) { await mcSave(kind, r, f.field, v); log.push({ kind, id, ref: kind === "passage" ? `Paragraph ${id}` : refOf(r), subject: r.subject || "", field: f.field, before: f.value, after: v, how: "auto" }); fields++; any = true; } }
       if (any) changed++;
     }
+    if (log.length) await mcLog(log);
   });
   return { changed, fields };
 }));
@@ -1032,7 +1057,10 @@ app.post("/api/math-check/edit", auth, central, wrap(async req => {
   }
   if (b.save) {
     if (out.some(o => o.found !== 1)) bad("Some fixes don't match their text exactly once. Nothing was saved.");
-    await tx(async () => { for (const o of out) { const r = await mcRow(o.kind, o.id); await mcSave(o.kind, r, o.field, o.after); } });
+    await tx(async () => {
+      for (const o of out) { const r = await mcRow(o.kind, o.id); await mcSave(o.kind, r, o.field, o.after); }
+      await mcLog(out.map(o => ({ kind: o.kind, id: o.id, ref: o.ref, field: o.field, before: o.before, after: o.after, how: "by hand" })));
+    });
   }
   return { items: out, saved: !!b.save };
 }));

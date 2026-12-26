@@ -1624,3 +1624,23 @@ a.pt-tile:hover { border-color: color-mix(in srgb, var(--navy) 35%, var(--line))
 .mkc-reveal.hidden-ans .pr-opt.right:not(.mine) { border-color: var(--line); background: transparent }
 .mkc-reveal.hidden-ans .mkc-tag.ok, .mkc-reveal.hidden-ans .mkc-key, .mkc-reveal.hidden-ans .mkc-sol { display: none }
 .mkc-sol summary { cursor: pointer; font-weight: 700 }
+
+/* ---- report card */
+.rc-sum { display: grid; gap: 12px }
+.rc-nums { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; text-align: center }
+.rc-nums > div { display: grid; padding: 10px 4px; border-radius: 12px; background: color-mix(in srgb, var(--line) 45%, transparent) }
+.rc-nums b { font-size: 22px } .rc-nums span { font-size: 12.5px; color: var(--muted) }
+.rc-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
+.rc-chip { display: inline-flex; gap: 6px; align-items: baseline; padding: 5px 11px; border-radius: 99px; text-decoration: none; font-size: 13.5px }
+.rc-chip.ok { background: var(--ok-soft); color: var(--ok) } .rc-chip.bad { background: var(--bad-soft); color: var(--bad) }
+.rc-list { display: grid; gap: 10px }
+.rc-sub { display: grid; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--line) } .rc-sub:last-child { border-bottom: 0 }
+.rc-bar { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) 3em 3.6em; gap: 8px; align-items: center }
+.rc-stack { display: flex; height: 10px; border-radius: 99px; overflow: hidden; gap: 2px; background: var(--line) }
+.rc-stack .r, .rc-legend .r { background: var(--ok) } .rc-stack .w, .rc-legend .w { background: var(--bad) } .rc-stack .s, .rc-legend .s { background: color-mix(in srgb, var(--muted) 45%, var(--line)) }
+.rc-legend { display: flex; gap: 14px; margin: -4px 0 6px } .rc-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px }
+.rc-ch { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px }
+.rc-ch-h { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px }
+.rc-pct { flex: none; font-weight: 800; font-size: 15px; padding: 3px 10px; border-radius: 99px }
+.rc-pct.ok { background: var(--ok-soft); color: var(--ok) } .rc-pct.bad { background: var(--bad-soft); color: var(--bad) } .rc-pct.warn { background: var(--warn-soft, color-mix(in srgb, var(--warn) 18%, transparent)); color: var(--warn) }
+@media (max-width: 420px) { .rc-bar { grid-template-columns: 7.5em minmax(0, 1fr) 2.8em 3.2em } }

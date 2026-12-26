@@ -4017,7 +4017,7 @@ function mistakeProfile(att) {
     const k = `${a.subject}|${a.chapter}`;
     if (!ch.has(k)) ch.set(k, { subject: a.subject, chapter: a.chapter, n: 0, ok: 0, main: { n: 0, ok: 0 }, adv: { n: 0, ok: 0 }, topics: new Map() });
     const c = ch.get(k), good = a.result === "correct" || a.result === "bonus";
-    c.n++; if (good) c.ok++;
+    c.n++; if (good) c.ok++; if (a.result === "blank") c.sk = (c.sk || 0) + 1;
     const band = isAdvLevel(a.level) ? c.adv : c.main; band.n++; if (good) band.ok++;
     if (a.topic) { if (!c.topics.has(a.topic)) c.topics.set(a.topic, { topic: a.topic, n: 0, ok: 0 }); const t = c.topics.get(a.topic); t.n++; if (good) t.ok++; }
   }
@@ -4031,7 +4031,7 @@ function mistakeProfile(att) {
     else if (acc < 45) { verdict = "Weak"; tone = "bad"; }
     else { verdict = "Getting there"; tone = "mid"; }
     const topics = [...c.topics.values()].filter(t => t.n >= 2).map(t => ({ topic: t.topic, n: t.n, pct: pct(t) })).sort((a, b) => a.pct - b.pct);
-    return { subject: c.subject, chapter: c.chapter, n: c.n, pct: acc, main: c.main.n ? { n: c.main.n, pct: m } : null, adv: c.adv.n ? { n: c.adv.n, pct: v } : null, verdict, tone,
+    return { subject: c.subject, chapter: c.chapter, n: c.n, pct: acc, skipped: c.sk || 0, main: c.main.n ? { n: c.main.n, pct: m } : null, adv: c.adv.n ? { n: c.adv.n, pct: v } : null, verdict, tone,
       weak_topics: topics.filter(t => t.pct < 50).slice(0, 4), strong_topics: topics.filter(t => t.pct >= 75).slice(-3).reverse() };
   }).sort((a, b) => (a.tone === "new") - (b.tone === "new") || a.pct - b.pct);
 }
@@ -4050,6 +4050,26 @@ app.get("/api/my/mistakes-all", auth, wrap(async req => {
   const items = [...seen.entries()].map(([k, x]) => Object.assign(x, { srcs: [...x.srcs], mkey: k, mark: marks.get(k) || "" }));
   const counts = { all: items.length }; for (const x of items) for (const s of x.srcs) counts[s] = (counts[s] || 0) + 1;
   return { items: items.slice(0, 600), counts, answered: att.length, profile: mistakeProfile(att) };
+}));
+// report card: overall, by subject, strengths, weaknesses and what they skip, from every answer they have given
+app.get("/api/my/report", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const att = (await myAttempts(req.user.id)).filter(a => !["dropped", "nokey", "badkey", "extra"].includes(a.result));
+  const tally = L => { const n = L.length, ok = L.filter(a => a.result === "correct" || a.result === "bonus").length, sk = L.filter(a => a.result === "blank").length;
+    return { n, right: ok, skipped: sk, wrong: n - ok - sk, pct: n ? Math.round((ok / n) * 100) : null, attempted_pct: n - sk ? Math.round((ok / (n - sk)) * 100) : null }; };
+  const subjects = [...new Set(att.map(a => subjUp(a.subject)).filter(Boolean))].sort((x, y) => (["PHYSICS", "CHEMISTRY", "MATHEMATICS"].indexOf(x) + 1 || 9) - (["PHYSICS", "CHEMISTRY", "MATHEMATICS"].indexOf(y) + 1 || 9))
+    .map(sj => { const L = att.filter(a => subjUp(a.subject) === sj); return Object.assign({ subject: sj }, tally(L), { main: tally(L.filter(a => a.level && !isAdvLevel(a.level))), adv: tally(L.filter(a => isAdvLevel(a.level))) }); });
+  const prof = mistakeProfile(att).filter(c => c.tone !== "new");
+  const bySrc = Object.fromEntries(["test", "practice", "mock", "pyq"].map(k => [k, tally(att.filter(a => a.src === k))]).filter(([, t]) => t.n));
+  return {
+    overall: tally(att), by_source: bySrc, subjects,
+    strengths: prof.filter(c => c.tone === "good").sort((a, b) => b.pct - a.pct).slice(0, 8),
+    weaknesses: prof.filter(c => c.tone === "bad").sort((a, b) => a.pct - b.pct).slice(0, 8),
+    main_not_adv: prof.filter(c => c.verdict.startsWith("Good at JEE Main")).slice(0, 8),
+    getting_there: prof.filter(c => c.tone === "mid" && !c.verdict.startsWith("Good at JEE Main")).slice(0, 8),
+    skips: prof.filter(c => c.skipped >= 2 && c.skipped / c.n >= 0.3).sort((a, b) => b.skipped / b.n - a.skipped / a.n).slice(0, 6).map(c => ({ subject: c.subject, chapter: c.chapter, skipped: c.skipped, n: c.n })),
+    chapters: prof.length,
+  };
 }));
 // the student's own mark on a mistake: clarified, revisit, or none
 app.put("/api/my/mistake-mark", auth, wrap(async req => {

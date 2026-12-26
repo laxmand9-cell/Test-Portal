@@ -5838,7 +5838,7 @@ function drawPrint(view, papers, S, back) {
             delta != null ? h("span", { class: "hero-chip " + (delta >= 0 ? "up" : "down") }, `${delta >= 0 ? "▲" : "▼"} ${Math.abs(delta)} points from the test before`) : null)) : null),
       installHint(),
       await onlineTestsCard(),
-      null,
+      await reportSummaryCard(),
       await attendanceCard(),
       tests.length ? progressView(tests) : null,
       h("h2", { class: "tc-title" }, "My tests"),
@@ -5888,6 +5888,50 @@ function drawPrint(view, papers, S, back) {
           h("span", {}, h("b", { class: "t-ok" }, t.correct), " right · ", h("b", { class: "t-bad" }, t.wrong), " wrong")),
         h("a", { class: "btn tc-go", href: `#/my/${t.id}` }, "Analytics ›")));
   }
+
+  // ---- report card: strengths and weaknesses from every answer (tests, practice, mock tests, PYQ)
+  const RC_SRC = { test: "Institute tests", practice: "Practice", mock: "Mock tests", pyq: "PYQ papers" };
+  const rcChip = (c, tone) => h("a", { class: "rc-chip " + tone, href: "#/my/report" }, h("b", {}, c.chapter), h("span", {}, `${c.pct}%`));
+  async function reportSummaryCard() {
+    let r; try { r = await GET("/api/my/report"); } catch (e) { return null; }
+    if (!r.overall.n) return null;
+    const o = r.overall;
+    return h("section", { class: "card rc-sum" },
+      h("div", { class: "head" }, h("div", {}, h("h2", {}, "My report card"), h("p", { class: "small muted", style: "margin:2px 0 0" }, `From ${o.n} questions in tests, practice, mock tests and PYQ papers`)),
+        h("a", { class: "btn small ghost", href: "#/my/report" }, "Full report ›")),
+      h("div", { class: "rc-nums" }, h("div", {}, h("b", {}, `${o.pct}%`), h("span", {}, "right")), h("div", { class: "t-ok" }, h("b", {}, o.right), h("span", {}, "right")),
+        h("div", { class: "t-bad" }, h("b", {}, o.wrong), h("span", {}, "wrong")), h("div", {}, h("b", {}, o.skipped), h("span", {}, "skipped"))),
+      r.strengths.length ? h("div", { class: "rc-row" }, h("span", { class: "small muted" }, "Strong in"), ...r.strengths.slice(0, 3).map(c => rcChip(c, "ok"))) : null,
+      r.weaknesses.length ? h("div", { class: "rc-row" }, h("span", { class: "small muted" }, "Weak in"), ...r.weaknesses.slice(0, 3).map(c => rcChip(c, "bad"))) : null,
+      !r.strengths.length && !r.weaknesses.length ? h("p", { class: "small muted", style: "margin:0" }, "Answer a few more questions in each chapter to see your strengths and weaknesses.") : null);
+  }
+  route(/^\/my\/report$/, async view => {
+    const r = await GET("/api/my/report"), o = r.overall;
+    const bar = (t, label) => t && t.n ? h("div", { class: "rc-bar" }, h("span", { class: "small" }, label), h("div", { class: "rc-stack", role: "img", "aria-label": `${t.right} right, ${t.wrong} wrong, ${t.skipped} skipped of ${t.n}` },
+        t.right ? h("i", { class: "r", style: `flex:${t.right}` }) : null, t.wrong ? h("i", { class: "w", style: `flex:${t.wrong}` }) : null, t.skipped ? h("i", { class: "s", style: `flex:${t.skipped}` }) : null),
+      h("b", { class: "small" }, `${t.pct}%`), h("span", { class: "small muted" }, `of ${t.n}`)) : null;
+    const chRow = (c, why) => h("div", { class: "rc-ch" }, h("div", { class: "rc-ch-h" }, h("div", { class: "pc-t" }, h("b", {}, c.chapter), h("span", { class: "small muted" }, `${capW(c.subject)} · ${c.n} answered · ${c.pct}% right`)),
+        h("span", { class: "rc-pct " + (c.pct >= 75 ? "ok" : c.pct >= 45 ? "warn" : "bad") }, `${c.pct}%`)),
+      why ? h("div", { class: "small" }, why) : null);
+    const lvl = c => [c.main ? `JEE Main-level questions ${c.main.pct}% (of ${c.main.n})` : "", c.adv ? `Advanced-level ${c.adv.pct}% (of ${c.adv.n})` : ""].filter(Boolean).join(" · ");
+    const tps = (L, word) => L && L.length ? `${word}: ${L.map(t => `${t.topic} (${t.pct}%)`).join(", ")}` : "";
+    const sec = (title, sub, items) => items.length ? h("section", { class: "card" }, h("h2", {}, title), sub ? h("p", { class: "small muted", style: "margin:-4px 0 4px" }, sub) : null, h("div", { class: "rc-list" }, items)) : null;
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/my" }, "‹ Results"), h("h1", {}, "My report card"),
+        h("p", { class: "sub" }, o.n ? `Built from ${o.n} questions you answered in tests, practice, mock tests and PYQ papers.` : "Your report card fills in as you answer questions in tests, practice, mock tests and PYQ papers."))),
+      o.n ? h("section", { class: "card" }, h("div", { class: "rc-nums" }, h("div", {}, h("b", {}, `${o.pct}%`), h("span", {}, "right overall")), h("div", { class: "t-ok" }, h("b", {}, o.right), h("span", {}, "right")),
+        h("div", { class: "t-bad" }, h("b", {}, o.wrong), h("span", {}, "wrong")), h("div", {}, h("b", {}, o.skipped), h("span", {}, "skipped")))) : null,
+      r.subjects.length ? h("section", { class: "card" }, h("h2", {}, "By subject"), h("div", { class: "rc-legend small" }, h("span", {}, h("i", { class: "r" }), "Right"), h("span", {}, h("i", { class: "w" }), "Wrong"), h("span", {}, h("i", { class: "s" }), "Skipped")),
+        h("div", { class: "rc-list" }, r.subjects.map(sj => h("div", { class: "rc-sub" }, h("b", {}, capW(sj.subject)), bar(sj, "All questions"), bar(sj.main, "JEE Main level"), bar(sj.adv, "JEE Advanced level"))))) : null,
+      Object.keys(r.by_source).length > 1 ? h("section", { class: "card" }, h("h2", {}, "Where you answered"), h("div", { class: "rc-list" }, Object.entries(r.by_source).map(([k, t]) => bar(t, RC_SRC[k])))) : null,
+      sec("Strengths", "Chapters where you get 75% or more right.", r.strengths.map(c => chRow(c, [tps(c.strong_topics, "Best at"), lvl(c)].filter(Boolean).join(" · ")))),
+      sec("Weaknesses", "Chapters where you get less than 45% right. Work on these first.", r.weaknesses.map(c => chRow(c, [tps(c.weak_topics, "Weakest in"), lvl(c)].filter(Boolean).join(" · ")))),
+      sec("Good at JEE Main level, struggling at Advanced", "You handle the easier questions; the harder ones need practice.", r.main_not_adv.map(c => chRow(c, lvl(c)))),
+      sec("Getting there", "Between 45% and 75% right.", r.getting_there.map(c => chRow(c, tps(c.weak_topics, "Still weak in")))),
+      sec("Chapters you skip most", "Questions left blank count as lost marks. Try at least the ones you half-know.", r.skips.map(c => h("div", { class: "rc-ch" }, h("div", { class: "rc-ch-h" }, h("div", { class: "pc-t" }, h("b", {}, c.chapter), h("span", { class: "small muted" }, capW(c.subject))),
+        h("span", { class: "rc-pct warn" }, `${c.skipped} of ${c.n} skipped`))))),
+      o.n && !r.chapters ? h("div", { class: "card" }, h("p", { class: "empty" }, "Answer at least 4 questions in a chapter to see it here.")) : null,
+      o.n ? h("div", {}, h("a", { class: "btn gold", href: "#/practice/mistakes" }, "Go to my mistakes")) : null);
+  }, ["student"]);
 
   async function errorBankCard() {
     let r; try { r = await GET("/api/my/retries"); } catch (e) { return null; }

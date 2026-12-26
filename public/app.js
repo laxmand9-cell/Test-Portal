@@ -7373,7 +7373,7 @@ function drawPrint(view, papers, S, back) {
     const cap = x => (x ? x[0].toUpperCase() + x.slice(1).toLowerCase() : "");
     const RES = { wrong: ["Wrong", "bad"], blank: ["Skipped", ""], partial: ["Partly right", "warn"] };
     let pref = {}; try { pref = JSON.parse(localStorage.getItem("tp-mistakes") || "{}"); } catch (e) { pref = {}; }
-    let src = SRC.some(([k]) => k === pref.src) ? pref.src : "", tab = pref.tab === "profile" ? "profile" : "list", mk = ["", "none", "revisit", "clarified"].includes(pref.mk) ? pref.mk : "";
+    let src = SRC.some(([k]) => k === pref.src) ? pref.src : "", tab = "list", mk = ["", "none", "revisit", "clarified"].includes(pref.mk) ? pref.mk : "";
     const MARK = { clarified: ["Clarified", "ok"], revisit: ["Revisit", "warn"] };
     const markOf = i => i.mark || "none";
     const setMark = async (m, status) => { const was = m.mark; m.mark = m.mark === status ? "" : status;
@@ -7566,8 +7566,8 @@ function drawPrint(view, papers, S, back) {
     syncLists(pref.ch || "", pref.tp || "");
     listFilters.append(h("div", { class: "row filters" }, fType, fSub, fCh, fTp, fSort, h("label", { class: "imp-check" }, fHide, h("span", {}, "Hide the answer until I tap Show"))));
     drawSrc(); drawTab();
-    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/practice" }, "‹ Practice"), h("h1", {}, "My mistakes"), h("p", { class: "sub" }, "Every question you got wrong or skipped: in tests, practice, mock tests and PYQ papers. Tap one to see it again with the solution."))),
-      h("div", { class: "pt-seg" }, tabSeg), srcBox, markBox, profFilters, tiles, listFilters, box);
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/practice" }, "‹ Practice"), h("h1", {}, "My mistakes"), h("p", { class: "sub" }, "Every question you got wrong or skipped: in tests, practice, mock tests and PYQ papers. Mark each one Clarified or Revisit."))),
+      srcBox, markBox, tiles, listFilters, box);
     draw();
   }, ["student"]);
 

@@ -1571,3 +1571,18 @@ a.pt-tile:hover { border-color: color-mix(in srgb, var(--navy) 35%, var(--line))
 .pt-opts { display: flex; flex-wrap: wrap; gap: 10px; align-items: center }
 .pt-opts select, .pt-own .pt-fields select { width: auto; max-width: 100% }
 .pt-own .pt-fields { display: flex; flex-wrap: wrap; gap: 10px }
+
+/* ---- phones: a row of segmented buttons never makes the page wider than the screen.
+   (A row wider than the screen made phone browsers zoom the whole page out, so it filled only part of the screen.) */
+.seg { max-width: 100%; min-width: 0 }
+.seg button, .seg a { white-space: nowrap }
+@media (max-width: 600px) {
+  .seg { flex-wrap: wrap; border-radius: 16px }
+  .seg > button, .seg > a { flex: 1 1 auto; text-align: center }
+  /* question bank: PYQ / Non-PYQ / Generators / All questions as a 2 × 2 block, count under each name */
+  .bank-card .seg.pyq-seg { display: grid; grid-template-columns: 1fr 1fr; width: 100%; gap: 1.5px; background: var(--navy); border-radius: 14px }
+  .bank-card .seg.pyq-seg button { background: var(--surface); white-space: normal; padding: 8px 6px; line-height: 1.25; text-align: center }
+  .bank-card .seg.pyq-seg button.on { background: var(--navy) }
+  .bank-card .seg.pyq-seg button small { display: block; margin-top: 1px }
+  .bank-card .seg.pyq-seg button:last-child:nth-child(odd) { grid-column: 1 / -1 }
+}

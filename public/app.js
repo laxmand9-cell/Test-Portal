@@ -1369,7 +1369,7 @@
     const dif = h("select", { id: "qb-diff", "aria-label": "Level" }, h("option", { value: "" }, "Any level"), QLEVELS.map(d => h("option", { value: d }, lvLabel(d))));
     const size = h("select", { id: "qb-size", "aria-label": "Questions per page" }, [10, 15, 20].map(n => h("option", { value: n }, `${n} per page`)));
     const q = h("input", { id: "qb-q", placeholder: "Search words, chapter or exam", "aria-label": "Search" });
-    const tabsBox = h("div", { class: "bank-tabs", role: "tablist" }), pyqBox = h("div", { class: "seg" }), subjBox = h("div", { class: "subj-pills" });
+    const tabsBox = h("div", { class: "bank-tabs", role: "tablist" }), pyqBox = h("div", { class: "seg pyq-seg", role: "group", "aria-label": "PYQ or Non-PYQ" }), subjBox = h("div", { class: "subj-pills" });
     const viewSeg = h("div", { class: "seg", role: "group", "aria-label": "Past-year questions by chapter or by paper" });
     const examSeg = h("div", { class: "seg", role: "group", "aria-label": "Past-year questions of JEE Main or JEE Advanced" });
     const papersBox = h("div", { class: "yp-list", hidden: true }), paperHead = h("div", { class: "yp-head", hidden: true });

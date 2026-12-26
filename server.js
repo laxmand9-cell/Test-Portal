@@ -3967,6 +3967,146 @@ app.get("/api/my/mistakes/:tid/:qno", auth, wrap(async req => {
   return { ...q, options: JSON.parse(q.options || "[]") };
 }));
 
+// ---- every answer a student gave, wherever: institute tests, practice, mock tests, PYQ tests
+// [{ src: "test"|"practice"|"mock"|"pyq", ref, at, qid, test_id, qno, result, marked, key, subject, chapter, topic, level, qtype }]
+const BAD_RES = new Set(["wrong", "blank", "partial"]);
+async function myAttempts(student) {
+  const out = [];
+  const meta = new Map();
+  const loadMeta = async ids => { ids = [...new Set(ids.map(Number))].filter(i => i && !meta.has(i));
+    for (let i = 0; i < ids.length; i += 500)
+      for (const q of await qa(`SELECT id, subject, chapter, topic, difficulty, qtype, answer, tpl_id FROM questions WHERE ${inList("id", ids.slice(i, i + 500))}`)) meta.set(Number(q.id), q); };
+  const push = (o, q) => out.push(Object.assign(o, { subject: (q && q.subject) || o.subject || "", chapter: (q && q.chapter) || "", topic: (q && q.topic) || "", level: levelOf((q && q.difficulty) || "") || "", qtype: (q && q.qtype) || "", tpl: !!(q && q.tpl_id) }));
+  // institute tests (published)
+  for (const t of await qa(`SELECT t.*, r.answers AS my_answers FROM tests t JOIN results r ON r.test_id=t.id WHERE r.student_id=? AND t.published=1`, student)) {
+    const linked = new Map((await qa("SELECT qno, question_id FROM test_questions WHERE test_id=?", t.id)).map(r => [r.qno, Number(r.question_id)]));
+    await loadMeta([...linked.values()]);
+    const at = Date.parse(t.test_date || "") || Date.parse(String(t.created_at || "").replace(" ", "T") + "Z") || 0;
+    for (const d of markOne(t, t.my_answers).detail) {
+      if (["dropped", "nokey", "badkey", "extra"].includes(d.result)) continue;
+      const qid = linked.get(d.q);
+      push({ src: "test", ref: t.name, at, qid: qid || null, test_id: t.id, qno: d.q, result: d.result, marked: d.marked || "", key: d.key || "", subject: d.subject }, qid ? meta.get(qid) : null);
+    }
+  }
+  // practice: fixed sets once submitted, adaptive answer by answer
+  const prs = await qa("SELECT id, title, qids, answers, submitted_at, created_at, COALESCE(kind,'') AS kind, adapt FROM practice WHERE student_id=? AND (submitted_at IS NOT NULL OR kind='adaptive')", student);
+  await loadMeta(prs.flatMap(p => JSON.parse(p.qids || "[]")));
+  for (const p of prs) {
+    if (p.kind === "adaptive") { for (const l of adState(p).log || []) push({ src: "practice", ref: p.title, at: Number(l.at) || Number(p.created_at), qid: Number(l.id), result: l.r === "correct" ? "correct" : "wrong", marked: String(l.a == null ? "" : l.a) }, meta.get(Number(l.id))); continue; }
+    const a = JSON.parse(p.answers || "{}");
+    for (const id of JSON.parse(p.qids || "[]")) { const q = meta.get(Number(id)); if (!q) continue;
+      push({ src: "practice", ref: p.title, at: Number(p.submitted_at), qid: Number(id), result: practiceMark(q, a[id]), marked: String(a[id] == null ? "" : a[id]), key: q.answer || "" }, q); }
+  }
+  // mock and PYQ tests, once submitted
+  for (const st of await qa("SELECT * FROM self_tests WHERE student_id=? AND submitted_at IS NOT NULL", student)) {
+    const layout = selfLayout(st); if (!layout || !layout.sections) continue;
+    const qmap = JSON.parse(st.qmap || "{}"); await loadMeta(Object.values(qmap));
+    const key = Object.fromEntries(Object.entries(qmap).map(([qno, id]) => [qno, (meta.get(Number(id)) || {}).answer || ""]));
+    const sc = OMR.scoreAll([{ roll: "", test: "self", paper: "", status: "", layout: "self", answers: answersFromState(JSON.parse(st.state || "{}"), layout) }], { "*": key }, () => layout)[0];
+    for (const d of sc.detail) { const qid = Number(qmap[d.q]); if (!qid) continue;
+      push({ src: st.kind === "mock" ? "mock" : "pyq", ref: st.title, at: Number(st.submitted_at), qid, self_id: st.id, qno: d.q, result: d.result, marked: d.marked || "", key: d.key || "" }, meta.get(qid)); }
+  }
+  return out.sort((x, y) => y.at - x.at);
+}
+const isAdvLevel = l => l === "L4" || l === "L5";
+// strengths and weaknesses: by chapter, subtopic and the level of the questions (JEE Main L1-L3, JEE Advanced L4-L5)
+function mistakeProfile(att) {
+  const ch = new Map();
+  for (const a of att) {
+    if (!a.chapter) continue;
+    const k = `${a.subject}|${a.chapter}`;
+    if (!ch.has(k)) ch.set(k, { subject: a.subject, chapter: a.chapter, n: 0, ok: 0, main: { n: 0, ok: 0 }, adv: { n: 0, ok: 0 }, topics: new Map() });
+    const c = ch.get(k), good = a.result === "correct" || a.result === "bonus";
+    c.n++; if (good) c.ok++;
+    const band = isAdvLevel(a.level) ? c.adv : c.main; band.n++; if (good) band.ok++;
+    if (a.topic) { if (!c.topics.has(a.topic)) c.topics.set(a.topic, { topic: a.topic, n: 0, ok: 0 }); const t = c.topics.get(a.topic); t.n++; if (good) t.ok++; }
+  }
+  const pct = x => (x.n ? Math.round((x.ok / x.n) * 100) : null);
+  return [...ch.values()].map(c => {
+    const acc = pct(c), m = pct(c.main), v = pct(c.adv);
+    let verdict, tone;
+    if (c.n < 4) { verdict = "Too few questions yet"; tone = "new"; }
+    else if (m != null && v != null && c.main.n >= 3 && c.adv.n >= 2 && m >= 65 && v < 45) { verdict = "Good at JEE Main level, struggling at Advanced"; tone = "mid"; }
+    else if (acc >= 75) { verdict = "Strong"; tone = "good"; }
+    else if (acc < 45) { verdict = "Weak"; tone = "bad"; }
+    else { verdict = "Getting there"; tone = "mid"; }
+    const topics = [...c.topics.values()].filter(t => t.n >= 2).map(t => ({ topic: t.topic, n: t.n, pct: pct(t) })).sort((a, b) => a.pct - b.pct);
+    return { subject: c.subject, chapter: c.chapter, n: c.n, pct: acc, main: c.main.n ? { n: c.main.n, pct: m } : null, adv: c.adv.n ? { n: c.adv.n, pct: v } : null, verdict, tone,
+      weak_topics: topics.filter(t => t.pct < 50).slice(0, 4), strong_topics: topics.filter(t => t.pct >= 75).slice(-3).reverse() };
+  }).sort((a, b) => (a.tone === "new") - (b.tone === "new") || a.pct - b.pct);
+}
+app.get("/api/my/mistakes-all", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const att = await myAttempts(req.user.id);
+  // a question got wrong more than once shows once, with how many times
+  const seen = new Map();
+  for (const a of att) {
+    if (!BAD_RES.has(a.result)) continue;
+    const k = a.qid ? `q${a.qid}` : `t${a.test_id}.${a.qno}`;
+    if (seen.has(k)) { seen.get(k).times++; seen.get(k).srcs.add(a.src); continue; }
+    seen.set(k, Object.assign({}, a, { times: 1, srcs: new Set([a.src]) }));
+  }
+  const items = [...seen.values()].map(x => Object.assign(x, { srcs: [...x.srcs] }));
+  const counts = { all: items.length }; for (const x of items) for (const s of x.srcs) counts[s] = (counts[s] || 0) + 1;
+  return { items: items.slice(0, 600), counts, answered: att.length, profile: mistakeProfile(att) };
+}));
+// one question the student got wrong, with its solution (not a question of a test that has not happened yet)
+app.get("/api/my/question/:id", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const q = await q1(`SELECT id, text, image, options, solution, fmt, qtype, answer, passage_id FROM questions WHERE id=? AND COALESCE(hidden,0)=0 AND ${NOT_UPCOMING}`, Number(req.params.id));
+  if (!q) throw new HttpError(404, "Not found.");
+  const [m] = await withPassages([q]);
+  return Object.assign(mergePassage({ text: m.text, image: m.image, options: JSON.parse(m.options || "[]"), fmt: m.fmt, passage: m.passage, solution: m.solution }), { qtype: m.qtype, answer: m.answer });
+}));
+
+// ---- mock tests from the non-PYQ bank, chapters weighted like the real paper
+// Pattern: JEE Main 20 single + 5 numerical a subject (75, 3 hours); JEE Advanced 6 single + 6 one-or-more + 6 numerical a subject (54, 3 hours).
+// Chapter weights come from how often each chapter appears in that exam's past papers in the bank; equal weights where there are none.
+const MOCK_PATTERN = { "JEE Main": [["single", 20], ["integer", 5]], "JEE Advanced": [["single", 6], ["multi", 6], ["integer", 6]] };
+app.post("/api/my/mock", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const exam = PYQ_EXAMS.includes((req.body || {}).exam) ? req.body.exam : bad("Choose JEE Main or JEE Advanced.");
+  const open = await q1("SELECT COUNT(*) AS n FROM self_tests WHERE student_id=? AND submitted_at IS NULL", req.user.id);
+  if (Number(open.n) >= 10) bad("Finish or submit your unfinished tests first (10 are open).");
+  const lv = exam === "JEE Main" ? "difficulty IN ('L1','L2','L3')" : "difficulty IN ('L4','L5')";
+  const pool = await qa(`SELECT id, subject, chapter, qtype FROM questions WHERE bank='main' AND ${lv} AND year IS NULL AND COALESCE(exam,'')='' AND COALESCE(paper,'')=''
+      AND COALESCE(hidden,0)=0 AND tpl_id IS NULL AND passage_id IS NULL AND answer != '' AND qtype IN ('single','multi','integer','decimal') AND COALESCE(chapter,'') != '' AND ${NOT_UPCOMING}`);
+  const weightRows = await qa("SELECT subject, chapter, COUNT(*) AS n FROM questions WHERE exam=? AND COALESCE(hidden,0)=0 AND COALESCE(chapter,'') != '' GROUP BY subject, chapter", exam);
+  const W = new Map(weightRows.map(r => [`${subjUp(r.subject)}|${r.chapter}`, Number(r.n)]));
+  const had = new Set((await qa("SELECT qmap FROM self_tests WHERE student_id=? AND kind='mock' ORDER BY id DESC LIMIT 20", req.user.id)).flatMap(r => Object.values(JSON.parse(r.qmap || "{}")).map(Number)));
+  const shuffle = a => a.map(x => [Math.random(), x]).sort((p, q) => p[0] - q[0]).map(x => x[1]);
+  const fresh = list => [...shuffle(list.filter(q => !had.has(Number(q.id)))), ...shuffle(list.filter(q => had.has(Number(q.id))))];
+  const kindOf = q => (q.qtype === "decimal" ? "integer" : q.qtype);
+  const sections = [], qmap = {}, picked = new Set(); let qno = 0;
+  for (const subj of ["PHYSICS", "CHEMISTRY", "MATHEMATICS"]) {
+    const mine = pool.filter(q => subjUp(q.subject) === subj);
+    if (!mine.length) continue;
+    for (const [kind, want] of MOCK_PATTERN[exam]) {
+      const ofKind = mine.filter(q => kindOf(q) === kind && !picked.has(q.id));
+      if (!ofKind.length) continue;
+      // share the questions out over the chapters by weight (largest remainder), only chapters that have questions of this kind
+      const chs = [...new Set(ofKind.map(q => q.chapter))];
+      const w = chs.map(c => W.get(`${subj}|${c}`) || 0), tot = w.reduce((a, b) => a + b, 0) || 0;
+      const share = chs.map((c, i) => (tot ? (w[i] / tot) * want : want / chs.length));
+      const n = share.map(Math.floor); let left = want - n.reduce((a, b) => a + b, 0);
+      share.map((x, i) => [x - Math.floor(x), i]).sort((a, b) => b[0] - a[0]).forEach(([, i]) => { if (left > 0) { n[i]++; left--; } });
+      const take = [];
+      chs.forEach((c, i) => take.push(...fresh(ofKind.filter(q => q.chapter === c)).slice(0, n[i])));
+      if (take.length < want) take.push(...fresh(ofKind.filter(q => !take.includes(q))).slice(0, want - take.length));   // a chapter with too few: fill from the others
+      if (!take.length) continue;
+      const qt = kind === "integer" ? "decimal" : kind;   // numerical answers may have decimals
+      sections.push(OMR.section(`${subj[0] + subj.slice(1).toLowerCase()} - ${QT_NAME[qt]}`, subj, qt, take.length, Object.assign({}, SELF_MARKS[exam][qt])));
+      for (const q of take) { picked.add(q.id); qmap[++qno] = q.id; }
+    }
+  }
+  if (qno < 10) bad(`There aren't enough ${exam}-level practice questions in the bank yet for a mock test.`);
+  const full = MOCK_PATTERN[exam].reduce((a, [, n]) => a + n, 0) * 3, duration = qno >= full ? 180 : Math.max(20, Math.round((qno * 180) / full / 5) * 5);
+  const title = `${exam} mock test`;
+  const id = await insert(`INSERT INTO self_tests (student_id, kind, title, exam, layout, qmap, duration, created_at) VALUES (?,?,?,?,?,?,?,?)`,
+    req.user.id, "mock", title, exam, JSON.stringify({ id: "SELF", title, sections }), JSON.stringify(qmap), duration, Date.now());
+  return { id, questions: qno, duration };
+}));
+
 // ------------------------------------------------------------------ generators: concept readiness and the error bank
 // Every generator is one concept. A student's answers to any version of it, in tests and in practice, show how well they know it.
 const DAY = 864e5;

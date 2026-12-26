@@ -7097,25 +7097,26 @@ function drawPrint(view, papers, S, back) {
     if (sub === "mock") {
       const online = await onlineTestsCard();
       const pick = h("div", { class: "pw-grid two" });
-      const make = async (exam, count, btn) => {
+      const make = async (exam, btn) => {
         btn.disabled = true;
-        try {
-          const r = await GET("/api/my/pyq?exam=" + encodeURIComponent(exam));
-          const subs = [...new Set(r.chapters.map(c => c.subject))];
-          if (!subs.length) return toast(`No ${exam} questions are in the bank yet.`);
-          const x = await POST("/api/my/pyq", { kind: "custom", exam, chapters: subs.map(subject => ({ subject, chapter: "" })), count, types: [], mock: true });
-          location.hash = `#/pyq/${x.id}`;
-        } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+        try { const x = await POST("/api/my/mock", { exam }); location.hash = `#/pyq/${x.id}`; } catch (e) { toast(e.message); } finally { btn.disabled = false; }
       };
-      for (const [exam, count, text] of [["JEE Main", 75, "A full JEE Main paper made from past questions, Physics, Chemistry and Maths, 3 hours."],
-        ["JEE Advanced", 54, "A full JEE Advanced-style paper from past questions, with that exam's marking."]]) {
-        const btn = h("button", { class: "btn gold", type: "button" }, "Start");
-        btn.onclick = () => make(exam, count, btn);
-        pick.append(h("div", { class: "pw-tile static" }, h("div", { class: "pw-top" }, pwIcon("mock")), h("b", {}, exam), h("p", {}, text), h("div", {}, btn)));
+      for (const [exam, text] of [["JEE Main", "75 questions, 3 hours: 20 single correct and 5 numerical in each subject, +4 / −1. Chapters weighted like the real paper."],
+        ["JEE Advanced", "54 questions, 3 hours: single correct, one or more correct and numerical in each subject, with Advanced marking. Chapters weighted like the real paper."]]) {
+        const btn = h("button", { class: "btn gold pt-go", type: "button" }, "Start");
+        btn.onclick = () => make(exam, btn);
+        pick.append(h("div", { class: "pw-tile static" }, h("div", { class: "pw-top" }, pwIcon("mock")), h("b", {}, exam), h("p", {}, text), btn));
       }
+      const mocks = (await Promise.all(["JEE Main", "JEE Advanced"].map(x => GET("/api/my/pyq?exam=" + encodeURIComponent(x)).then(r => r.mine).catch(() => []))))
+        .flat().filter((m, i, A) => m.kind === "mock" && A.findIndex(y => y.id === m.id) === i).sort((x, y) => y.created_at - x.created_at);
+      const mineMock = mocks.length ? h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "My mock tests"))),
+        h("div", { class: "pt-grid" }, mocks.slice(0, 12).map(m => h("a", { class: "pt-tile mine", href: `#/pyq/${m.id}` },
+          h("div", { class: "pw-top" }, h("span", { class: "pt-k" }, new Date(m.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })),
+            m.status === "submitted" ? h("span", { class: "pt-best" }, h("b", {}, `${m.score}/${m.max}`), h("span", {}, "score")) : h("span", { class: "pill warn" }, m.status === "in_progress" ? "In progress" : "Not started")),
+          h("b", { class: "pt-t" }, m.title), h("span", { class: "pt-m" }, `${m.questions} questions · ${m.duration} min`))))) : null;
       return show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, "Mock tests"),
           h("p", { class: "sub" }, "Full tests with a timer, on the exam screen. Score and solutions right after."))),
-        online, h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Full mock test"), h("p", {}, "A new paper every time."))), pick));
+        online, h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Full mock test"), h("p", {}, "A new paper every time, from the institute's practice questions (not past papers)."))), pick), mineMock);
     }
 
     // ---- the Practice home
@@ -7158,9 +7159,7 @@ function drawPrint(view, papers, S, back) {
           pwTile("pyq", "#/pyq", "PYQ papers", "Solve papers from previous years."),
           pwTile("mock", "#/practice/mock", "Mock tests", "Take a full test with a timer."),
           pwTile("custom", "#/practice/custom", "Custom practice", "Make your own set from any chapter."))),
-      h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Practice by chapter")), h("a", { class: "pw-all", href: "#/practice/chapters" }, "See all ›")),
-        subjects.length > 1 ? seg : null, grid),
-      pastCard);
+      null);
   }, ["student"]);
   // ================================================================ PYQ tests: a whole past paper, or a paper made from many past papers
   const pyqWhen = t => new Date(t).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
@@ -7172,7 +7171,7 @@ function drawPrint(view, papers, S, back) {
   const pyqGo = async (b, btn) => { if (btn) btn.disabled = true;
     try { const x = await POST("/api/my/pyq", b); location.hash = `#/pyq/${x.id}`; } catch (e) { toast(e.message); } finally { if (btn) btn.disabled = false; } };
   // my PYQ tests for one exam, as tiles
-  const pyqMine = (mine, exam) => { const L = mine.filter(m => m.exam === exam); return L.length ? h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "My PYQ tests"))),
+  const pyqMine = (mine, exam) => { const L = mine.filter(m => m.exam === exam && m.kind !== "mock"); return L.length ? h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "My PYQ tests"))),
     h("div", { class: "pt-grid" }, L.slice(0, 12).map(m => h("a", { class: "pt-tile mine", href: `#/pyq/${m.id}` },
       h("div", { class: "pw-top" }, h("span", { class: "pt-k" }, new Date(m.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", ...(new Date(m.created_at).getFullYear() === new Date().getFullYear() ? {} : { year: "2-digit" }) })),
         m.status === "submitted" ? h("span", { class: "pt-best" }, h("b", {}, `${m.score}/${m.max}`), h("span", {}, "score")) : h("span", { class: "pill warn" }, m.status === "in_progress" ? "In progress" : "Not started")),
@@ -7367,18 +7366,23 @@ function drawPrint(view, papers, S, back) {
 
   // ================================================================ my mistakes: every wrong / skipped question till date, by subject → chapter → topic
   route(/^\/(?:practice\/)?mistakes$/, async view => {
-    const r = await GET("/api/my/mistakes");
+    const r = await GET("/api/my/mistakes-all");
+    r.items.forEach(i => (i.date = i.at ? new Date(i.at).toISOString().slice(0, 10) : ""));
+    const SRC = [["", "All"], ["test", "Tests"], ["practice", "Practice"], ["mock", "Mock tests"], ["pyq", "PYQ"]];
+    const SRC_NAME = { test: "Test", practice: "Practice", mock: "Mock test", pyq: "PYQ" };
     const cap = x => (x ? x[0].toUpperCase() + x.slice(1).toLowerCase() : "");
     const RES = { wrong: ["Wrong", "bad"], blank: ["Skipped", ""], partial: ["Partly right", "warn"] };
     let pref = {}; try { pref = JSON.parse(localStorage.getItem("tp-mistakes") || "{}"); } catch (e) { pref = {}; }
-    const keep = () => { try { localStorage.setItem("tp-mistakes", JSON.stringify({ type: fType.value, sub: fSub.value, ch: fCh.value, tp: fTp.value, test: fTest.value, sort: fSort.value, hide: fHide.checked })); } catch (e) { /* ignore */ } };
+    let src = SRC.some(([k]) => k === pref.src) ? pref.src : "", tab = pref.tab === "profile" ? "profile" : "list";
+    const keep = () => { try { localStorage.setItem("tp-mistakes", JSON.stringify({ type: fType.value, sub: fSub.value, ch: fCh.value, tp: fTp.value, src, tab, sort: fSort.value, hide: fHide.checked })); } catch (e) { /* ignore */ } };
     const sel = (id, label, opts, v) => h("select", { id, "aria-label": label }, opts.map(([k, t]) => h("option", { value: k, selected: v === k }, t)));
     const SUBJ_ORDER = ["physics", "chemistry", "mathematics", "maths", "biology", "botany", "zoology"];
     const subjects = [...new Set(r.items.map(i => cap(i.subject)))].sort((a, b) => ((SUBJ_ORDER.indexOf(a.toLowerCase()) + 1 || 99) - (SUBJ_ORDER.indexOf(b.toLowerCase()) + 1 || 99)) || a.localeCompare(b));
-    const tests = [...new Map(r.items.slice().reverse().map(i => [String(i.test_id), `${i.code} · ${i.test}`])).entries()];
     const fType = sel("mk-type", "Which questions", [["", "Wrong and skipped"], ["wrong", "Wrong only"], ["blank", "Skipped only"], ["partial", "Partly right only"]], pref.type || "");
     const fSub = sel("mk-sub", "Subject", [["", "All subjects"], ...subjects.map(s => [s, s])], pref.sub || "");
-    const fTest = sel("mk-test", "Test", [["", "All tests"], ...tests], pref.test || "");
+    const srcBox = h("div", { class: "pyq-chips", role: "group", "aria-label": "Where the mistakes are from" });
+    const drawSrc = () => srcBox.replaceChildren(...SRC.map(([k, t]) => h("button", { type: "button", class: "pyq-chip" + (k === src ? " on" : ""), "aria-pressed": String(k === src),
+      onclick: () => { src = k; drawSrc(); draw(); } }, t, h("small", { style: "font-weight:500;opacity:.75" }, ` ${(k ? r.counts[k] : r.counts.all) || 0}`))));
     const fHide = h("input", { type: "checkbox", id: "mk-hide", checked: pref.hide !== false });
     // chapter and subtopic lists follow the subject (and chapter) chosen
     const fCh = h("select", { id: "mk-ch", "aria-label": "Chapter" }), fTp = h("select", { id: "mk-tp", "aria-label": "Subtopic" });
@@ -7392,7 +7396,7 @@ function drawPrint(view, papers, S, back) {
       fill(fTp, "All subtopics", [...new Set(inCh.map(i => i.topic))].sort((a, b) => (!a - !b) || a.localeCompare(b)), wantTp);
       fTp.disabled = !fCh.value;
     };
-    const fSort = sel("mk-sort", "Sort chapters", [["az", "Chapters A–Z"], ["most", "Most mistakes first"], ["recent", "Latest test first"]], pref.sort || "az");
+    const fSort = sel("mk-sort", "Sort chapters", [["az", "Chapters A–Z"], ["most", "Most mistakes first"], ["recent", "Latest first"]], pref.sort || "az");
     const box = h("div", { style: "display:grid;gap:16px" }), tiles = h("div", { class: "stats" });
     const qCache = new Map();
 
@@ -7402,19 +7406,19 @@ function drawPrint(view, papers, S, back) {
         if (e.key === "ArrowRight") step(1); else if (e.key === "ArrowLeft") step(-1); else if (e.key === "Escape") closeFn(); };
       const step = k => { if (cur + k >= 0 && cur + k < list.length) { cur += k; draw(); } };
       async function draw() {
-        const m = list[cur], [label, tone] = RES[m.result] || [m.result, ""], k = `${m.test_id}:${m.qno}`;
+        const m = list[cur], [label, tone] = RES[m.result] || [m.result, ""], k = m.qid ? `q${m.qid}` : `${m.test_id}:${m.qno}`;
         const body = h("div", { class: "small muted" }, "Loading…");
         const reveal = h("div", { class: "ra-facts" },
           h("div", {}, h("span", {}, "Your answer"), h("b", { class: "mono" }, m.marked || "—")),
           h("div", {}, h("span", {}, "Correct answer"), h("b", { class: "mono" }, m.key || "—")),
-          h("div", {}, h("span", {}, "Marks"), h("b", {}, `${m.marks > 0 ? "+" : ""}${m.marks}`)),
-          h("div", {}, h("span", {}, "Got it right"), h("b", {}, `${m.right_pct}% of students`)));
+          h("div", {}, h("span", {}, "From"), h("b", {}, `${SRC_NAME[m.src] || ""} · ${m.ref || ""}`)),
+          m.times > 1 ? h("div", {}, h("span", {}, "Got it wrong"), h("b", {}, `${m.times} times`)) : null);
         const solBox = h("div");
         const hidden = fHide.checked;
         const showBtn = h("button", { class: "btn small", type: "button", onclick: () => { showBtn.remove(); reveal.hidden = false; solBox.hidden = false; } }, "Show answer and solution");
         reveal.hidden = hidden; solBox.hidden = hidden;
         show(bodyEl,
-          h("div", { class: "qv-head" }, h("b", {}, `${m.code} · Q${m.qno}`), h("span", { class: "pill " + tone }, label), h("span", { class: "small muted" }, `${cur + 1} of ${list.length}`),
+          h("div", { class: "qv-head" }, h("b", {}, m.qno && m.src !== "practice" ? `${m.ref} · Q${m.qno}` : m.ref || "Question"), h("span", { class: "pill " + tone }, label), h("span", { class: "small muted" }, `${cur + 1} of ${list.length}`),
             h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: () => closeFn() }, "✕")),
           h("div", { class: "chips" }, [cap(m.subject), m.chapter, m.topic].filter(Boolean).map(t => h("span", { class: "chip" }, t)), m.level ? lvPill(m.level) : null),
           body, hidden ? h("div", { class: "row" }, h("span", { class: "small muted" }, `Your answer: ${m.marked || "skipped"}`), showBtn) : null, reveal, solBox,
@@ -7423,7 +7427,7 @@ function drawPrint(view, papers, S, back) {
             h("button", { class: "btn ghost small", type: "button", disabled: cur >= list.length - 1, onclick: () => step(1) }, "Next ›")));
         bodyEl.parentElement.scrollTop = 0;
         let q = qCache.get(k);
-        if (!q) { try { q = await GET(`/api/my/mistakes/${m.test_id}/${m.qno}`); qCache.set(k, q); } catch (e) { body.textContent = e.message; return; } }
+        if (!q) { try { q = await GET(m.qid ? `/api/my/question/${m.qid}` : `/api/my/mistakes/${m.test_id}/${m.qno}`); qCache.set(k, q); } catch (e) { body.textContent = e.message; return; } }
         if (list[cur] !== m) return;
         show(body, q.fmt === "html" ? richNode(q.text) : q.text ? plainNode(q.text) : null,
           q.image ? h("img", { src: q.image, alt: `Question ${m.qno}`, style: "max-width:100%;border-radius:4px" }) : null,
@@ -7436,15 +7440,16 @@ function drawPrint(view, papers, S, back) {
 
     function draw() {
       keep();
-      const list = r.items.filter(i => (!fType.value || i.result === fType.value) && (!fSub.value || cap(i.subject) === fSub.value) && (!fTest.value || String(i.test_id) === fTest.value)
+      if (tab === "profile") return drawProfile();
+      const list = r.items.filter(i => (!fType.value || i.result === fType.value) && (!fSub.value || cap(i.subject) === fSub.value) && (!src || i.srcs.includes(src))
         && (any(fCh) || i.chapter === val(fCh)) && (any(fTp) || i.topic === val(fTp)));
       const cnt = k => list.filter(i => i.result === k).length;
       show(tiles,
         h("div", { class: "stat warn" }, h("b", {}, cnt("wrong")), h("span", {}, "Wrong")),
         h("div", { class: "stat" }, h("b", {}, cnt("blank")), h("span", {}, "Skipped")),
         cnt("partial") ? h("div", { class: "stat gold" }, h("b", {}, cnt("partial")), h("span", {}, "Partly right")) : null,
-        h("div", { class: "stat" }, h("b", {}, r.tests), h("span", {}, `Test${r.tests === 1 ? "" : "s"} so far`)));
-      if (!list.length) { show(box, h("div", { class: "card" }, h("p", { class: "empty" }, r.items.length ? "Nothing matches these choices." : "No mistakes to show yet. They appear here once your results are published."))); return; }
+        h("div", { class: "stat" }, h("b", {}, r.answered), h("span", {}, "Questions answered so far")));
+      if (!list.length) { show(box, h("div", { class: "card" }, h("p", { class: "empty" }, r.items.length ? "Nothing matches these choices." : "No mistakes yet. Every question you get wrong or skip, in tests, practice, mock tests and PYQ papers, shows up here."))); return; }
       // order: subject → chapter → topic → newest test first
       const ord = list.slice().sort((a, b) => ((SUBJ_ORDER.indexOf(a.subject.toLowerCase()) + 1 || 99) - (SUBJ_ORDER.indexOf(b.subject.toLowerCase()) + 1 || 99)) || cap(a.subject).localeCompare(cap(b.subject))
         || (!a.chapter - !b.chapter) || a.chapter.localeCompare(b.chapter) || (!a.topic - !b.topic) || a.topic.localeCompare(b.topic) || String(b.date).localeCompare(String(a.date)) || a.qno - b.qno);
@@ -7461,9 +7466,8 @@ function drawPrint(view, papers, S, back) {
       const open = ord.length <= 25;
       const row = m => { const [label, tone] = RES[m.result] || [m.result, ""];
         return h("button", { class: "mk-row", type: "button", onclick: () => popup(ord, ord.indexOf(m)) },
-          h("span", { class: "qdot " + tone }, m.qno), h("span", { class: "mk-main" }, h("b", {}, `${m.code}`), h("span", { class: "small muted" }, ` · ${fmtDate(m.date)}`)),
-          h("span", { class: "pill " + tone }, label), m.level ? h("span", { class: "mk-hide pill " + lvCls(m.level) }, lvLabel(m.level)) : h("span", { class: "mk-hide" }),
-          h("span", { class: "small muted mk-hide" }, `${m.right_pct}% got it`)); };
+          h("span", { class: "qdot " + tone }, m.times > 1 ? `${m.times}×` : "•"), h("span", { class: "mk-main" }, h("b", {}, m.ref || SRC_NAME[m.src]), h("span", { class: "small muted" }, ` · ${SRC_NAME[m.src]} · ${m.date ? fmtDate(m.date) : ""}`)),
+          h("span", { class: "pill " + tone }, label), m.level ? h("span", { class: "mk-hide pill " + lvCls(m.level) }, lvLabel(m.level)) : h("span", { class: "mk-hide" })); };
       show(box, ...[...bySub].map(([s, chs]) => {
         const n = [...chs.values()].reduce((a, tps) => a + [...tps.values()].reduce((x, l) => x + l.length, 0), 0);
         return h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, s), h("span", { class: "pill" }, `${n} question${n === 1 ? "" : "s"}`)),
@@ -7474,19 +7478,43 @@ function drawPrint(view, papers, S, back) {
               ...[...tps].map(([t, l]) => h("div", { class: "mk-topic" }, t ? h("div", { class: "mk-th small" }, t) : null, ...l.map(row))));
           }));
       }),
-      r.noQuestion.length ? h("p", { class: "small muted", style: "margin:0" }, `Not listed: ${r.noQuestion.map(x => `${x.count} from ${x.code}`).join(", ")}. Those tests have only an answer key in the portal, so their questions can't be shown.`) : null);
+      null);
     }
-    [fType, fTest, fSort, fHide].forEach(f => (f.onchange = draw));
+    [fType, fSort, fHide].forEach(f => (f.onchange = draw));
+    // ---- strengths and weaknesses: chapter by chapter, with JEE Main-level and Advanced-level questions apart
+    const TONE = { good: "ok", bad: "bad", mid: "warn", new: "" };
+    function drawProfile() {
+      const P = r.profile.filter(c => !pSub.value || cap(c.subject) === pSub.value);
+      show(tiles,
+        h("div", { class: "stat ok" }, h("b", {}, P.filter(c => c.tone === "good").length), h("span", {}, "Strong chapters")),
+        h("div", { class: "stat warn" }, h("b", {}, P.filter(c => c.tone === "mid").length), h("span", {}, "Getting there")),
+        h("div", { class: "stat bad" }, h("b", {}, P.filter(c => c.tone === "bad").length), h("span", {}, "Weak chapters")));
+      if (!P.length) { show(box, h("div", { class: "card" }, h("p", { class: "empty" }, "Your profile builds up as you answer questions in tests, practice, mock tests and PYQ papers."))); return; }
+      const band = (name, b) => b ? h("div", { class: "mp-band" }, h("span", { class: "small" }, name), h("div", { class: "meter" }, h("i", { style: `width:${Math.max(3, b.pct)}%;background:${b.pct >= 75 ? "var(--ok)" : b.pct >= 45 ? "var(--warn)" : "var(--bad)"}` })),
+        h("span", { class: "small" }, `${b.pct}%`), h("span", { class: "small muted" }, `of ${b.n}`)) : null;
+      show(box, h("div", { class: "mp-grid" }, P.map(c => h("div", { class: "mp-card " + c.tone },
+        h("div", { class: "mp-h" }, h("div", { class: "pc-t" }, h("b", {}, c.chapter), h("span", { class: "small muted" }, `${cap(c.subject)} · ${c.n} answered · ${c.pct}% right`)),
+          h("span", { class: "pill " + TONE[c.tone] }, c.verdict)),
+        band("JEE Main level", c.main), band("JEE Advanced level", c.adv),
+        c.weak_topics.length ? h("div", { class: "mp-tp" }, h("span", { class: "small muted" }, "Weak in "), ...c.weak_topics.map(t => h("span", { class: "chip bad" }, `${t.topic} · ${t.pct}%`))) : null,
+        c.strong_topics.length ? h("div", { class: "mp-tp" }, h("span", { class: "small muted" }, "Good at "), ...c.strong_topics.map(t => h("span", { class: "chip ok" }, `${t.topic} · ${t.pct}%`))) : null,
+        c.tone === "new" ? null : h("button", { class: "link small", type: "button", style: "justify-self:start", onclick: () => { tab = "list"; drawTab(); fSub.value = cap(c.subject); syncLists(c.chapter, ""); draw(); } }, "See my mistakes in this chapter ›")))));
+    }
+    const tabSeg = h("div", { class: "seg", role: "group", "aria-label": "View" }), listFilters = h("div", { class: "card" });
+    const pSubjects = [...new Set(r.profile.map(c => cap(c.subject)))].sort((a, b) => ((SUBJ_ORDER.indexOf(a.toLowerCase()) + 1 || 99) - (SUBJ_ORDER.indexOf(b.toLowerCase()) + 1 || 99)));
+    const pSub = sel("mk-psub", "Subject", [["", "All subjects"], ...pSubjects.map(x => [x, x])], ""), profFilters = h("div", { class: "pt-opts" }, pSub);
+    pSub.onchange = draw;
+    const drawTab = () => { tabSeg.replaceChildren(...[["list", "My mistakes"], ["profile", "Strengths & weaknesses"]].map(([k, t]) => h("button", { type: "button", class: k === tab ? "on" : "", "aria-pressed": String(k === tab), onclick: () => { tab = k; drawTab(); draw(); } }, t)));
+      listFilters.hidden = tab !== "list"; srcBox.hidden = tab !== "list"; profFilters.hidden = tab !== "profile" || pSubjects.length < 2; };
     fSub.onchange = () => { syncLists("", ""); draw(); };
     fCh.onchange = () => { syncLists(fCh.value, ""); draw(); };
     fTp.onchange = draw;
     syncLists(pref.ch || "", pref.tp || "");
-    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/practice" }, "‹ Practice"), h("h1", {}, "My mistakes"), h("p", { class: "sub" }, "Every question you got wrong or skipped, in all your tests so far. Tap one to try it again and see the solution."))),
+    listFilters.append(h("div", { class: "row filters" }, fType, fSub, fCh, fTp, fSort, h("label", { class: "imp-check" }, fHide, h("span", {}, "Hide the answer until I tap Show"))));
+    drawSrc(); drawTab();
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/practice" }, "‹ Practice"), h("h1", {}, "My mistakes"), h("p", { class: "sub" }, "Every question you got wrong or skipped: in tests, practice, mock tests and PYQ papers. Tap one to see it again with the solution."))),
       retryCard(await GET("/api/my/retries").catch(() => ({ items: [], due: 0, later: 0, cleared: 0 }))),
-      tiles,
-      h("div", { class: "card" }, h("div", { class: "row filters" }, fType, fSub, fCh, fTp, fTest, fSort,
-        h("label", { class: "imp-check" }, fHide, h("span", {}, "Hide the answer until I tap Show")))),
-      box);
+      h("div", { class: "pt-seg" }, tabSeg), srcBox, profFilters, tiles, listFilters, box);
     draw();
   }, ["student"]);
 

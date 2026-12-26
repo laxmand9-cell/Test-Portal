@@ -1586,3 +1586,13 @@ a.pt-tile:hover { border-color: color-mix(in srgb, var(--navy) 35%, var(--line))
   .bank-card .seg.pyq-seg button small { display: block; margin-top: 1px }
   .bank-card .seg.pyq-seg button:last-child:nth-child(odd) { grid-column: 1 / -1 }
 }
+
+/* ---- My mistakes: strengths and weaknesses */
+.mp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px }
+.mp-card { display: grid; gap: 10px; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 18px; min-width: 0 }
+.mp-card.good { border-left-color: var(--ok) } .mp-card.bad { border-left-color: var(--bad) } .mp-card.mid { border-left-color: var(--warn) }
+.mp-h { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px } .mp-h .pill { flex: none; max-width: 55%; white-space: normal; text-align: center }
+.mp-band { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) 2.8em 3.4em; align-items: center; gap: 8px }
+.mp-band .meter { height: 7px; border-radius: 99px }
+.mp-tp { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
+.chip.bad { background: var(--bad-soft); color: var(--bad) } .chip.ok { background: var(--ok-soft); color: var(--ok) }

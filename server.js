@@ -14,6 +14,7 @@ const crypto = require("crypto");
 const { openDatabase, tableColumns } = require("./db");
 const BANKTOOLS = require("./bank-tools");
 const DUPES = require("./dupes");
+const { stemOnly } = require("./stemopts");
 const OMR = require("./public/vendor/omr_core.js");
 const TPL = require("./public/vendor/tpl_core.js");
 
@@ -2429,6 +2430,8 @@ app.post("/api/templates/delete", auth, central, wrap(async req => {
 // (a paper must keep the exact question for marking and reviews). The same numbers are never stored twice.
 // forStudent: a copy that sits in a paper not yet published is never handed to a student (that would show the paper early)
 async function genCopy(T, v, by, forStudent) {
+  // a generator whose text also lists its options: the list is left out of the saved question
+  if ((T.qtype === "single" || T.qtype === "multi") && Array.isArray(v.options)) v = Object.assign({}, v, { text: stemOnly({ text: v.text, options: v.options }) });
   const opts = JSON.stringify(v.options || []);
   const hit = await q1(`SELECT id FROM questions WHERE tpl_id=? AND tpl_vals=? AND COALESCE(tpl_form,0)=? AND text=? AND options=?
       ${forStudent ? "AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND x.published=0)" : ""} ORDER BY id LIMIT 1`,
@@ -4168,6 +4171,31 @@ app.get("/api/my/question/:id", auth, wrap(async req => {
   return Object.assign(mergePassage({ text: m.text, image: m.image, options: JSON.parse(m.options || "[]"), fmt: m.fmt, passage: m.passage, solution: m.solution }), { qtype: m.qtype, answer: m.answer });
 }));
 
+// ---- once: questions whose text also lists their options at the end lose that list (the options stay as options).
+// The old text of every question changed is kept in text_backups, so it can be put back.
+async function cleanRepeatedOptions() {
+  if (await q1("SELECT key FROM settings WHERE key='fix.stemopts.v1'")) return;
+  let last = 0, fixed = 0;
+  for (;;) {
+    const rows = await qa("SELECT id, text, options, fmt FROM questions WHERE id>? AND qtype IN ('single','multi') AND options IS NOT NULL AND options NOT IN ('', '[]') ORDER BY id LIMIT 500", last);
+    if (!rows.length) break;
+    for (const r of rows) {
+      let opts; try { opts = JSON.parse(r.options || "[]"); } catch (e) { continue; }
+      const t = stemOnly({ text: r.text, options: opts, fmt: r.fmt });
+      if (t !== r.text && t.trim()) {
+        await db.tx(async () => {
+          await run("INSERT INTO text_backups (question_id, text, reason, at) VALUES (?,?,?,?)", r.id, r.text, "repeated options", Date.now());
+          await run("UPDATE questions SET text=? WHERE id=?", t, r.id);
+        });
+        fixed++;
+      }
+    }
+    last = rows[rows.length - 1].id;
+  }
+  await run("INSERT INTO settings (key, value) VALUES ('fix.stemopts.v1', ?)", `${fixed} questions, ${new Date().toISOString().slice(0, 10)}`);
+  console.log(`Repeated options taken out of ${fixed} question texts (old texts kept in text_backups).`);
+}
+
 // ---- practice that strengthens weak areas: questions like the ones a student got wrong
 // A generator question comes back as the same generator with new numbers. A bank question brings the closest unseen
 // questions: same chapter and subtopic, same kind (single correct or numerical), the same level or one easier,
@@ -4789,4 +4817,5 @@ async function namesFromList() {
     console.log(`Created central admin "${u}".${process.env.ADMIN_PASSWORD ? "" : ` First password: ${p}`} Log in and change the password.`);
   }
   app.listen(PORT, () => console.log(`Test portal running on http://localhost:${PORT}`));
+  setTimeout(() => cleanRepeatedOptions().catch(e => console.error("Cleaning repeated options:", e.message)), 5000);
 })().catch(e => { console.error("Could not start:", e.message); process.exit(1); });

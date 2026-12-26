@@ -48,6 +48,7 @@ const TABLES = [
      duration INTEGER NOT NULL DEFAULT 180, created_at BIGINT NOT NULL, started_at BIGINT, ends_at BIGINT, state TEXT NOT NULL DEFAULT '{}',
      submitted_at BIGINT, score INTEGER, max INTEGER, result TEXT NOT NULL DEFAULT '')`,
   `mistake_marks (id {ID}, student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, mkey TEXT NOT NULL, status TEXT NOT NULL DEFAULT '', updated_at BIGINT NOT NULL, UNIQUE(student_id, mkey))`,
+  `text_backups (id {ID}, question_id INTEGER NOT NULL, text TEXT, reason TEXT NOT NULL DEFAULT '', at BIGINT NOT NULL)`,
   `templates (id {ID}, title TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '', chapter TEXT NOT NULL DEFAULT '', topic TEXT NOT NULL DEFAULT '', qtype TEXT NOT NULL DEFAULT 'single', difficulty TEXT NOT NULL DEFAULT 'Medium', spec TEXT NOT NULL DEFAULT '{}', image TEXT NOT NULL DEFAULT '', hidden INTEGER DEFAULT 0, created_by INTEGER, created_at BIGINT, updated_at BIGINT)`,
   `batch_types (id {ID}, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT '11')`,
   `audit (id {ID}, at BIGINT NOT NULL, user_id INTEGER, who TEXT NOT NULL DEFAULT '', action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '')`,

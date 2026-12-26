@@ -1644,3 +1644,8 @@ a.pt-tile:hover { border-color: color-mix(in srgb, var(--navy) 35%, var(--line))
 .rc-pct { flex: none; font-weight: 800; font-size: 15px; padding: 3px 10px; border-radius: 99px }
 .rc-pct.ok { background: var(--ok-soft); color: var(--ok) } .rc-pct.bad { background: var(--bad-soft); color: var(--bad) } .rc-pct.warn { background: var(--warn-soft, color-mix(in srgb, var(--warn) 18%, transparent)); color: var(--warn) }
 @media (max-width: 420px) { .rc-bar { grid-template-columns: 7.5em minmax(0, 1fr) 2.8em 3.2em } }
+.rc-fix { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; border-color: color-mix(in srgb, var(--gold) 55%, var(--line)) }
+.rc-fix h2 { margin: 0 }
+.wa-st { display: grid; gap: 4px; margin-top: 8px } .wa-st a { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 8px; text-decoration: none; color: var(--fg) }
+.wa-st a:hover { background: color-mix(in srgb, var(--line) 50%, transparent) }
+.t-warn { color: var(--warn) }

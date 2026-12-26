@@ -3740,6 +3740,20 @@ async function adNext(p, st, studentId) {
   const av = {}; for (const x of [...pools.bank, ...pools.gens]) (av[x.k] = av[x.k] || new Set()).add(x.level);
   st.av = Object.fromEntries(Object.entries(av).map(([k, v]) => [k, QLEVELS.filter(l => v.has(l))]));
   for (const k of topics) if (!st.lv[k]) { const l = adNearest(adStartLevel(h, k), st.av[k]); st.lv[k] = { level: l, start: l, streak: 0, n: 0, right: 0, wrong: 0 }; }
+  // a planned practice (similar questions): the plan in order, then any missed question that is due back
+  if (Array.isArray(st.plan)) {
+    while (st.plan.length) {
+      const it = st.plan.shift();
+      if (it.tpl) {
+        const tp = pools.gens.find(t => t.id === it.tpl);   // the plan's chapters are this practice's scopes, so its generators are in the pool
+        const id = tp && await adGenQuestion(tp, studentId, ctx);
+        if (id) return { id, k: it.k, src: "gen", tpl: it.tpl, level: it.level, from: it.from };
+      } else if (!used.has(it.id)) return { id: it.id, k: it.k, src: "bank", level: it.level, from: it.from };
+    }
+    const due = (st.retry || []).shift();
+    const tp = due && pools.gens.find(t => t.id === due.tpl), id = tp && await adGenQuestion(tp, studentId, ctx);
+    return id ? { id, k: due.k, src: "gen", tpl: tp.id, level: tp.level, retry: true, from: due.from } : null;
+  }
   // 0. generator questions the student got wrong before (in a test or a practice) and that are due again come back here
   // with new numbers: one in every three questions until they are done
   if (!Array.isArray(st.eb)) {
@@ -3787,7 +3801,7 @@ async function adNext(p, st, studentId) {
 async function adServe(p, st, studentId) {
   const got = await adNext(p, st, studentId);
   if (!got) return null;
-  st.cur = { id: got.id, k: got.k, src: got.src, tpl: got.tpl || null, level: got.level, retry: !!got.retry, at: Date.now() };
+  st.cur = { id: got.id, k: got.k, src: got.src, tpl: got.tpl || null, level: got.level, retry: !!got.retry, at: Date.now(), from: got.from || undefined };
   const ids = JSON.parse(p.qids || "[]"); if (!ids.includes(got.id)) ids.push(got.id);
   p.qids = JSON.stringify(ids);
   return st.cur;
@@ -3870,7 +3884,20 @@ app.post("/api/my/practice/:id/answer", auth, wrap(async req => {
   const a = b.skip ? "" : str(b.answer, 12).toUpperCase(), result = practiceMark(q, a), now = Date.now(), ms = Math.min(AD_TIME_CAP, Math.max(0, now - Number(cur.at || now)));
   const lv = st.lv[cur.k] || (st.lv[cur.k] = { level: cur.level, start: cur.level, streak: 0, n: 0, right: 0, wrong: 0 });
   const tl = lv.level, move = adMove(lv, result, ms, (st.av || {})[cur.k]);
-  st.log.push({ id: cur.id, k: cur.k, level: cur.level, tl, a, r: result, qt: q.qtype, ms, at: now, src: cur.src, tpl: cur.tpl, retry: cur.retry || undefined, mv: move || undefined });
+  st.log.push({ id: cur.id, k: cur.k, level: cur.level, tl, a, r: result, qt: q.qtype, ms, at: now, src: cur.src, tpl: cur.tpl, retry: cur.retry || undefined, mv: move || undefined, from: cur.from || undefined });
+  // two right in a row on questions like one mistake: that mistake counts as clarified
+  let clarified = false;
+  if (cur.from && result === "correct") {
+    const mine = st.log.filter(l => l.from === cur.from).slice(-2);
+    if (mine.length === 2 && mine.every(l => l.r === "correct")) {
+      const m = await q1("SELECT status FROM mistake_marks WHERE student_id=? AND mkey=?", req.user.id, cur.from);
+      if (!m || m.status !== "clarified") {
+        await run("DELETE FROM mistake_marks WHERE student_id=? AND mkey=?", req.user.id, cur.from);
+        await run("INSERT INTO mistake_marks (student_id, mkey, status, updated_at) VALUES (?,?,?,?)", req.user.id, cur.from, "clarified", now);
+        clarified = true;
+      }
+    }
+  }
   st.cur = null;
   // a miss comes back: the same generator with new numbers, or (for a bank question) a generator on the same subtopic
   let comeback = false;
@@ -3882,13 +3909,13 @@ app.post("/api/my/practice/:id/answer", auth, wrap(async req => {
       const near = g.sort((x, y) => Math.abs(adIdx(levelOf(x.difficulty)) - adIdx(lv.level)) - Math.abs(adIdx(levelOf(y.difficulty)) - adIdx(lv.level)) || Math.random() - 0.5)[0];
       tpl = near ? near.id : null;
     }
-    if (tpl && !(st.retry || []).some(r => r.tpl === tpl)) { (st.retry = st.retry || []).push({ tpl, k: cur.k, at: st.log.length + AD_RETRY_GAP }); comeback = true; }
+    if (tpl && !(st.retry || []).some(r => r.tpl === tpl)) { (st.retry = st.retry || []).push({ tpl, k: cur.k, at: st.log.length + AD_RETRY_GAP, from: cur.from }); comeback = true; }
   }
   const answers = Object.fromEntries(st.log.filter(l => l.a).map(l => [l.id, l.a]));
   const finished = st.log.length >= st.target;
   if (finished) await adFinish(p, st); else await adSave(p, st, { answers: JSON.stringify(answers) });
   const { topic, chapter } = adSplit(cur.k);
-  return { result, given: a, answer: q.answer, solution: q.solution, fmt: q.fmt, move, level: lv.level, was: tl, topic: topic || chapter, comeback, finished, answered: st.log.length, target: st.target };
+  return { result, given: a, answer: q.answer, solution: q.solution, fmt: q.fmt, move, clarified, level: lv.level, was: tl, topic: topic || chapter, comeback, finished, answered: st.log.length, target: st.target };
 }));
 app.post("/api/my/practice/:id/finish", auth, wrap(async req => {
   const { p, st } = await adLoad(req);
@@ -4054,7 +4081,10 @@ app.get("/api/my/mistakes-all", auth, wrap(async req => {
 // report card: overall, by subject, strengths, weaknesses and what they skip, from every answer they have given
 app.get("/api/my/report", auth, wrap(async req => {
   if (req.user.role !== "student") forbid();
-  const att = (await myAttempts(req.user.id)).filter(a => !["dropped", "nokey", "badkey", "extra"].includes(a.result));
+  return studentReport(req.user.id);
+}));
+async function studentReport(studentId, attIn) {
+  const att = (attIn || await myAttempts(studentId)).filter(a => !["dropped", "nokey", "badkey", "extra"].includes(a.result));
   const tally = L => { const n = L.length, ok = L.filter(a => a.result === "correct" || a.result === "bonus").length, sk = L.filter(a => a.result === "blank").length;
     return { n, right: ok, skipped: sk, wrong: n - ok - sk, pct: n ? Math.round((ok / n) * 100) : null, attempted_pct: n - sk ? Math.round((ok / (n - sk)) * 100) : null }; };
   const subjects = [...new Set(att.map(a => subjUp(a.subject)).filter(Boolean))].sort((x, y) => (["PHYSICS", "CHEMISTRY", "MATHEMATICS"].indexOf(x) + 1 || 9) - (["PHYSICS", "CHEMISTRY", "MATHEMATICS"].indexOf(y) + 1 || 9))
@@ -4070,6 +4100,44 @@ app.get("/api/my/report", auth, wrap(async req => {
     skips: prof.filter(c => c.skipped >= 2 && c.skipped / c.n >= 0.3).sort((a, b) => b.skipped / b.n - a.skipped / a.n).slice(0, 6).map(c => ({ subject: c.subject, chapter: c.chapter, skipped: c.skipped, n: c.n })),
     chapters: prof.length,
   };
+}
+// admins: one student's report card, and a batch's weak chapters
+async function scopedStudent(req, id) {
+  const scope = await campusScope(req.user), u = await q1("SELECT id, name, roll, campus_id, batch_id FROM users WHERE id=? AND role='student'", Number(id));
+  if (!u || !inScope(scope, u.campus_id)) throw new HttpError(404, "Student not found.");
+  return u;
+}
+app.get("/api/students/:id/report", auth, admin, wrap(async req => {
+  const u = await scopedStudent(req, req.params.id), b = u.batch_id && await q1("SELECT name FROM batches WHERE id=?", u.batch_id);
+  return Object.assign(await studentReport(u.id), { student: { id: u.id, name: u.name, roll: u.roll, batch: b ? b.name : "" } });
+}));
+const weakCache = new Map();
+app.get("/api/weak-areas", auth, admin, wrap(async req => {
+  const scope = await campusScope(req.user), batchId = Number(req.query.batch_id);
+  const b = batchId && await q1("SELECT id, name, campus_id FROM batches WHERE id=?", batchId);
+  if (!b || !inScope(scope, b.campus_id)) bad("Choose a batch.");
+  const hit = weakCache.get(b.id); if (hit && Date.now() - hit.at < 5 * 60e3 && !req.query.fresh) return hit.out;
+  const students = await qa("SELECT id, name, roll FROM users WHERE role='student' AND active=1 AND batch_id=? ORDER BY roll, name", b.id);
+  const ch = new Map(); let withData = 0;
+  for (const st of students) {
+    const prof = mistakeProfile(await myAttempts(st.id)).filter(c => c.tone !== "new");
+    if (prof.length) withData++;
+    for (const c of prof) {
+      const k = `${c.subject}|${c.chapter}`;
+      if (!ch.has(k)) ch.set(k, { subject: c.subject, chapter: c.chapter, students: 0, weak: [], mid: 0, strong: 0, sum: 0, topics: new Map() });
+      const x = ch.get(k); x.students++; x.sum += c.pct;
+      if (c.tone === "bad") x.weak.push({ id: st.id, name: st.name, roll: st.roll, pct: c.pct, n: c.n, adv_only: false });
+      else if (c.verdict.startsWith("Good at JEE Main")) { x.mid++; x.weak.push({ id: st.id, name: st.name, roll: st.roll, pct: c.pct, n: c.n, adv_only: true }); }
+      else if (c.tone === "good") x.strong++; else x.mid++;
+      for (const t of c.weak_topics) x.topics.set(t.topic, (x.topics.get(t.topic) || 0) + 1);
+    }
+  }
+  const rows = [...ch.values()].map(x => ({ subject: x.subject, chapter: x.chapter, students: x.students, avg: Math.round(x.sum / x.students), strong: x.strong,
+    weak: x.weak.sort((a, c) => a.pct - c.pct), weak_topics: [...x.topics].sort((a, c) => c[1] - a[1]).slice(0, 4).map(([topic, n]) => ({ topic, n })) }))
+    .sort((a, c) => c.weak.length - a.weak.length || a.avg - c.avg);
+  const out = { batch: b.name, students: students.length, with_data: withData, rows };
+  weakCache.set(b.id, { at: Date.now(), out });
+  return out;
 }));
 // the student's own mark on a mistake: clarified, revisit, or none
 app.put("/api/my/mistake-mark", auth, wrap(async req => {
@@ -4098,6 +4166,89 @@ app.get("/api/my/question/:id", auth, wrap(async req => {
   if (!q) throw new HttpError(404, "Not found.");
   const [m] = await withPassages([q]);
   return Object.assign(mergePassage({ text: m.text, image: m.image, options: JSON.parse(m.options || "[]"), fmt: m.fmt, passage: m.passage, solution: m.solution }), { qtype: m.qtype, answer: m.answer });
+}));
+
+// ---- practice that strengthens weak areas: questions like the ones a student got wrong
+// A generator question comes back as the same generator with new numbers. A bank question brings the closest unseen
+// questions: same chapter and subtopic, same kind (single correct or numerical), the same level or one easier,
+// ranked by how alike the wording is (near-copies left out); a generator on that subtopic when the bank has none.
+const SIM_TYPE = qt => (qt === "single" ? "single" : qt === "integer" || qt === "decimal" ? "num" : qt);
+function simScore(a, b) {
+  const A = new Set(a), B = new Set(b); if (!A.size || !B.size) return 0;
+  let both = 0; for (const w of A) if (B.has(w)) both++;
+  return both / (A.size + B.size - both);
+}
+async function planSimilar(studentId, sources, per, h) {
+  const plan = [], used = new Set(sources.map(x => x.qid));
+  const meta = new Map((await qa(`SELECT id, subject, chapter, COALESCE(topic,'') AS topic, qtype, difficulty, tpl_id, text, options FROM questions WHERE ${inList("id", sources.map(x => x.qid))}`)).map(q => [q.id, q]));
+  const poolCache = new Map();
+  for (const src of sources) {
+    const q = meta.get(src.qid); if (!q) continue;
+    const k = adKey(q.subject, q.chapter, q.topic), lvl = levelOf(q.difficulty) || "L2", from = src.mkey || `q${q.id}`;
+    if (q.tpl_id && await q1("SELECT id FROM templates WHERE id=? AND COALESCE(hidden,0)=0 AND qtype IN ('single','integer','decimal')", q.tpl_id)) {
+      for (let i = 0; i < per; i++) plan.push({ tpl: Number(q.tpl_id), k, level: lvl, from });
+      continue;
+    }
+    const ck = `${q.subject}|${q.chapter}`;
+    if (!poolCache.has(ck)) poolCache.set(ck, await qa(`SELECT id, COALESCE(topic,'') AS topic, qtype, difficulty, text, options FROM questions WHERE subject=? AND chapter=? AND tpl_id IS NULL AND passage_id IS NULL AND ${AD_Q_OK}`, q.subject, q.chapter));
+    const words = DUPES.qWords(q.text, q.options), li = adIdx(lvl);
+    const okLevel = c => { const d = li - adIdx(levelOf(c.difficulty)); return d === 0 || d === 1; };
+    const fresh = poolCache.get(ck).filter(c => !used.has(c.id) && !h.seen.has(c.id) && !h.rightIds.has(c.id) && SIM_TYPE(c.qtype) === SIM_TYPE(q.qtype));
+    const rank = L => L.map(c => ({ c, s: simScore(words, DUPES.qWords(c.text, c.options)) })).filter(x => x.s < 0.9).sort((a, b) => b.s - a.s).map(x => x.c);
+    let pick = rank(fresh.filter(c => c.topic === q.topic && okLevel(c)));
+    if (pick.length < per) pick = pick.concat(rank(fresh.filter(c => c.topic === q.topic && !okLevel(c) && !pick.includes(c))));
+    if (pick.length < per) pick = pick.concat(rank(fresh.filter(c => c.topic !== q.topic && okLevel(c) && !pick.includes(c))));
+    for (const c of pick.slice(0, per)) { used.add(c.id); plan.push({ id: c.id, k: adKey(q.subject, q.chapter, c.topic), level: levelOf(c.difficulty), from }); }
+    // nothing in the bank: a generator on that subtopic
+    for (let i = Math.min(pick.length, per); i < per; i++) {
+      const g = await qa("SELECT id, difficulty FROM templates WHERE COALESCE(hidden,0)=0 AND lower(subject)=lower(?) AND chapter=? AND COALESCE(topic,'')=? AND qtype IN ('single','integer','decimal')", q.subject, q.chapter, q.topic);
+      if (!g.length) break;
+      const near = g.sort((x, y) => Math.abs(adIdx(levelOf(x.difficulty)) - li) - Math.abs(adIdx(levelOf(y.difficulty)) - li))[0];
+      plan.push({ tpl: near.id, k, level: levelOf(near.difficulty), from });
+    }
+  }
+  return plan;
+}
+async function startPlanned(studentId, plan, title) {
+  if (!plan.length) bad("No similar questions are in the bank for these yet.");
+  const scopes = [...new Map(plan.map(x => { const c = adSplit(x.k); return [`${c.subject}|${c.chapter}`, { subject: c.subject, chapter: c.chapter }]; })).values()];
+  const st = { v: 1, target: plan.length, scopes, lv: {}, log: [], retry: [], active: [], dead: [], cur: null, eb: [], plan, kind2: "similar" };
+  const p = { qids: "[]" };
+  if (!(await adServe(p, st, studentId))) bad("No similar questions are in the bank for these yet.");
+  return insert("INSERT INTO practice (student_id, created_at, title, qids, kind, adapt) VALUES (?,?,?,?,?,?)", studentId, Date.now(), title.slice(0, 160), p.qids, "adaptive", JSON.stringify(st));
+}
+// "Practise similar" on one mistake: 3 questions like it
+app.post("/api/my/similar", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const qid = Number((req.body || {}).qid), mkey = str((req.body || {}).mkey, 60) || `q${qid}`;
+  const q = qid && await q1(`SELECT id, chapter FROM questions WHERE id=? AND ${NOT_UPCOMING}`, qid);
+  if (!q) bad("This question can't be practised.");
+  const plan = await planSimilar(req.user.id, [{ qid, mkey }], 3, await adHistory(req.user.id));
+  const n = plan.length;
+  return { id: await startPlanned(req.user.id, plan, `Similar to a mistake · ${q.chapter || "practice"}`), questions: n };
+}));
+// "Fix my weak spots": 15 questions from the 3 weakest chapters, mostly their weakest subtopics, easier ones first
+app.post("/api/my/fix-weak", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const att = await myAttempts(req.user.id), prof = mistakeProfile(att).filter(c => c.tone !== "new");
+  let weak = prof.filter(c => c.tone === "bad" || c.verdict.startsWith("Good at JEE Main"));
+  if (!weak.length) weak = prof.filter(c => c.tone === "mid");
+  weak = weak.sort((a, b) => a.pct - b.pct).slice(0, 3);
+  if (!weak.length) bad("You don't have weak chapters yet. Answer a few more questions first.");
+  const marks = new Map((await qa("SELECT mkey, status FROM mistake_marks WHERE student_id=?", req.user.id)).map(r => [r.mkey, r.status]));
+  const sources = [], seen = new Set();
+  for (const c of weak) {
+    const wt = new Set(c.weak_topics.map(t => t.topic));
+    const ms = att.filter(a => a.qid && BAD_RES.has(a.result) && a.subject === c.subject && a.chapter === c.chapter && marks.get(`q${a.qid}`) !== "clarified" && !seen.has(a.qid))
+      .sort((a, b) => (wt.has(b.topic) - wt.has(a.topic)) || b.at - a.at);
+    let n = 0; for (const m of ms) { if (n >= 5 || seen.has(m.qid)) continue; seen.add(m.qid); sources.push({ qid: m.qid, mkey: `q${m.qid}` }); n++; }
+  }
+  const h = await adHistory(req.user.id);
+  let plan = await planSimilar(req.user.id, sources, 1, h);
+  if (plan.length < 15) { const more = await planSimilar(req.user.id, sources, 2, h); for (const x of more) if (plan.length < 15 && !plan.some(y => (y.id && y.id === x.id))) plan.push(x); }
+  plan = plan.slice(0, 15).sort((a, b) => adIdx(a.level) - adIdx(b.level));
+  const n = plan.length;
+  return { id: await startPlanned(req.user.id, plan, `Fix my weak spots · ${weak.map(c => c.chapter).join(", ")}`), questions: n, chapters: weak.map(c => c.chapter) };
 }));
 
 // ---- mock tests from the non-PYQ bank, chapters weighted like the real paper

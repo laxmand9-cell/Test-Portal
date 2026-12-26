@@ -15,26 +15,23 @@ function findEnd(d, t, i) {
   }
   return -1;
 }
-// text -> [{ math: false, data }] / [{ math: true, data, l, r, display }]
+// text -> [{ math: false, data }] / [{ math: true, data, l, r, display }], cut exactly as the page's auto-render cuts it:
+// the earliest opening mark of any kind, the first mark in the list that fits there, then its closing mark
+const LEFT = new RegExp("(" + DELIMS.map(d => d[0].replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&")).join("|") + ")");
 function split(t) {
-  let parts = [{ math: false, data: String(t || "") }];
-  for (const [l, r, display] of DELIMS) {
-    const next = [];
-    for (const p of parts) {
-      if (p.math) { next.push(p); continue; }
-      let s = p.data, idx;
-      while ((idx = s.indexOf(l)) !== -1) {
-        if (idx > 0) next.push({ math: false, data: s.slice(0, idx) });
-        const e = findEnd(r, s, idx + l.length);
-        if (e === -1) { next.push({ math: false, data: s.slice(idx) }); s = ""; break; }
-        next.push({ math: true, data: s.slice(idx + l.length, e), l, r, display });
-        s = s.slice(e + r.length);
-      }
-      if (s) next.push({ math: false, data: s });
-    }
-    parts = next;
+  let s = String(t || "");
+  const out = [];
+  let i;
+  while ((i = s.search(LEFT)) !== -1) {
+    if (i > 0) { out.push({ math: false, data: s.slice(0, i) }); s = s.slice(i); }
+    const d = DELIMS.find(x => s.startsWith(x[0]));
+    const e = findEnd(d[1], s, d[0].length);
+    if (e === -1) break;
+    out.push({ math: true, data: s.slice(d[0].length, e), l: d[0], r: d[1], display: d[2] });
+    s = s.slice(e + d[1].length);
   }
-  return parts;
+  if (s) out.push({ math: false, data: s });
+  return out;
 }
 const join = parts => parts.map(p => (p.math ? p.l + p.data + p.r : p.data)).join("");
 
@@ -104,16 +101,6 @@ const DEG_OUT = /(-?\d+(?:\.\d+)?)?\s?(?:\\,|\\ |\\;)?\s*(?<![{\\])\^\s*(?:\{\s*
 function fixText(s) {
   return s.replace(DEG_OUT, (m, num) => (num ? `$${num}^\\circ$` : "$^\\circ$"));
 }
-// two maths pieces written side by side, $a$$b$, read by the page as the start of display maths ($$): joined into one, $ab$
-function joinPieces(t) {
-  const pos = [];
-  for (let i = 0; i < t.length; i++) if (t[i] === "$" && t[i - 1] !== "\\") pos.push(i);
-  if (pos.length % 2) return null;
-  let out = "", last = 0;
-  for (let k = 1; k < pos.length - 1; k += 2) if (pos[k + 1] === pos[k] + 1) { out += t.slice(last, pos[k]); last = pos[k] + 2; }
-  out += t.slice(last);
-  return out === t ? null : out;
-}
 const count = p => p.errors.length + p.raw.length;
 // the field with every safe fix made, or null when nothing safe could be changed
 function fix(text, fmt) {
@@ -121,10 +108,8 @@ function fix(text, fmt) {
   if (!t.includes("\\") && !t.includes("^")) return null;
   const before = problems(t, fmt);
   if (!before.errors.length && !before.raw.length) return null;
-  let changed = false, base = t;
-  const joined = t.includes("$$") ? joinPieces(t) : null;
-  if (joined && count(problems(joined, fmt)) < count(before)) { base = joined; changed = true; }
-  const parts = split(base).map(p => {
+  let changed = false;
+  const parts = split(t).map(p => {
     if (p.math) { const f = fixMath(p.data, p.display); if (f != null && f !== p.data) { changed = true; return Object.assign({}, p, { data: f }); } return p; }
     if (p.data.includes("$")) return p;   // a $ left without its pair: the marks themselves need a look by hand
     const f = fixText(p.data);

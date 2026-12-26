@@ -7101,8 +7101,7 @@ function drawPrint(view, papers, S, back) {
         btn.disabled = true;
         try { const x = await POST("/api/my/mock", { exam }); location.hash = `#/pyq/${x.id}`; } catch (e) { toast(e.message); } finally { btn.disabled = false; }
       };
-      for (const [exam, text] of [["JEE Main", "75 questions, 3 hours: 20 single correct and 5 numerical in each subject, +4 / −1. Chapters weighted like the real paper."],
-        ["JEE Advanced", "54 questions, 3 hours: single correct, one or more correct and numerical in each subject, with Advanced marking. Chapters weighted like the real paper."]]) {
+      for (const [exam, text] of [["JEE Main", "75 questions · 3 hours"], ["JEE Advanced", "54 questions · 3 hours"]]) {
         const btn = h("button", { class: "btn gold pt-go", type: "button" }, "Start");
         btn.onclick = () => make(exam, btn);
         pick.append(h("div", { class: "pw-tile static" }, h("div", { class: "pw-top" }, pwIcon("mock")), h("b", {}, exam), h("p", {}, text), btn));
@@ -7116,7 +7115,7 @@ function drawPrint(view, papers, S, back) {
           h("b", { class: "pt-t" }, m.title), h("span", { class: "pt-m" }, `${m.questions} questions · ${m.duration} min`))))) : null;
       return show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, "Mock tests"),
           h("p", { class: "sub" }, "Full tests with a timer, on the exam screen. Score and solutions right after."))),
-        online, h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Full mock test"), h("p", {}, "A new paper every time, from the institute's practice questions (not past papers)."))), pick), mineMock);
+        online, h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Full mock test"), h("p", {}, "A new paper every time."))), pick), mineMock);
     }
 
     // ---- the Practice home

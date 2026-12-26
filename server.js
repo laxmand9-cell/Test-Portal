@@ -958,6 +958,84 @@ app.post("/api/match-tables/replace", auth, central, wrap(async req => {
   }
   return { items: out, saved: !!b.save };
 }));
+// ---- maths check: maths the page can't draw (red code) or LaTeX left outside the $ marks, in question text, options,
+// solutions and paragraphs. Read a few hundred rows a call, so the bank never sits whole in memory.
+const MATHCK = require("./mathcheck");
+const MC_FIELDS = new Set(["text", "solution", "option A", "option B", "option C", "option D", "passage"]);
+function mcItems(kind, r, full) {
+  const fields = kind === "passage" ? [{ field: "passage", value: r.text || "" }] : MATHCK.questionFields(r);
+  const out = [];
+  for (const f of fields) {
+    const v = f.value;
+    if (!v || (!v.includes("\\") && !v.includes("^") && !v.includes("$"))) continue;
+    const p = MATHCK.problems(v, r.fmt);
+    if (!p.errors.length && !p.raw.length) continue;
+    const fixed = MATHCK.fix(v, r.fmt), cut = fixed ? MATHCK.around(v, fixed) : null;
+    out.push({ kind, id: r.id, ref: kind === "passage" ? `Paragraph ${r.id}` : refOf(r), subject: r.subject || "", chapter: r.chapter || "", field: f.field, fmt: r.fmt || "",
+      errors: p.errors.slice(0, 3), raw: p.raw.slice(0, 8), fixable: !!fixed,
+      before: full ? v : (cut ? cut.before : v.slice(0, 300)), after: fixed ? (full ? fixed : cut.after) : "" });
+  }
+  return out;
+}
+app.get("/api/math-check", auth, central, wrap(async req => {
+  const kind = req.query.kind === "passage" ? "passage" : "question";
+  const after = Math.max(0, Number(req.query.after) || 0), limit = Math.min(Math.max(1, Number(req.query.limit) || 300), 500), full = req.query.full === "1";
+  const rows = kind === "passage" ? await qa("SELECT id, text, fmt FROM passages WHERE id>? ORDER BY id LIMIT ?", after, limit)
+    : await qa("SELECT id, exam, year, paper, pqno, subject, chapter, fmt, text, options, solution FROM questions WHERE id>? ORDER BY id LIMIT ?", after, limit);
+  const items = [];
+  for (const r of rows) items.push(...mcItems(kind, r, full));
+  return { kind, items, scanned: rows.length, next: rows.length === limit ? rows[rows.length - 1].id : null };
+}));
+async function mcRow(kind, id) {
+  return kind === "passage" ? q1("SELECT id, text, fmt FROM passages WHERE id=?", id) : q1("SELECT id, exam, year, paper, pqno, subject, chapter, fmt, text, options, solution FROM questions WHERE id=?", id);
+}
+async function mcSave(kind, r, field, value) {
+  if (kind === "passage") return run("UPDATE passages SET text=? WHERE id=?", value, r.id);
+  if (field === "text" || field === "solution") return run(`UPDATE questions SET ${field}=? WHERE id=?`, value, r.id);
+  const i = "ABCD".indexOf(field.slice(-1)), opts = JSON.parse(r.options || "[]");
+  if (!field.startsWith("option ") || i < 0 || i >= opts.length) bad("No such option.");
+  opts[i] = value; r.options = JSON.stringify(opts);
+  return run("UPDATE questions SET options=? WHERE id=?", r.options, r.id);
+}
+const mcValue = (kind, r, field) => (kind === "passage" ? r.text || "" : (MATHCK.questionFields(r).find(f => f.field === field) || {}).value);
+// every safe fix for the chosen questions and paragraphs
+app.post("/api/math-check/fix", auth, central, wrap(async req => {
+  const b = req.body || {}, list = [];
+  for (const id of (Array.isArray(b.questions) ? b.questions : []).slice(0, 300)) list.push(["question", Number(id)]);
+  for (const id of (Array.isArray(b.passages) ? b.passages : []).slice(0, 300)) list.push(["passage", Number(id)]);
+  let changed = 0, fields = 0;
+  await tx(async () => {
+    for (const [kind, id] of list) {
+      const r = await mcRow(kind, id); if (!r) continue;
+      let any = false;
+      const fl = kind === "passage" ? [{ field: "passage", value: r.text || "" }] : MATHCK.questionFields(r);
+      for (const f of fl) { const v = MATHCK.fix(f.value, r.fmt); if (v != null && v !== f.value) { await mcSave(kind, r, f.field, v); fields++; any = true; } }
+      if (any) changed++;
+    }
+  });
+  return { changed, fields };
+}));
+// fixes typed by hand: in one field of one question, a piece of text found exactly once is replaced; checked first, saved on save
+app.post("/api/math-check/edit", auth, central, wrap(async req => {
+  const b = req.body || {}, list = Array.isArray(b.items) ? b.items.slice(0, 200) : bad("Nothing sent.");
+  const out = [];
+  for (const it of list) {
+    const kind = it.kind === "passage" ? "passage" : "question", field = String(it.field || "text");
+    const find = String(it.find || ""), repl = String(it.replace == null ? "" : it.replace);
+    const r = MC_FIELDS.has(field) ? await mcRow(kind, Number(it.id)) : null;
+    const v = r ? mcValue(kind, r, field) : null;
+    const n = v != null && find ? v.split(find).length - 1 : 0;
+    const nv = n === 1 ? v.replace(find, () => repl) : null;
+    const pb = v != null ? MATHCK.problems(v, r.fmt) : null, pa = nv != null ? MATHCK.problems(nv, r.fmt) : null;
+    out.push({ kind, id: Number(it.id), field, found: n, ref: r ? (kind === "passage" ? `Paragraph ${r.id}` : refOf(r)) : "", before: v, after: nv,
+      problems_before: pb ? pb.errors.length + pb.raw.length : null, problems_after: pa ? pa.errors.length + pa.raw.length : null, errors_after: pa ? pa.errors : [] });
+  }
+  if (b.save) {
+    if (out.some(o => o.found !== 1)) bad("Some fixes don't match their text exactly once. Nothing was saved.");
+    await tx(async () => { for (const o of out) { const r = await mcRow(o.kind, o.id); await mcSave(o.kind, r, o.field, o.after); } });
+  }
+  return { items: out, saved: !!b.save };
+}));
 // duplicate finder: the match percentage is how many of the two questions' words (numbers included) appear in the same order,
 // counting the question text and its options; HTML, pictures' code, spacing and maths commands like \frac are ignored
 // (dupes.js: read a page at a time and kept as numbered words, so a big bank never sits whole in memory)

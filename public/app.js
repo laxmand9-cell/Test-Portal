@@ -1517,6 +1517,7 @@
       h("div", { class: "row" }, h("a", { class: "btn ghost", href: "#/syllabus" }, "Chapters & subtopics"),
         h("button", { class: "btn ghost", type: "button", onclick: () => findDuplicates(() => load(true)) }, "Find duplicates"),
         h("button", { class: "btn ghost", type: "button", onclick: () => matchTables(() => load(true)) }, "Match tables"),
+        h("button", { class: "btn ghost", type: "button", onclick: () => mathCheck(() => load(true)) }, "Maths check"),
         h("button", { class: "btn ghost", type: "button", onclick: () => wordBox(matching, params(), [BANK_TABS.find(b => b[0] === V.bank)[1], V.subject && nice(V.subject), V.chapter && V.chapter !== "__none" ? V.chapter : ""].filter(Boolean).join(" · ")) }, "Download Word"),
         h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
       tabsBox,
@@ -1524,6 +1525,74 @@
         (filterRow.append(chap, topicSel, yr, typ, dif), filterRow), (searchRow.append(q, count, h("span", { class: "shrink" }, size)), searchRow), papersBox, pagerTop, list, pager));
     load(false);
   }, ["central"]);
+
+  // maths check: maths the page can't draw (red code) and LaTeX left outside the $ marks, found across the whole bank;
+  // the slips with one safe fix are shown before and after and fixed together; the rest can be fixed by hand from a list
+  function mathCheck(after) {
+    modal((b, close) => {
+      const info = h("p", { class: "small muted", style: "margin:0" }, "Reading the question bank…"), out = h("div", { class: "qlist" });
+      const hand = h("textarea", { rows: 6, placeholder: '[{"kind":"question","id":123,"field":"text","find":"…","replace":"…"}]', style: "width:100%;font-family:monospace" });
+      const handInfo = h("p", { class: "small muted", style: "margin:0" }), handOut = h("div", { class: "qlist" });
+      const node = (x, t) => (x.fmt === "html" ? richNode(t) : plainNode(t));
+      let items = [];
+      async function scan() {
+        items = [];
+        for (const kind of ["question", "passage"]) {
+          let next = 0, seen = 0;
+          while (next != null) {
+            const r = await GET(`/api/math-check?kind=${kind}&after=${next}&limit=300`);
+            items.push(...r.items); seen += r.scanned; next = r.next;
+            info.textContent = `Reading the question bank… ${seen} ${kind === "passage" ? "paragraphs" : "questions"} read, ${items.length} slips so far.`;
+          }
+        }
+        draw();
+      }
+      function draw() {
+        const ok = items.filter(x => x.fixable), left = items.filter(x => !x.fixable);
+        const qs = [...new Set(ok.filter(x => x.kind === "question").map(x => x.id))], ps = [...new Set(ok.filter(x => x.kind === "passage").map(x => x.id))];
+        const fixBtn = h("button", { class: "btn gold", type: "button", disabled: !ok.length, onclick: async () => {
+          fixBtn.disabled = true; fixBtn.textContent = "Fixing…";
+          try {
+            let changed = 0, fields = 0;
+            for (let i = 0; i < Math.max(qs.length, ps.length); i += 200) {
+              const x = await POST("/api/math-check/fix", { questions: qs.slice(i, i + 200), passages: ps.slice(i, i + 200) });
+              changed += x.changed; fields += x.fields;
+            }
+            toast(`${fields} places fixed in ${changed} questions and paragraphs`); after && after(); scan();
+          } catch (e) { fixBtn.disabled = false; fixBtn.textContent = "Try again"; info.textContent = e.message; } } }, `Fix these ${ok.length}`);
+        info.textContent = items.length ? `${items.length} slips found: ${ok.length} can be fixed now (shown before and after), ${left.length} need a fix by hand.` : "Every question, option, solution and paragraph shows its maths correctly.";
+        const one = x => h("div", { class: "qc" }, h("div", { class: "small" }, h("b", {}, `${x.ref} · ${x.field}`), x.subject ? ` · ${x.subject}` : "", ` · id ${x.id}`),
+          node(x, x.after), h("details", {}, h("summary", { class: "small" }, "How it is now"), node(x, x.before)));
+        show(out, ok.length ? h("div", { class: "row" }, fixBtn) : null, ...ok.slice(0, 200).map(one),
+          ok.length > 200 ? h("p", { class: "small muted" }, `…and ${ok.length - 200} more, fixed with the same button.`) : null,
+          left.length ? h("details", { class: "card" }, h("summary", {}, `${left.length} slips to fix by hand`),
+            h("ul", { class: "small" }, left.map(x => h("li", {}, `${x.ref} · ${x.field} · id ${x.id}: ${x.errors.length ? x.errors[0].error : "code outside the maths marks: " + x.raw.join(" ")}`)))) : null);
+      }
+      async function handCheck(save) {
+        let list;
+        try { list = JSON.parse(hand.value || "[]"); } catch (e) { handInfo.textContent = "That is not a valid list."; return; }
+        try {
+          const r = await POST("/api/math-check/edit", { items: list, save });
+          const bad = r.items.filter(x => x.found !== 1);
+          handInfo.textContent = save ? `${r.items.length} saved.` : bad.length ? `${bad.length} don't match their text exactly once: ${bad.map(x => `id ${x.id} ${x.field} (${x.found})`).join("; ")}` : `${r.items.length} ready. Problems left after: ${r.items.reduce((s, x) => s + (x.problems_after || 0), 0)}.`;
+          show(handOut, !save && !bad.length ? h("div", { class: "row" }, h("button", { class: "btn gold", type: "button", onclick: () => handCheck(true) }, `Save ${r.items.length}`)) : null,
+            ...r.items.filter(x => x.after != null).map(x => h("div", { class: "qc" }, h("div", { class: "small" }, h("b", {}, `${x.ref} · ${x.field} · id ${x.id}`), ` · problems ${x.problems_before} → ${x.problems_after}`),
+              plainNode(x.after), h("details", {}, h("summary", { class: "small" }, "How it is now"), plainNode(x.before)))));
+          if (save) { hand.value = ""; after && after(); scan(); }
+        } catch (e) { handInfo.textContent = e.message; }
+      }
+      b.append(h("div", { style: "display:grid;gap:12px" }, h("h2", {}, "Maths check"), info, out,
+        h("details", { class: "card" }, h("summary", {}, "Fix by hand from a list"),
+          h("p", { class: "small muted" }, "Each line: kind (question or passage), id, field (text, option A–D, solution, passage), the exact text to find (once) and what to put instead."),
+          hand, h("div", { class: "row" }, h("button", { class: "btn ghost", type: "button", onclick: () => handCheck(false) }, "Check")), handInfo, handOut),
+        h("div", { class: "row" }, h("button", { class: "btn ghost", type: "button", onclick: close }, "Close"))));
+      scan().catch(e => { info.textContent = e.message; });
+    });
+    const card = $("#modal .modal-card"), m = $("#modal");
+    card.classList.add("wide");
+    const obs = new MutationObserver(() => { if (m.hidden) { card.classList.remove("wide"); obs.disconnect(); } });
+    obs.observe(m, { attributes: true, attributeFilter: ["hidden"] });
+  }
 
   // match the column: questions in the bank whose List-I / List-II are lines or a maths table become typed tables
   // (shown before and after first); questions whose lists were a picture can be typed again from an Excel sheet

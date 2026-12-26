@@ -1,0 +1,160 @@
+// Maths check: finds maths in question text, options, solutions and paragraphs that the page cannot draw
+// (KaTeX shows it as red code), and LaTeX left outside the $ … $ marks (shown as raw code).
+// Some slips have one safe fix and are fixed here; the rest are listed to be fixed by hand.
+const katex = require("./public/vendor/katex/katex.min.js");
+
+// the same marks the pages use (auto-render), in the same order
+const DELIMS = [["$$", "$$", true], ["\\[", "\\]", true], ["\\(", "\\)", false], ["$", "$", false]];
+function findEnd(d, t, i) {
+  let braces = 0;
+  while (i < t.length) {
+    const c = t[i];
+    if (braces <= 0 && t.slice(i, i + d.length) === d) return i;
+    if (c === "\\") i++; else if (c === "{") braces++; else if (c === "}") braces--;
+    i++;
+  }
+  return -1;
+}
+// text -> [{ math: false, data }] / [{ math: true, data, l, r, display }]
+function split(t) {
+  let parts = [{ math: false, data: String(t || "") }];
+  for (const [l, r, display] of DELIMS) {
+    const next = [];
+    for (const p of parts) {
+      if (p.math) { next.push(p); continue; }
+      let s = p.data, idx;
+      while ((idx = s.indexOf(l)) !== -1) {
+        if (idx > 0) next.push({ math: false, data: s.slice(0, idx) });
+        const e = findEnd(r, s, idx + l.length);
+        if (e === -1) { next.push({ math: false, data: s.slice(idx) }); s = ""; break; }
+        next.push({ math: true, data: s.slice(idx + l.length, e), l, r, display });
+        s = s.slice(e + r.length);
+      }
+      if (s) next.push({ math: false, data: s });
+    }
+    parts = next;
+  }
+  return parts;
+}
+const join = parts => parts.map(p => (p.math ? p.l + p.data + p.r : p.data)).join("");
+
+function mathError(tex, display) {
+  if (!String(tex).trim()) return "";
+  const warn = console.warn; console.warn = () => {};   // KaTeX's notes on missing letter sizes are not slips
+  try { katex.renderToString(tex, { throwOnError: true, displayMode: !!display, strict: "ignore", maxSize: 10, maxExpand: 200 }); return ""; }
+  catch (e) { return String(e.message || e).replace(/^KaTeX parse error:\s*/, "").slice(0, 120); }
+  finally { console.warn = warn; }
+}
+
+// what the page shows as separate pieces of text: HTML is cut at its tags; plain text at table cells and pictures
+const PIC = /!\[[^\]\n]*\]\([^)\n]+\)/g;
+const ENT = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&nbsp;": " " };
+function nodes(text, fmt) {
+  const t = String(text || "");
+  if (fmt === "html") return t.split(/<[^>]*>/).map(s => s.replace(/&(amp|lt|gt|quot|#39|nbsp);/g, m => ENT[m]));
+  const out = [];
+  let buf = [];
+  const flush = () => { if (buf.length) out.push(buf.join("\n")); buf = []; };
+  for (const line of t.split("\n")) {
+    const cells = /^\s*\|.*\|\s*$/.test(line) ? line.trim().slice(1, -1).split("|") : null;
+    if (cells && cells.length >= 2) { flush(); out.push(...cells); } else buf.push(line);
+  }
+  flush();
+  return out.flatMap(s => s.split(PIC));
+}
+
+// LaTeX commands left in ordinary text, where the page shows them as code
+const RAW = /\\(frac|dfrac|tfrac|circ|sqrt|times|cdot|alpha|beta|gamma|delta|theta|omega|Omega|pi|mu|lambda|sigma|rho|epsilon|varepsilon|phi|Delta|mathrm|mathbf|mathit|text|textit|textbf|left|right|quad|qquad|vec|hat|overline|overrightarrow|leq|geq|le|ge|neq|infty|sum|int|propto|approx|rightarrow|leftarrow|Rightarrow|to|sin|cos|tan|log|ln|degree|prime|pm|div|lbrack|rbrack|begin|end)(?![a-zA-Z])|\^\{|_\{|\\[,;](?=\S)/g;
+
+function problems(text, fmt) {
+  const errors = [], raw = [];
+  for (const n of nodes(text, fmt)) {
+    if (!n.includes("\\") && !n.includes("$") && !n.includes("^")) continue;
+    for (const p of split(n)) {
+      if (p.math) { const e = mathError(p.data, p.display); if (e) errors.push({ tex: p.data.slice(0, 160), error: e }); }
+      else { const m = p.data.match(RAW); if (m) raw.push(...m); }
+    }
+  }
+  return { errors, raw: [...new Set(raw)] };
+}
+
+// ---- safe fixes
+const SPACES = "(\\\\[,;:!>]|\\\\quad|\\\\qquad|\\\\enspace|\\\\thinspace|\\\\medspace|\\\\thickspace|\\\\negthinspace)";
+const GREEK = ["varepsilon", "epsilon", "lambda", "Lambda", "omega", "Omega", "alpha", "beta", "gamma", "Gamma", "delta", "Delta", "theta", "Theta", "sigma", "Sigma",
+  "kappa", "zeta", "eta", "iota", "phi", "Phi", "varphi", "psi", "Psi", "chi", "rho", "tau", "nu", "mu", "xi", "Xi", "pi", "Pi", "times", "cdot", "pm", "circ"];
+function fixMath(tex, display) {
+  if (!mathError(tex, display)) return tex;
+  let t = tex;
+  // a superscript or subscript sitting on a space command: 27\,^\circ -> 27\,{}^\circ
+  t = t.replace(new RegExp(SPACES + "(\\s*)([\\^_])", "g"), "$1$2{}$3");
+  // \mspace{2mu} (Word's maths) is not known to the page: \mkern2mu draws the same space
+  t = t.replace(/\\mspace\s*\{\s*(-?[\d.]+\s*mu)\s*\}/g, "\\mkern$1");
+  // a Greek letter run into the letters after it: \mumv -> \mu mv
+  for (let k = 0; k < 6; k++) {
+    const e = mathError(t, display), m = /Undefined control sequence: \\([a-zA-Z]+)/.exec(e);
+    if (!m) break;
+    const name = m[1], g = GREEK.find(x => name.startsWith(x) && name.length > x.length && /^[a-zA-Z]+$/.test(name.slice(x.length)));
+    if (!g) break;
+    t = t.replace(new RegExp("\\\\" + name + "(?![a-zA-Z])", "g"), `\\${g} ${name.slice(g.length)}`);
+  }
+  return mathError(t, display) ? null : t;
+}
+// a degree sign written outside the maths marks: 27\,^\circ C -> $27^\circ$ C
+const DEG_OUT = /(-?\d+(?:\.\d+)?)?\s?(?:\\,|\\ |\\;)?\s*(?<![{\\])\^\s*(?:\{\s*\\circ\s*\}|\\circ(?=[CFK](?![a-zA-Z])|[^a-zA-Z]|$))/g;
+function fixText(s) {
+  return s.replace(DEG_OUT, (m, num) => (num ? `$${num}^\\circ$` : "$^\\circ$"));
+}
+// two maths pieces written side by side, $a$$b$, read by the page as the start of display maths ($$): joined into one, $ab$
+function joinPieces(t) {
+  const pos = [];
+  for (let i = 0; i < t.length; i++) if (t[i] === "$" && t[i - 1] !== "\\") pos.push(i);
+  if (pos.length % 2) return null;
+  let out = "", last = 0;
+  for (let k = 1; k < pos.length - 1; k += 2) if (pos[k + 1] === pos[k] + 1) { out += t.slice(last, pos[k]); last = pos[k] + 2; }
+  out += t.slice(last);
+  return out === t ? null : out;
+}
+const count = p => p.errors.length + p.raw.length;
+// the field with every safe fix made, or null when nothing safe could be changed
+function fix(text, fmt) {
+  const t = String(text || "");
+  if (!t.includes("\\") && !t.includes("^")) return null;
+  const before = problems(t, fmt);
+  if (!before.errors.length && !before.raw.length) return null;
+  let changed = false, base = t;
+  const joined = t.includes("$$") ? joinPieces(t) : null;
+  if (joined && count(problems(joined, fmt)) < count(before)) { base = joined; changed = true; }
+  const parts = split(base).map(p => {
+    if (p.math) { const f = fixMath(p.data, p.display); if (f != null && f !== p.data) { changed = true; return Object.assign({}, p, { data: f }); } return p; }
+    if (p.data.includes("$")) return p;   // a $ left without its pair: the marks themselves need a look by hand
+    const f = fixText(p.data);
+    if (f !== p.data) { changed = true; return { math: false, data: f }; }
+    return p;
+  });
+  if (!changed) return null;
+  const out = join(parts), after = problems(out, fmt);
+  // keep the change only when it leaves fewer problems and makes none
+  if (after.errors.length > before.errors.length) return null;
+  if (after.errors.length + after.raw.length >= before.errors.length + before.raw.length) return null;
+  return out;
+}
+
+// the fields of a question that hold text: text, options A-D, solution
+function questionFields(r) {
+  let opts = [];
+  try { opts = JSON.parse(r.options || "[]"); } catch (e) { opts = []; }
+  const out = [{ field: "text", value: r.text || "" }];
+  (Array.isArray(opts) ? opts : []).forEach((o, i) => out.push({ field: "option " + "ABCD"[i], value: String(o || ""), opt: i }));
+  out.push({ field: "solution", value: r.solution || "" });
+  return out;
+}
+// a short piece of text around where it changed
+function around(a, b) {
+  a = String(a); b = String(b);
+  let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  let j = 0; while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+  const s = Math.max(0, i - 50);
+  return { before: (s ? "…" : "") + a.slice(s, a.length - j + 50) + (a.length - j + 50 < a.length ? "…" : ""), after: (s ? "…" : "") + b.slice(s, b.length - j + 50) + (b.length - j + 50 < b.length ? "…" : "") };
+}
+
+module.exports = { split, join, problems, fix, fixMath, fixText, mathError, questionFields, around };

@@ -474,7 +474,16 @@
   const field = (label, input, hint) => h("label", { class: "f" }, label, hint ? h("span", { class: "h" }, hint) : null, input);
   const fmtDate = d => (d ? new Date(d + "T00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "");
   const LEVEL = { "11": "11th", "12": "12th", Dropper: "Dropper" };
-  const ROLE = { central: "Central team", zone: "Zone admin", campus: "Campus admin", student: "Student" };
+  // what the institute calls its two levels (Settings: Region / Centre by default)
+  const LB = {};
+  const plWord = w => (/(s|x|ch|sh)$/i.test(w) ? w + "es" : /[^aeiou]y$/i.test(w) ? w.slice(0, -1) + "ies" : w + "s");
+  function setLabels(zone, campus) {
+    const z = String(zone || "").trim() || "Region", c = String(campus || "").trim() || "Centre", low = w => w.toLowerCase();
+    Object.assign(LB, { Zone: z, zone: low(z), Zones: plWord(z), zones: low(plWord(z)), Campus: c, campus: low(c), Campuses: plWord(c), campuses: low(plWord(c)) });
+    Object.assign(ROLE, { zone: `${z} admin`, campus: `${c} admin` });
+  }
+  const ROLE = { central: "Central team", zone: "Region admin", campus: "Centre admin", student: "Student" };
+  setLabels();
 
   const state = { me: null, s: null }; // s = structure cache
   async function structure(force) { if (!state.s || force) state.s = await GET("/api/structure"); return state.s; }
@@ -499,6 +508,7 @@
     }
     if (!state.me && hash !== "/login") {
       try { state.me = await GET("/api/me"); } catch (e) { return; }
+      if (state.me.labels) setLabels(state.me.labels.zone, state.me.labels.campus);
     }
     const view = $("#view");
     document.body.classList.toggle("login-mode", hash === "/login");
@@ -661,7 +671,7 @@
     loadBrand();
     const items = student ? [["#/my", "Results", "results"], ["#/practice", "Practice", "practice"], ["#/account", "Account", "account"]]
       : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/attendance", "Attendance", "attendance"], ["#/plan", "Year plan", "plan"], ["#/material", "Material & DPP", "material"], ["#/students", "Students", "students"], ["#/enquiries", "Enquiries", "enquiry"],
-        ...(me.role === "central" ? [["#/bank", "Question bank", "bank"], ["#/structure", "Zones & batches", "structure"], ["#/admins", "Admins", "admins"]] : [["#/structure", "Campuses & batches", "structure"]]),
+        ...(me.role === "central" ? [["#/bank", "Question bank", "bank"], ["#/structure", `${LB.Zones} & batches`, "structure"], ["#/admins", "Admins", "admins"]] : [["#/structure", `${LB.Campuses} & batches`, "structure"]]),
         ["#/account", "Account", "account"]];
     const isOn = href => "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href)) || (href === "#/dashboard" && (hash.startsWith("/readiness") || hash.startsWith("/practice-analysis"))) || (href === "#/practice" && hash.startsWith("/mistakes"));
     const nav = $("#nav"), key = me.role + "|" + items.map(x => x[0]).join(",");
@@ -745,12 +755,12 @@
     show(view,
       h("section", { class: "hero" }, h("div", { class: "hero-id" }, h("span", { class: "hero-av" }, initials(me.name || me.username)),
           h("div", {}, h("p", { class: "hero-hi" }, greeting()), h("h1", {}, me.name || me.username),
-            h("p", { class: "hero-sub" }, me.role === "central" ? "You can see every zone, campus and batch." : me.role === "zone" ? `You can see all campuses in ${me.zone} zone.` : `You can see ${me.campus} campus.`))),
+            h("p", { class: "hero-sub" }, me.role === "central" ? `You can see every ${LB.zone}, ${LB.campus} and batch.` : me.role === "zone" ? `You can see all ${LB.campuses} in ${me.zone} ${LB.zone}.` : `You can see ${me.campus} ${LB.campus}.`))),
         h("div", { class: "hero-actions" }, me.role === "central" ? h("a", { class: "btn gold", href: "#/tests/new" }, "+ New test") : null, h("a", { class: "btn glass", href: "#/dashboard" }, "Open analysis"))),
       o.temporary_storage ? h("div", { class: "card", style: "border-left:4px solid var(--bad)" }, h("h2", { class: "err" }, "Data is not being kept"),
         h("p", {}, "This site has no disk attached, so every student, test and mark is erased when the server restarts or updates. Fine for trying things out; attach a disk before adding real data.")) : null,
       h("div", { class: "stats" },
-        tile(o.zones, "Zones", "structure", "t-violet"), tile(o.campuses, "Campuses", "home", "t-blue"), tile(o.batches, "Batches", "students", "t-teal"),
+        tile(o.zones, `${LB.Zones}`, "structure", "t-violet"), tile(o.campuses, `${LB.Campuses}`, "home", "t-blue"), tile(o.batches, "Batches", "students", "t-teal"),
         tile(o.students, "Students", "account", "t-gold"), tile(o.tests, "Tests", "tests", "t-green"), me.role === "central" ? tile(o.questions, "Questions in bank", "bank", "t-rose") : null),
       h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "Recent tests"), h("a", { href: "#/tests" }, "All tests")),
         testsTable(tests.slice(0, 8))));
@@ -808,7 +818,7 @@
         h("span", { class: "ec-acts" }, act("results", "Results", `#/tests/${t.id}/results`), act("analysis", "Analysis", `#/tests/${t.id}/analysis`), act("print", "Print", `#/print/${t.id}`))));
   }
   function testsTable(tests) {
-    if (!tests.length) return h("p", { class: "empty" }, state.me.role === "central" ? "No tests yet. Create one with New test." : "No tests for your campuses yet.");
+    if (!tests.length) return h("p", { class: "empty" }, state.me.role === "central" ? "No tests yet. Create one with New test." : `No tests for your ${LB.campuses} yet.`);
     return h("div", { class: "ecards" }, tests.map(examCard));
   }
   function testsList(tests) {
@@ -825,7 +835,7 @@
     const s = await structure(true);
     const central = state.me.role === "central";
     const box = h("div", { class: "st-zones" }), tiles = h("div", { class: "stats" }), logBox = h("div");
-    const q = h("input", { id: "st-find", type: "search", placeholder: "Find a campus or batch", "aria-label": "Find a campus or batch" });
+    const q = h("input", { id: "st-find", type: "search", placeholder: `Find a ${LB.campus} or batch`, "aria-label": `Find a ${LB.campus} or batch` });
     const plural = (n, w, ws) => `${n} ${n === 1 ? w : ws || w + "s"}`;
     const zoneStats = z => { const cs = s.campuses.filter(c => c.zone_id === z.id), bs = s.batches.filter(b => cs.some(c => c.id === b.campus_id));
       return { cs, bs, students: cs.reduce((a, c) => a + (c.students || 0), 0) }; };
@@ -843,10 +853,10 @@
     const draw = () => {
       const f = q.value.trim().toLowerCase();
       const allStudents = s.campuses.reduce((a, c) => a + (c.students || 0), 0);
-      show(tiles, ...[[s.zones.length, "Zones", "structure", "t-violet"], [s.campuses.length, "Campuses", "home", "t-blue"], [s.batches.length, "Batches", "students", "t-teal"], [allStudents, "Students", "account", "t-gold"]]
+      show(tiles, ...[[s.zones.length, `${LB.Zones}`, "structure", "t-violet"], [s.campuses.length, `${LB.Campuses}`, "home", "t-blue"], [s.batches.length, "Batches", "students", "t-teal"], [allStudents, "Students", "account", "t-gold"]]
         .map(([n, l, ic, t]) => h("div", { class: "stat si " + t }, h("span", { class: "si-ic" }, navIcon(ic)), h("b", {}, n), h("span", {}, l))));
       drawTypes();
-      if (!s.zones.length) { show(box, h("div", { class: "card" }, h("p", { class: "empty" }, central ? "No zones yet. Use Add zone to create the first one." : "Nothing assigned to you yet."))); return; }
+      if (!s.zones.length) { show(box, h("div", { class: "card" }, h("p", { class: "empty" }, central ? `No ${LB.zones} yet. Use Add ${LB.zone} to create the first one.` : "Nothing assigned to you yet."))); return; }
       const shown = s.zones.map(z => {
         const { cs, bs, students } = zoneStats(z);
         const campusCards = cs.map(c => {
@@ -855,9 +865,9 @@
           if (!hit) return null;
           const groups = ["11", "12", "Dropper"].map(l => [l, cb.filter(b => b.level === l)]).filter(([, l]) => l.length);
           return h("div", { class: "st-campus" },
-            h("div", { class: "st-campus-h" }, h("div", { class: "st-campus-t" }, h("b", {}, c.name, " ", c.code ? h("span", { class: "st-code", title: "Campus code" }, c.code) : h("span", { class: "st-code none" }, "no code")),
+            h("div", { class: "st-campus-h" }, h("div", { class: "st-campus-t" }, h("b", {}, c.name, " ", c.code ? h("span", { class: "st-code", title: `${LB.Campus} code` }, c.code) : h("span", { class: "st-code none" }, "no code")),
                 h("span", { class: "small muted" }, `${plural(c.students || 0, "student")} · ${plural(cb.length, "batch", "batches")}`)),
-              central ? more(c.name, [["Edit campus (name, code)", () => campusBox(z, c)], ["Remove campus…", () => removeBox("campus", c.id), true]]) : null),
+              central ? more(c.name, [[`Edit ${LB.campus} (name, code)`, () => campusBox(z, c)], [`Remove ${LB.campus}…`, () => removeBox("campus", c.id), true]]) : null),
             groups.length ? groups.map(([l, list]) => h("div", { class: "st-level" }, h("span", { class: "st-lv lv-" + l }, LEVEL[l]),
               h("div", { class: "st-batches" }, list.map(b => h("span", { class: "st-batch" + (f && b.name.toLowerCase().includes(f) ? " hit" : "") },
                 h("a", { href: `#/students?batch=${b.id}`, title: `Students in ${b.name}` }, h("b", {}, b.name), h("span", {}, b.students || 0)),
@@ -868,10 +878,10 @@
         if (f && !campusCards.length && !z.name.toLowerCase().includes(f)) return null;
         return h("section", { class: "st-zone" },
           h("header", { class: "st-zone-h" }, h("span", { class: "si-ic t-violet" }, navIcon("structure")),
-            h("div", { class: "st-zone-t" }, h("h2", {}, z.name), h("span", { class: "small muted" }, `${plural(cs.length, "campus", "campuses")} · ${plural(bs.length, "batch", "batches")} · ${plural(students, "student")}`)),
-            central ? h("button", { class: "btn small ghost", type: "button", onclick: () => campusBox(z) }, "+ Campus") : null,
-            central ? more(z.name, [["Rename zone", () => nameBox("Rename zone", z.name, n => PATCH(`/api/zones/${z.id}`, { name: n }))], ["Remove zone…", () => removeBox("zone", z.id), true]]) : null),
-          campusCards.length ? h("div", { class: "st-campuses" }, campusCards) : h("p", { class: "small muted", style: "margin:0" }, "No campuses yet."));
+            h("div", { class: "st-zone-t" }, h("h2", {}, z.name), h("span", { class: "small muted" }, `${plural(cs.length, LB.campus, LB.campuses)} · ${plural(bs.length, "batch", "batches")} · ${plural(students, "student")}`)),
+            central ? h("button", { class: "btn small ghost", type: "button", onclick: () => campusBox(z) }, `+ ${LB.Campus}`) : null,
+            central ? more(z.name, [[`Rename ${LB.zone}`, () => nameBox(`Rename ${LB.zone}`, z.name, n => PATCH(`/api/zones/${z.id}`, { name: n }))], [`Remove ${LB.zone}…`, () => removeBox("zone", z.id), true]]) : null),
+          campusCards.length ? h("div", { class: "st-campuses" }, campusCards) : h("p", { class: "small muted", style: "margin:0" }, `No ${LB.campuses} yet.`));
       }).filter(Boolean);
       show(box, ...(shown.length ? shown : [h("div", { class: "card" }, h("p", { class: "empty" }, "Nothing matches that name."))]));
     };
@@ -895,7 +905,7 @@
     // removing: first show what still depends on it; when nothing does, ask for the exact name and the admin's password
     async function removeBox(kind, id) {
       let c; try { c = await GET(`/api/structure/${kind}/${id}/check`); } catch (e) { toast(e.message); return; }
-      const what = { zone: "zone", campus: "campus", batch: "batch" }[kind], typeName = kind === "batch" ? c.name.replace(/ \(.*\)$/, "") : c.name;
+      const what = { zone: LB.zone, campus: LB.campus, batch: "batch" }[kind], typeName = kind === "batch" ? c.name.replace(/ \(.*\)$/, "") : c.name;
       modal((b, close) => {
         if (c.blockers.length) {
           b.append(h("div", { class: "danger-box" }, h("h2", {}, `${c.name} can't be removed yet`),
@@ -943,7 +953,7 @@
       if (!central) return;
       const ts = s.types || [];
       show(typesBox, h("section", { class: "card st-types" },
-        h("div", { class: "head" }, h("div", {}, h("h2", {}, "Batch types"), h("p", { class: "small muted", style: "margin:0" }, "Institute-wide groups. A campus makes its batches from these: campus code + type + number, e.g. MB + JB + 1 = MBJB1.")),
+        h("div", { class: "head" }, h("div", {}, h("h2", {}, "Batch types"), h("p", { class: "small muted", style: "margin:0" }, `Institute-wide groups. A ${LB.campus} makes its batches from these: ${LB.campus} code + type + number, e.g. MB + JB + 1 = MBJB1.`)),
           h("div", { class: "row shrink" }, h("button", { class: "btn small ghost", type: "button", onclick: () => typeBox() }, "+ Batch type"),
             ts.some(t => t.next_id) ? h("button", { class: "btn small", type: "button", onclick: yearBox }, "New academic year…") : null)),
         ts.length ? h("div", { class: "st-tchips" }, ts.map(t => h("button", { type: "button", class: "st-tchip", onclick: () => typeBox(t), "aria-label": `Edit batch type ${t.code}` },
@@ -982,15 +992,15 @@
         b.append(h("form", { style: "display:grid;gap:12px", onsubmit: async e => { e.preventDefault(); err.textContent = "";
             try { c ? await PATCH(`/api/campuses/${c.id}`, { name: nm.value, code: cd.value }) : await POST("/api/campuses", { zone_id: z.id, name: nm.value, code: cd.value }); close(); act(async () => {}); }
             catch (x) { err.textContent = x.message; } } },
-          h("h2", {}, c ? `Edit ${c.name}` : `New campus in ${z.name}`), field("Campus name", nm),
-          field("Campus code", cd, "1–6 letters or digits, unique. Starts every batch code of this campus (MB → MBJB1)." + (nb ? ` Changing it renames this campus's ${nb} batch codes too.` : "")), err,
+          h("h2", {}, c ? `Edit ${c.name}` : `New ${LB.campus} in ${z.name}`), field(`${LB.Campus} name`, nm),
+          field(`${LB.Campus} code`, cd, `1–6 letters or digits, unique. Starts every batch code of this ${LB.campus} (MB → MBJB1).` + (nb ? ` Changing it renames this ${LB.campus}'s ${nb} batch codes too.` : "")), err,
           h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
         setTimeout(() => nm.focus(), 50);
       });
     }
     // several batches of one type at once: tick 1, 2, 3 -> MBJB1, MBJB2, MBJB3
     function manyBox(z, c) {
-      if (!c.code) { toast("Give this campus a code first"); campusBox(z, c); return; }
+      if (!c.code) { toast(`Give this ${LB.campus} a code first`); campusBox(z, c); return; }
       if (!(s.types || []).length) { toast("Add batch types first (JB, JP, …)"); typeBox(); return; }
       modal((b, close) => {
         const ty = h("select", { id: "mb-type" }, s.types.map(t => h("option", { value: t.id }, `${t.code}${t.name ? " · " + t.name : ""} (${LEVEL[t.level]})`)));
@@ -1036,14 +1046,14 @@
           list("Move up", p.promote, "students go with their batch"), list("Passing out", p.out, `kept with all marks, renamed with -${p.tag}`),
           !p.promote.length && !p.out.length ? h("p", { class: "empty" }, "No batches made from batch types yet.") : null,
           p.problems.length ? h("div", { class: "danger-box" }, h("b", {}, "Will be skipped:"), h("ul", {}, p.problems.map(x => h("li", {}, x)))) : null,
-          field("Your password", pw, "Asked because this changes every campus at once"), err,
+          field("Your password", pw, `Asked because this changes every ${LB.campus} at once`), err,
           h("div", { class: "row" }, go, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
       });
     }
     q.oninput = draw;
-    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, central ? "Zones, campuses & batches" : "Campuses & batches"),
-        h("p", { class: "sub" }, "Batches are 11th, 12th or Dropper groups inside a campus. Tap a batch to see its students.")),
-        central ? h("button", { class: "btn gold", type: "button", onclick: () => nameBox("New zone", "", n => POST("/api/zones", { name: n })) }, "+ Add zone") : null),
+    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, central ? `${LB.Zones}, ${LB.campuses} & batches` : `${LB.Campuses} & batches`),
+        h("p", { class: "sub" }, `Batches are 11th, 12th or Dropper groups inside a ${LB.campus}. Tap a batch to see its students.`)),
+        central ? h("button", { class: "btn gold", type: "button", onclick: () => nameBox(`New ${LB.zone}`, "", n => POST("/api/zones", { name: n })) }, `+ Add ${LB.zone}`) : null),
       tiles, typesBox, h("div", { class: "st-find" }, q), box, logBox);
     draw(); drawLog();
   }, ["central", "zone", "campus"]);
@@ -1051,13 +1061,13 @@
   // ================================================================ students
   function placeFilters(onChange, init = {}) {
     const s = state.s, me = state.me;
-    const zs = h("select", { id: "f-zone", "aria-label": "Zone" }, h("option", { value: "" }, "All zones"), s.zones.map(z => h("option", { value: z.id, selected: String(init.zone) === String(z.id) }, z.name)));
-    const cs = h("select", { id: "f-campus", "aria-label": "Campus" });
+    const zs = h("select", { id: "f-zone", "aria-label": `${LB.Zone}` }, h("option", { value: "" }, `All ${LB.zones}`), s.zones.map(z => h("option", { value: z.id, selected: String(init.zone) === String(z.id) }, z.name)));
+    const cs = h("select", { id: "f-campus", "aria-label": `${LB.Campus}` });
     const bs = h("select", { id: "f-batch", "aria-label": "Batch" });
     const fill = () => {
       const zv = zs.value, cv = cs.value || String(init.campus || ""), bv = bs.value || String(init.batch || "");
       const campuses = s.campuses.filter(c => !zv || String(c.zone_id) === zv);
-      cs.replaceChildren(h("option", { value: "" }, "All campuses"), ...campuses.map(c => h("option", { value: c.id, selected: String(c.id) === cv }, c.name)));
+      cs.replaceChildren(h("option", { value: "" }, `All ${LB.campuses}`), ...campuses.map(c => h("option", { value: c.id, selected: String(c.id) === cv }, c.name)));
       const batches = s.batches.filter(b => (cs.value ? String(b.campus_id) === cs.value : campuses.some(c => c.id === b.campus_id)));
       bs.replaceChildren(h("option", { value: "" }, "All batches"), ...batches.map(b => h("option", { value: b.id, selected: String(b.id) === bv }, `${b.name} · ${LEVEL[b.level]}${cs.value ? "" : " · " + campusName(b.campus_id)}`)));
       init = {};
@@ -1131,7 +1141,7 @@
         central ? h("div", { class: "row" }, h("button", { class: "btn ghost", type: "button", onclick: () => importBox(load) }, "Import from Excel"),
           h("button", { class: "btn gold", type: "button", onclick: () => studentBox(null) }, "Add student")) : null),
       h("div", { class: "card" }, h("div", { class: "row" }, filters.els, q), count,
-        h("div", { class: "tablebox" }, h("table", {}, h("thead", {}, h("tr", {}, ["Roll no.", "Name", "Username", "Batch", "Campus", "Login", ""].map(t => h("th", {}, t)))), body)), more));
+        h("div", { class: "tablebox" }, h("table", {}, h("thead", {}, h("tr", {}, ["Roll no.", "Name", "Username", "Batch", `${LB.Campus}`, "Login", ""].map(t => h("th", {}, t)))), body)), more));
     load();
   }, ["central", "zone", "campus"]);
 
@@ -1142,7 +1152,7 @@
       const fileIn = h("input", { id: "xl-file", type: "file", accept: ".xlsx,.xls,.csv" });
       const tmpl = h("button", { class: "link", type: "button", onclick: async () => {
         try { await need("xlsx"); } catch (x) { toast(x.message); return; }
-        const ws = XLSX.utils.aoa_to_sheet([["roll", "name", "zone", "campus", "batch", "username", "password"], ["2601001", "Aarav Sharma", "Madhapur", "Madhapur Main", "JP-2", "", ""]]);
+        const ws = XLSX.utils.aoa_to_sheet([["roll", "name", LB.zone, LB.campus, "batch", "username", "password"], ["2601001", "Aarav Sharma", "Madhapur", "Madhapur Main", "JP-2", "", ""]]);
         const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Students");
         download("students_template.xlsx", new Blob([XLSX.write(wb, { type: "array", bookType: "xlsx" })], { type: "application/octet-stream" }));
       } }, "Download the Excel template");
@@ -1158,7 +1168,8 @@
             return o;
           }).filter(r => r.roll || r.rollno || r.rollnumber || r.name);
           const findBatch = r => {
-            const bn = (r.batch || "").toLowerCase(), cn = (r.campus || "").toLowerCase(), zn = (r.zone || "").toLowerCase();
+            const lz = LB.zone.replace(/[^a-z]/g, ""), lc = LB.campus.replace(/[^a-z]/g, "");
+            const bn = (r.batch || "").toLowerCase(), cn = (r[lc] || r.campus || r.centre || r.center || r.branch || "").toLowerCase(), zn = (r[lz] || r.zone || r.region || "").toLowerCase();
             const m = state.s.batches.filter(bt => bt.name.toLowerCase() === bn && (!cn || campusName(bt.campus_id).toLowerCase() === cn)
               && (!zn || zoneName((state.s.campuses.find(c => c.id === bt.campus_id) || {}).zone_id).toLowerCase() === zn));
             return m.length === 1 ? m[0].id : null;
@@ -1168,7 +1179,7 @@
           const unknown = prepared.filter(p => !p.batch_id);
           out.replaceChildren(h("p", {}, `${prepared.length} students found in the file.`));
           if (unknown.length) {
-            out.append(h("p", { class: "err" }, `${unknown.length} row(s) don't match a batch in the portal. Check the zone, campus and batch names (rows ${unknown.slice(0, 8).map(u => u.row).join(", ")}${unknown.length > 8 ? "…" : ""}).`));
+            out.append(h("p", { class: "err" }, `${unknown.length} row(s) don't match a batch in the portal. Check the ${LB.zone}, ${LB.campus} and batch names (rows ${unknown.slice(0, 8).map(u => u.row).join(", ")}${unknown.length > 8 ? "…" : ""}).`));
             return;
           }
           out.append(h("button", { class: "btn gold", type: "button", onclick: async e => {
@@ -1189,7 +1200,7 @@
         } catch (x) { out.replaceChildren(h("p", { class: "err" }, "Could not read this file: " + x.message)); }
       };
       b.append(h("h2", {}, "Import students from Excel"),
-        h("p", { class: "small" }, "Columns: roll, name, zone, campus, batch, and optionally username and password. Zone, campus and batch names must match the portal. Username defaults to the roll number; empty passwords are generated."),
+        h("p", { class: "small" }, `Columns: roll, name, ${LB.zone}, ${LB.campus}, batch, and optionally username and password. ${LB.Zone}, ${LB.campus} and batch names must match the portal. Username defaults to the roll number; empty passwords are generated.`),
         tmpl, field("Excel or CSV file", fileIn), out, h("div", { class: "row" }, h("button", { class: "btn ghost", type: "button", onclick: close }, "Close")));
     });
   }
@@ -1198,13 +1209,13 @@
   route(/^\/admins$/, async view => {
     await structure(true);
     const list = await GET("/api/admins");
-    const placeOf = a => a.role === "zone" ? zoneName(a.zone_id) + " zone" : a.role === "campus" ? campusName(a.campus_id) : "All zones";
+    const placeOf = a => a.role === "zone" ? zoneName(a.zone_id) + ` ${LB.zone}` : a.role === "campus" ? campusName(a.campus_id) : `All ${LB.zones}`;
     function adminBox(a) {
       modal((b, close) => {
         const role = h("select", { id: "ad-role", disabled: !!a }, ["central", "zone", "campus"].map(r => h("option", { value: r, selected: a && a.role === r }, ROLE[r])));
         const zone = h("select", { id: "ad-zone" }, state.s.zones.map(z => h("option", { value: z.id, selected: a && a.zone_id === z.id }, z.name)));
         const camp = h("select", { id: "ad-campus" }, state.s.campuses.map(c => h("option", { value: c.id, selected: a && a.campus_id === c.id }, `${c.name} (${zoneName(c.zone_id)})`)));
-        const zf = field("Zone", zone), cf = field("Campus", camp);
+        const zf = field(`${LB.Zone}`, zone), cf = field(`${LB.Campus}`, camp);
         const sync = () => { zf.hidden = role.value !== "zone" || !!a; cf.hidden = role.value !== "campus" || !!a; };
         role.onchange = sync;
         const name = h("input", { id: "ad-name", value: a ? a.name : "", maxlength: 80 });
@@ -1218,7 +1229,7 @@
             else await POST("/api/admins", { role: role.value, zone_id: Number(zone.value), campus_id: Number(camp.value), name: name.value, username: user.value, password: pass.value });
             close(); render();
           } catch (x) { err.textContent = x.message; }
-        } }, h("h2", {}, a ? `Edit ${a.name || a.username}` : "Add admin"), field("Level", role, "Central sees everything; zone sees its campuses; campus sees one campus."), zf, cf,
+        } }, h("h2", {}, a ? `Edit ${a.name || a.username}` : "Add admin"), field("Level", role, `Central sees everything; ${LB.zone} sees its ${LB.campuses}; ${LB.campus} sees one ${LB.campus}.`), zf, cf,
           field("Name", name), h("div", { class: "row" }, field("Username", user), field("Password", pass)), err,
           h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save"),
             a && a.id !== state.me.id ? h("button", { class: "btn ghost", type: "button", onclick: async () => { await PATCH(`/api/users/${a.id}`, { active: !a.active }); close(); render(); } }, a.active ? "Turn off login" : "Turn on login") : null,
@@ -1226,7 +1237,7 @@
         sync();
       });
     }
-    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Admins"), h("p", { class: "sub" }, "Central team, zone heads and campus heads.")),
+    show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Admins"), h("p", { class: "sub" }, `Central team, ${LB.zone} heads and ${LB.campus} heads.`)),
       h("button", { class: "btn gold", type: "button", onclick: () => adminBox(null) }, "Add admin")),
       h("div", { class: "card" }, h("div", { class: "tablebox" }, h("table", {}, h("thead", {}, h("tr", {}, ["Name", "Username", "Level", "Sees", "Login", ""].map(t => h("th", {}, t)))),
         h("tbody", {}, list.map(a => h("tr", {}, h("td", {}, a.name), h("td", { class: "mono" }, a.username), h("td", {}, ROLE[a.role]), h("td", {}, placeOf(a)),
@@ -3455,12 +3466,12 @@ Chapter: Newton's Laws of Motion` });
       const p = new URLSearchParams(Object.entries(st).filter(([, v]) => v));
       const r = await GET("/api/dashboard?" + p);
       const o = r.options;
-      const seg = h("div", { class: "seg-row", role: "group", "aria-label": "Compare" }, [["all", "Whole institute"], ...(r.role === "central" ? [["zone", "Zones"]] : []), ...(r.role !== "campus" ? [["campus", "Campuses"]] : []), ["batch", "Batches"]]
+      const seg = h("div", { class: "seg-row", role: "group", "aria-label": "Compare" }, [["all", "Whole institute"], ...(r.role === "central" ? [["zone", `${LB.Zones}`]] : []), ...(r.role !== "campus" ? [["campus", `${LB.Campuses}`]] : []), ["batch", "Batches"]]
         .map(([v, t]) => h("button", { type: "button", class: "btn small " + (st.by === v ? "" : "ghost"), onclick: () => { st.by = v; draw(); } }, t)));
       const sel = (id, label, first, items, k, after) => h("select", { id, "aria-label": label, onchange: e => { st[k] = e.target.value; if (after) after(); draw(); } },
         h("option", { value: "" }, first), items.map(([v, t]) => h("option", { value: v, selected: String(st[k]) === String(v) }, t)));
-      const zs = o.zones.length ? sel("d-zone", "Zone", "All zones", o.zones.map(z => [z.id, z.name]), "zone_id", () => (st.campus_id = "")) : null;
-      const cs = r.role !== "campus" ? sel("d-campus", "Campus", "All campuses", o.campuses.filter(c => !st.zone_id || c.zone_id === +st.zone_id).map(c => [c.id, c.name]), "campus_id") : null;
+      const zs = o.zones.length ? sel("d-zone", `${LB.Zone}`, `All ${LB.zones}`, o.zones.map(z => [z.id, z.name]), "zone_id", () => (st.campus_id = "")) : null;
+      const cs = r.role !== "campus" ? sel("d-campus", `${LB.Campus}`, `All ${LB.campuses}`, o.campuses.filter(c => !st.zone_id || c.zone_id === +st.zone_id).map(c => [c.id, c.name]), "campus_id") : null;
       const ls = sel("d-level", "Class", "All classes", o.levels.map(l => [l, /^\d+$/.test(l) ? `Class ${l}` : l]), "level");
       const ps = sel("d-sheet", "Pattern", "All patterns", o.sheets.map(s => [s.id, s.title]), "sheet");
       const lt = h("select", { id: "d-last", "aria-label": "Tests shown", onchange: e => { st.last = e.target.value; draw(); } }, [["10", "Last 10 tests"], ["20", "Last 20 tests"], ["", "All tests"]].map(([v, t]) => h("option", { value: v, selected: st.last === v }, t)));
@@ -3490,7 +3501,7 @@ Chapter: Newton's Laws of Motion` });
       const legend = h("div", { class: "dash-legend" }, series.map(s => h("label", {}, h("input", { type: "checkbox", checked: true, onchange: e => { s.hidden = !e.target.checked; chartBox.replaceChildren(lineChart({ labels, sub, series })); } }),
         h("i", { class: s.dashed ? "dash" : "", style: `background:${s.color}` }), s.name)));
       const chartBox = h("div", {}, lineChart({ labels, sub, series }));
-      const what = { all: "the whole institute", zone: "each zone", campus: "each campus", batch: "each batch" }[r.by];
+      const what = { all: "the whole institute", zone: `each ${LB.zone}`, campus: `each ${LB.campus}`, batch: "each batch" }[r.by];
       const chartCard = h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Average % in each test — ${what}`),
         h("span", { class: "small muted" }, "Marks as % of the test's maximum, so different tests can be compared")), legend, chartBox,
         gl.length > 8 ? h("p", { class: "small muted", style: "margin:0" }, `The chart shows the first 8 of ${gl.length}. All are in the table below.`) : null);
@@ -3501,7 +3512,7 @@ Chapter: Newton's Laws of Motion` });
       const rowsT = (r.by === "all" ? [{ name: "All students", points: Object.fromEntries(T.map(t => [t.id, { avg_pct: t.avg_pct, n: t.n }])), change: T.length > 1 ? +(lastT.avg_pct - T[0].avg_pct).toFixed(1) : null, recent: delta }] : gl);
       const table = h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "Test by test"), r.by === "zone" || r.by === "campus" ? h("span", { class: "small muted" }, `Click a ${r.by} to see its ${r.by === "zone" ? "campuses" : "batches"}`) : null),
         h("div", { class: "tablebox" }, h("table", { class: "dash-table" },
-          h("thead", {}, h("tr", {}, h("th", {}, { all: "", zone: "Zone", campus: "Campus", batch: "Batch" }[r.by]), T.map((t, i) => h("th", { class: "num", title: t.name }, t.code, h("div", { class: "small" }, sub[i]))), h("th", { class: "num" }, "Since first"), h("th", { class: "num" }, "Vs previous"))),
+          h("thead", {}, h("tr", {}, h("th", {}, { all: "", zone: `${LB.Zone}`, campus: `${LB.Campus}`, batch: "Batch" }[r.by]), T.map((t, i) => h("th", { class: "num", title: t.name }, t.code, h("div", { class: "small" }, sub[i]))), h("th", { class: "num" }, "Since first"), h("th", { class: "num" }, "Vs previous"))),
           h("tbody", {}, rowsT.map(g => h("tr", { tabindex: r.by === "zone" || r.by === "campus" ? 0 : null, onclick: () => drill(g), onkeydown: e => e.key === "Enter" && drill(g) },
             h("td", {}, h("b", {}, g.name)), T.map(t => cell(g.points[t.id])), chg(g.change), chg(g.recent)))))));
       // subjects
@@ -3513,11 +3524,11 @@ Chapter: Newton's Laws of Motion` });
         h("tbody", {}, [...T].reverse().map(t => h("tr", { tabindex: 0, onclick: () => (location.hash = `#/tests/${t.id}`), onkeydown: e => e.key === "Enter" && (location.hash = `#/tests/${t.id}`) },
           h("td", {}, h("b", {}, t.code), " ", t.name), h("td", {}, fmtDate(t.test_date)), h("td", { class: "num" }, t.n), h("td", { class: "num" }, `${t.avg_pct}% (${t.avg_marks}/${t.max})`), h("td", { class: "num" }, `${t.top_pct}%`), h("td", { class: "num" }, `${t.above60}% of students`)))))));
       const crumbs = [];
-      if (st.zone_id) crumbs.push(h("button", { class: "link", type: "button", onclick: () => { st.zone_id = ""; st.campus_id = ""; st.by = r.role === "central" ? "zone" : st.by; draw(); } }, "All zones"), " › ", (o.zones.find(z => z.id === +st.zone_id) || {}).name || "");
+      if (st.zone_id) crumbs.push(h("button", { class: "link", type: "button", onclick: () => { st.zone_id = ""; st.campus_id = ""; st.by = r.role === "central" ? "zone" : st.by; draw(); } }, `All ${LB.zones}`), " › ", (o.zones.find(z => z.id === +st.zone_id) || {}).name || "");
       if (st.campus_id) crumbs.push(" › ", (o.campuses.find(c => c.id === +st.campus_id) || {}).name || "");
       show(body, filters, crumbs.length ? h("p", { class: "small", style: "margin:0" }, crumbs) : null, kpis, chartCard, table, subjCard, testsCard);
     }
-    show(view, anaTabs("#/dashboard"), h("div", { class: "head" }, h("div", {}, h("h1", {}, "Analysis"), h("p", { class: "sub" }, "How marks are moving from test to test, for the whole institute, each zone, campus or batch."))), body);
+    show(view, anaTabs("#/dashboard"), h("div", { class: "head" }, h("div", {}, h("h1", {}, "Analysis"), h("p", { class: "sub" }, `How marks are moving from test to test, for the whole institute, each ${LB.zone}, ${LB.campus} or batch.`))), body);
     await draw();
   }, ["central", "zone", "campus"]);
 
@@ -3552,7 +3563,7 @@ Chapter: Newton's Laws of Motion` });
         e.preventDefault(); err.textContent = "";
         try { await PUT("/api/settings/paper", { institute: inst.value.trim(), tagline: tag.value.trim(), instructions: ins.value, logo }); toast("Paper heading saved"); }
         catch (x) { err.textContent = x.message; }
-      } }, field("Institute name", inst), field("Second line", tag, "Optional: campus, address, phone or website"),
+      } }, field("Institute name", inst), field("Second line", tag, `Optional: ${LB.campus}, address, phone or website`),
         h("div", { class: "row", style: "align-items:center" }, field("Logo", file, "PNG or JPG. A logo on a white background prints best."), h("span", { class: "shrink" }, prev), rm),
         field("Extra instructions", ins), err, h("div", {}, h("button", { class: "btn", type: "submit" }, "Save heading"))));
     draw();
@@ -3597,7 +3608,7 @@ Chapter: Newton's Laws of Motion` });
           h("span", { class: "dq-stat" + (focus === "skip" ? " hot" : "") }, `Skipped ${q.skipped.length} (${pc(q.skipped.length, q.n)}%)`),
           h("span", { class: "dq-stat" + (focus === "wrong" ? " hot" : "") }, `Wrong ${q.wrong.length} (${pc(q.wrong.length, q.n)}%)`),
           h("span", { class: "dq-stat" }, `Right ${q.right} (${pc(q.right, q.n)}%)`),
-          h("span", { class: "dq-stat" }, `All campuses: ${q.all_right_pct}% right`),
+          h("span", { class: "dq-stat" }, `All ${LB.campuses}: ${q.all_right_pct}% right`),
           h("span", { class: "dq-key" }, `Answer: ${ans(q, q.key)}`)),
         q.question && (q.question.chapter || q.question.level) ? h("div", { class: "dq-tags" }, [q.question.chapter, q.question.topic].filter(Boolean).join(" · "), q.question.level ? h("span", { class: "dq-lv" }, lvLabel(q.question.level)) : null) : null,
         q.common_wrong && q.wrong.length > 1 ? h("div", { class: "dq-common" }, `Most common wrong answer: ${ans(q, q.common_wrong.answer)} (${q.common_wrong.count} student${q.common_wrong.count === 1 ? "" : "s"})`) : null,
@@ -3618,7 +3629,7 @@ Chapter: Newton's Laws of Motion` });
         h("header", { class: "pp-head" }, brand.logo ? h("img", { class: "pp-logo", src: brand.logo, alt: "" }) : null,
           h("div", { class: "pp-inst-name" }, h("div", { class: "pp-org" }, brand.institute || "Paper discussion"), brand.tagline ? h("div", { class: "pp-tag" }, brand.tagline) : null),
           h("div", { class: "pp-test" }, h("b", {}, data.test.name), h("div", {}, `${data.test.code}${data.test.test_date ? " · " + fmtDate(data.test.test_date) : ""}`), h("div", { class: "pp-doc" }, `Paper discussion · ${nice(subj)}`))),
-        h("div", { class: "dq-sum" }, h("span", {}, h("b", {}, data.campus || "All campuses"), data.batch ? ` · ${data.batch}` : ""),
+        h("div", { class: "dq-sum" }, h("span", {}, h("b", {}, data.campus || `All ${LB.campuses}`), data.batch ? ` · ${data.batch}` : ""),
           h("span", {}, `Students: ${data.appeared}`), h("span", {}, `${qs.length} questions`), h("span", {}, `Average right per question: ${avgRight}%`)),
         part("1. Most skipped", "discuss first: many students did not even try these", skipped, "skip"),
         part("2. Most wrong", "students tried but got these wrong", wrong, "wrong"),
@@ -3630,8 +3641,8 @@ Chapter: Newton's Laws of Motion` });
       const subs = opt.subject ? data.subjects.filter(x => x === opt.subject) : data.subjects;
       show(out, ...subs.map((x, i) => subjectDoc(x, i === 0)));
     }
-    const cSel = h("select", { id: "dq-campus", "aria-label": "Campus", disabled: me.role === "campus" },
-      me.role === "campus" ? null : h("option", { value: "" }, "All campuses"), campuses.map(c => h("option", { value: c.id, selected: String(c.id) === String(opt.campus) }, c.name)));
+    const cSel = h("select", { id: "dq-campus", "aria-label": `${LB.Campus}`, disabled: me.role === "campus" },
+      me.role === "campus" ? null : h("option", { value: "" }, `All ${LB.campuses}`), campuses.map(c => h("option", { value: c.id, selected: String(c.id) === String(opt.campus) }, c.name)));
     const bSel = h("select", { id: "dq-batch", "aria-label": "Batch" });
     const fillB = () => { const list = testBatches.filter(b => !cSel.value || String(b.campus_id) === cSel.value);
       bSel.replaceChildren(h("option", { value: "" }, "All batches"), ...list.map(b => h("option", { value: b.id, selected: String(b.id) === String(opt.batch) }, b.name + (cSel.value ? "" : ` · ${campusName(b.campus_id)}`))));
@@ -3649,7 +3660,7 @@ Chapter: Newton's Laws of Motion` });
     window.addEventListener("hashchange", leave);
     show(view, h("div", { class: "pp-toolbar no-print" }, h("a", { href: `#/tests/${id}` }, "‹ Back to test"),
         h("h1", { style: "margin:0;font-size:22px" }, "Paper discussion report"),
-        h("div", { class: "pp-tools" }, h("label", { class: "pp-opt" }, "Campus", cSel), h("label", { class: "pp-opt" }, "Batch", bSel), h("label", { class: "pp-opt" }, "Subject", subj),
+        h("div", { class: "pp-tools" }, h("label", { class: "pp-opt" }, `${LB.Campus}`, cSel), h("label", { class: "pp-opt" }, "Batch", bSel), h("label", { class: "pp-opt" }, "Subject", subj),
           h("label", { class: "pp-opt" }, "Show", topSel), chk("showQ", "Show questions"), chk("names", "Show student names"),
           h("button", { class: "btn gold", type: "button", onclick: () => window.print() }, "Print / Save as PDF")),
         h("p", { class: "small muted", style: "margin:0" }, "Each subject prints on its own pages. Use it for paper discussion right after the exam.", " ", note)),
@@ -4700,8 +4711,8 @@ function drawPrint(view, papers, S, back) {
     const tiles = h("div", { class: "stats" },
       h("div", { class: "stat gold" }, h("b", {}, R.students[0].name || R.students[0].roll), h("span", {}, `Rank 1 · ${R.students[0].total}/${R.max} · ${R.students[0].campus}`)),
       h("div", { class: "stat" }, h("b", {}, R.appeared), h("span", {}, "Students ranked in this test")),
-      bz ? h("div", { class: "stat ok" }, h("b", { style: "font-size:20px" }, bz.name), h("span", {}, `Top zone · average ${bz.avg_pct}%`)) : null,
-      bc ? h("div", { class: "stat ok" }, h("b", { style: "font-size:20px" }, bc.name), h("span", {}, `Top campus · average ${bc.avg_pct}%`)) : null,
+      bz ? h("div", { class: "stat ok" }, h("b", { style: "font-size:20px" }, bz.name), h("span", {}, `Top ${LB.zone} · average ${bz.avg_pct}%`)) : null,
+      bc ? h("div", { class: "stat ok" }, h("b", { style: "font-size:20px" }, bc.name), h("span", {}, `Top ${LB.campus} · average ${bc.avg_pct}%`)) : null,
       mc && (mc.top[100] || 0) ? h("div", { class: "stat" }, h("b", { style: "font-size:20px" }, mc.name), h("span", {}, `Most students in top 100 (${mc.top[100]})`)) : null);
     // presence tables
     const presence = (title, list, isCampus) => {
@@ -4715,7 +4726,7 @@ function drawPrint(view, papers, S, back) {
         head.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.k === String(sortKey)));
       };
       const sortBtn = (label, k) => h("button", { class: "link", type: "button", "data-k": k, onclick: () => { sortKey = k; draw(); } }, label);
-      const head = h("tr", {}, h("th", { class: "num" }, "#"), h("th", {}, isCampus ? "Campus" : "Zone"), h("th", { class: "num" }, "Students"),
+      const head = h("tr", {}, h("th", { class: "num" }, "#"), h("th", {}, isCampus ? `${LB.Campus}` : `${LB.Zone}`), h("th", { class: "num" }, "Students"),
         ...R.cuts.map(c => h("th", { class: "num" }, sortBtn(`Top ${c}`, c))), h("th", { class: "num" }, sortBtn("Average", "avg")),
         ...(R.subjects.length > 1 ? R.subjects.map(k => h("th", { class: "num" }, `${k[0] + k.slice(1).toLowerCase()} avg`)) : []), h("th", {}, "Best rank"));
       draw();
@@ -4728,8 +4739,8 @@ function drawPrint(view, papers, S, back) {
       rankKey !== "rank" ? h("td", { class: "num muted" }, s.rank) : null, h("td", { class: "mono" }, s.roll), h("td", {}, s.name),
       h("td", {}, s.campus, h("div", { class: "small muted" }, [s.batch, role === "central" ? s.zone : ""].filter(Boolean).join(" · "))),
       ...subj.map(k => h("td", { class: "num" }, (s.subjects || {})[k] ?? "")), h("td", { class: "num" }, h("b", {}, s.total)), h("td", { class: "num" }, `${s.pct}%`)));
-    const thead = rankKey => h("thead", {}, h("tr", {}, h("th", { class: "num" }, rankKey === "rank" ? "Rank" : within === "zone" ? "Zone rank" : "Campus rank"),
-      rankKey !== "rank" ? h("th", { class: "num" }, "Institute rank") : null, h("th", {}, "Roll"), h("th", {}, "Name"), h("th", {}, "Campus"),
+    const thead = rankKey => h("thead", {}, h("tr", {}, h("th", { class: "num" }, rankKey === "rank" ? "Rank" : within === "zone" ? `${LB.Zone} rank` : `${LB.Campus} rank`),
+      rankKey !== "rank" ? h("th", { class: "num" }, "Institute rank") : null, h("th", {}, "Roll"), h("th", {}, "Name"), h("th", {}, `${LB.Campus}`),
       ...subj.map(k => h("th", { class: "num" }, nice(k))), h("th", { class: "num" }, `Marks /${R.max}`), h("th", { class: "num" }, "%")));
     const groupsOf = key => { const m = new Map(); for (const s of R.students) { const k = s[key]; if (!m.has(k)) m.set(k, []); m.get(k).push(s); } return [...m.values()]; };
     const withLocalRank = list => { let prev = null, r = 0; return list.map((s, i) => { if (!prev || s.total !== prev.total) r = i + 1; prev = s; return { ...s, local: r }; }); };
@@ -4737,8 +4748,8 @@ function drawPrint(view, papers, S, back) {
     function drawList() {
       const nSel = h("select", { id: "top-n", "aria-label": "How many" }, [20, 50, 100, 500, 0].map(n => h("option", { value: n, selected: n === topN }, n ? `Top ${n}` : "Everyone")));
       nSel.onchange = () => { topN = +nSel.value; drawList(); };
-      const wSel = h("select", { id: "top-within", "aria-label": "List" }, [...(role === "central" ? [["institute", "Whole institute"], ["zone", "Each zone"]] : role === "zone" ? [["institute", "Institute ranks (my zone)"], ["zone", "My zone"]] : [["institute", "Institute ranks (my campus)"]]),
-        ...(role !== "campus" ? [["campus", "Each campus"]] : [["campus", "My campus"]])].map(([v, l]) => h("option", { value: v, selected: v === within }, l)));
+      const wSel = h("select", { id: "top-within", "aria-label": "List" }, [...(role === "central" ? [["institute", "Whole institute"], ["zone", `Each ${LB.zone}`]] : role === "zone" ? [["institute", `Institute ranks (my ${LB.zone})`], ["zone", `My ${LB.zone}`]] : [["institute", `Institute ranks (my ${LB.campus})`]]),
+        ...(role !== "campus" ? [["campus", `Each ${LB.campus}`]] : [["campus", `My ${LB.campus}`]])].map(([v, l]) => h("option", { value: v, selected: v === within }, l)));
       wSel.onchange = () => { within = wSel.value; drawList(); };
       const blocks = [];
       current = [];
@@ -4768,12 +4779,12 @@ function drawPrint(view, papers, S, back) {
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "Rank list");
       const pres = list => list.map(x => ({ Name: x.name, ...(x.zone ? { Zone: x.zone } : {}), Students: x.n, ...Object.fromEntries(R.cuts.map(c => [`Top ${c}`, x.top[c] || 0])), "Average %": x.avg_pct, ...Object.fromEntries((R.subjects.length > 1 ? R.subjects : []).map(k => [`${k} avg`, (x.subjects || {})[k] ?? ""])), "Best rank": x.best ? x.best.rank : "" }));
-      if (R.campuses.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pres(R.campuses)), "Campuses");
-      if (R.zones.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pres(R.zones)), "Zones");
+      if (R.campuses.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pres(R.campuses)), `${LB.Campuses}`);
+      if (R.zones.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pres(R.zones)), `${LB.Zones}`);
       XLSX.writeFile(wb, `${R.test.code}-toppers.xlsx`);
     }
     drawList();
-    body.append(...[tiles, R.zones.length > 1 ? presence("Zones in the top lists", R.zones, false) : null, R.campuses.length > 1 ? presence("Campuses in the top lists", R.campuses, true) : null, listBox].filter(Boolean));
+    body.append(...[tiles, R.zones.length > 1 ? presence(`${LB.Zones} in the top lists`, R.zones, false) : null, R.campuses.length > 1 ? presence(`${LB.Campuses} in the top lists`, R.campuses, true) : null, listBox].filter(Boolean));
   }
 
   // ---- questions: pick from the bank, section by section
@@ -5380,7 +5391,7 @@ function drawPrint(view, papers, S, back) {
       const { rows, failed } = O.combine(st.pages, O.getLayout);
       for (const r of rows) {
         r.issues = r.issues.map(([q, msg]) => ({ q, msg, done: false }));
-        if (!rosterRoll.has(String(r.roll).replace(/^0+/, ""))) r.issues.push({ q: "roll", msg: "no student with this roll number in this test's batches (for your campus)", done: false });
+        if (!rosterRoll.has(String(r.roll).replace(/^0+/, ""))) r.issues.push({ q: "roll", msg: `no student with this roll number in this test's batches (for your ${LB.campus})`, done: false });
         const old = prev.get(r.source);
         if (old) { r.answers = old.answers; r.roll = old.roll; r.saved = old.saved; r.issues.forEach(i => { const o = old.issues.find(x => x.q === i.q && x.msg === i.msg); if (o) i.done = o.done; }); }
         r.status = r.issues.some(i => !i.done) ? "REVIEW" : "OK";
@@ -5565,7 +5576,7 @@ function drawPrint(view, papers, S, back) {
     if (part === "analysis") {
       body.append(statsRow,
       ...(subjectCard ? [subjectCard] : []), ...(orderCard ? [orderCard] : []),
-      h("div", { class: multi ? "stack" : "grid3" }, groupTable("Zones", a.by_zone), groupTable("Campuses", a.by_campus), groupTable("Batches", a.by_batch)),
+      h("div", { class: multi ? "stack" : "grid3" }, groupTable(`${LB.Zones}`, a.by_zone), groupTable(`${LB.Campuses}`, a.by_campus), groupTable("Batches", a.by_batch)),
       h("div", { class: "card" }, h("h2", {}, "Questions with the fewest right answers"), h("div", { class: "bars" }, hardest.map(q => {
         const pct = Math.round(q.right / q.n * 100);
         return h("div", { class: "barrow" }, h("span", { class: "mono" }, `Q${q.q}`), h("div", { class: "meter" }, h("i", { style: `width:${Math.max(1, pct)}%` })), h("span", { class: "num" }, `${pct}% right`));
@@ -5574,11 +5585,11 @@ function drawPrint(view, papers, S, back) {
     }
     body.append(statsRow,
       h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "Students"), h("div", { class: "row" }, h("button", { class: "btn small ghost", type: "button", onclick: () => {
-        download(`results_${t.code}.csv`, csv([["rank", "roll", "name", "zone", "campus", "batch", "total", ...a.subjects, "correct", "wrong", "blank", "campus rank", "batch rank"],
+        download(`results_${t.code}.csv`, csv([["rank", "roll", "name", "zone", "campus", "batch", "total", ...a.subjects, "correct", "wrong", "blank", `${LB.campus} rank`, "batch rank"],
           ...sorted.map(s => [s.rank_all, s.roll, s.name, zoneName(s.zone_id), campusName(s.campus_id), (batchOf(s.batch_id) || {}).name, s.total, ...a.subjects.map(x => s.subjects[x] ?? 0), s.correct, s.wrong, s.blank, s.rank_campus, s.rank_batch])]));
       } }, "Download CSV"))),
         h("div", { class: "row" }, fb.els),
-        h("div", { class: "tablebox" }, h("table", {}, h("thead", {}, h("tr", {}, ["Rank", "Roll", "Name", "Batch", "Total", ...a.subjects.map(s => s[0] + s.slice(1).toLowerCase()), "Right", "Wrong", "Blank", "Campus rank", "Batch rank"].map(x => h("th", {}, x)))), tbody))));
+        h("div", { class: "tablebox" }, h("table", {}, h("thead", {}, h("tr", {}, ["Rank", "Roll", "Name", "Batch", "Total", ...a.subjects.map(s => s[0] + s.slice(1).toLowerCase()), "Right", "Wrong", "Blank", `${LB.Campus} rank`, "Batch rank"].map(x => h("th", {}, x)))), tbody))));
     drawTable();
   }
 
@@ -5801,13 +5812,13 @@ function drawPrint(view, papers, S, back) {
           h("span", {}, h("i", { class: "sw warn" }), "Partly right"), h("span", {}, h("i", { class: "sw ring" }), "Correct answer you did not mark")),
         h("div", { class: "omr-view", html: svg }),
         h("p", { class: "small muted", style: "margin:0" }, online ? "Drawn from the answers you submitted in the online test."
-          : "Drawn from what the scanner read on your sheet. If you think a bubble was read wrongly, tell your campus office: they keep your paper sheet and can check it.")));
+          : `Drawn from what the scanner read on your sheet. If you think a bubble was read wrongly, tell your ${LB.campus} office: they keep your paper sheet and can check it.`)));
     }
     show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, rep.test.name), h("p", { class: "sub" }, `${rep.test.code} · ${fmtDate(rep.test.test_date)} · ${rep.test.sheet_title}`)),
         rep.test.sheet && !/online/i.test(rep.source || "") ? h("button", { class: "btn ghost small", type: "button", onclick: openSheet }, "View OMR sheet") : null),
       h("div", { class: "stats" }, h("div", { class: "stat gold" }, h("b", {}, `${rep.total} / ${rep.max}`), h("span", {}, `${pct}% of full marks`)),
         h("div", { class: "stat" }, h("b", {}, `${rep.rank_batch} / ${rep.rank_batch_of}`), h("span", {}, "Rank in batch")),
-        h("div", { class: "stat" }, h("b", {}, `${rep.rank_campus} / ${rep.rank_campus_of}`), h("span", {}, "Rank in campus")),
+        h("div", { class: "stat" }, h("b", {}, `${rep.rank_campus} / ${rep.rank_campus_of}`), h("span", {}, `Rank in ${LB.campus}`)),
         h("div", { class: "stat" }, h("b", {}, `${rep.rank_all} / ${rep.rank_all_of}`), h("span", {}, "Overall rank")),
         h("div", { class: "stat ok" }, h("b", {}, rep.correct), h("span", {}, "Right")), h("div", { class: "stat warn" }, h("b", {}, rep.wrong), h("span", {}, "Wrong")), h("div", { class: "stat" }, h("b", {}, rep.blank), h("span", {}, "Not answered"))),
       h("div", { class: "card" }, h("h2", {}, "Subject-wise"), h("div", { class: "bars" }, rep.subjects.map(s => {
@@ -6187,7 +6198,7 @@ function drawPrint(view, papers, S, back) {
     const keep = plPick.get(), today = attDay();
     const head = h("div", { class: "head" }, h("div", {}, h("h1", {}, "Year plan"),
       h("p", { class: "sub" }, "The year for each batch: what is taught when, every exam with its syllabus, and holidays.")));
-    if (!targets.length) { show(view, head, h("div", { class: "card" }, h("p", { class: "empty" }, "No batches yet. Make batches on the Zones & batches page first."))); return; }
+    if (!targets.length) { show(view, head, h("div", { class: "card" }, h("p", { class: "empty" }, `No batches yet. Make batches on the ${LB.Zones} & batches page first.`))); return; }
     let key = targets.some(t => t.key === keep.key) ? keep.key : (targets.find(t => t.has_plan) || targets[0]).key;
     let tab = ["overview", "daily", "calendar", "teach", "exams", "events"].includes(keep.tab) ? keep.tab : "overview";
     let D = null, P = null, draft = false, batch = 0;
@@ -6840,14 +6851,14 @@ function drawPrint(view, papers, S, back) {
     };
     let campus = null;
     if (campuses.length > 1 && !opts.fixedCampus) {
-      campus = h("select", { id: "enq-campus", required: true }, h("option", { value: "" }, "Choose campus"), campuses.map(c => h("option", { value: c.id }, c.name)));
+      campus = h("select", { id: "enq-campus", required: true }, h("option", { value: "" }, `Choose ${LB.campus}`), campuses.map(c => h("option", { value: c.id }, c.name)));
       campus.value = v.campus_id ? String(v.campus_id) : "";
     }
     const el = h("div", { class: "enq-grid" },
       h("h3", { class: "enq-sec" }, "Student"),
       field("Student's name *", els.student), field("Present class *", els.klass),
       field("School / college *", els.school), field("Board", els.board),
-      field("Course interested in", els.course), campus ? field("Campus *", campus) : null,
+      field("Course interested in", els.course), campus ? field(`${LB.Campus} *`, campus) : null,
       h("h3", { class: "enq-sec" }, "Parents and contact"),
       field("Father's / guardian's name *", els.father), field("Mother's name", els.mother),
       field("Mobile number *", els.mobile, "10 digits. We'll call or WhatsApp on this."), field("Other mobile number", els.mobile2),
@@ -6860,9 +6871,10 @@ function drawPrint(view, papers, S, back) {
   // ---- the public form (no login): #/enquiry or #/enquiry/<campus code>
   async function enquiryPublic(view, code) {
     const F = await GET("/api/enquiry-form");
+    await GET("/api/brand").then(b => b.labels && setLabels(b.labels.zone, b.labels.campus)).catch(() => {});
     const pre = code ? F.campuses.find(c => (c.code && c.code.toUpperCase() === code.toUpperCase()) || String(c.id) === code) : null;
     const brand = h("div", { class: "enq-brand" }, F.logo ? h("img", { src: F.logo, alt: F.institute || "Logo" }) : null,
-      h("div", {}, h("div", { class: "enq-org" }, F.institute || "Admissions"), pre ? h("div", { class: "small" }, pre.name + " campus") : F.tagline ? h("div", { class: "small" }, F.tagline) : null));
+      h("div", {}, h("div", { class: "enq-org" }, F.institute || "Admissions"), pre ? h("div", { class: "small" }, pre.name + ` ${LB.campus}`) : F.tagline ? h("div", { class: "small" }, F.tagline) : null));
     const draw = () => {
       const f = enqFields(pre ? { campus_id: pre.id } : {}, F.campuses, { fixedCampus: !!pre });
       const consent = h("input", { type: "checkbox", id: "enq-consent", required: true });
@@ -6873,7 +6885,7 @@ function drawPrint(view, papers, S, back) {
         const v = f.read(), miss = [["student", "the student's name"], ["klass", "the present class"], ["school", "the school"], ["father", "the father's / guardian's name"], ["mobile", "the mobile number"]].find(([k]) => !v[k]);
         if (miss) { err.textContent = `Please fill ${miss[1]}.`; f.els[miss[0]].focus(); return; }
         if (!/^[6-9]\d{9}$/.test(v.mobile.replace(/\D/g, "").replace(/^(91|0)(?=\d{10}$)/, ""))) { err.textContent = "Please enter a valid 10-digit mobile number."; f.els.mobile.focus(); return; }
-        if (F.campuses.length > 1 && !pre && !v.campus_id) { err.textContent = "Please choose the campus."; $("#enq-campus").focus(); return; }
+        if (F.campuses.length > 1 && !pre && !v.campus_id) { err.textContent = `Please choose the ${LB.campus}.`; $("#enq-campus").focus(); return; }
         if (!consent.checked) { err.textContent = "Please tick the box to agree to be contacted."; consent.focus(); return; }
         go.disabled = true; go.textContent = "Sending…";
         try { await POST("/api/enquiry-form", Object.assign(v, { campus_id: pre ? pre.id : v.campus_id, consent: true, website: trap.value })); done(v); }
@@ -6907,7 +6919,7 @@ function drawPrint(view, papers, S, back) {
     const q = h("input", { type: "search", placeholder: "Search name, mobile, school…", value: f.q, "aria-label": "Search", oninput: () => { f.q = q.value; draw(); } });
     const mk = (key, first, list) => { const s = h("select", { "aria-label": first, onchange: () => { f[key] = s.value; draw(); } }, h("option", { value: "" }, first), list.map(([v, t]) => h("option", { value: v }, t))); s.value = f[key]; return s; };
     const stSel = mk("st", "All statuses", [["open", "Open (not closed)"], ["due", "Follow-up due"], ...ENQ_ST.map(s => [s[0], s[1]])]);
-    const cSel = r.campuses.length > 1 ? mk("campus", "All campuses", r.campuses.map(c => [String(c.id), c.name])) : null;
+    const cSel = r.campuses.length > 1 ? mk("campus", `All ${LB.campuses}`, r.campuses.map(c => [String(c.id), c.name])) : null;
     const kSel = mk("klass", "All classes", ENQ_CLASS.map(c => [c, c]));
     const wSel = mk("when", "Any date", [["0", "Today"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["month", "This month"]]);
     const setSt = v => () => { f.st = v; stSel.value = v; draw(); };
@@ -6956,7 +6968,7 @@ function drawPrint(view, papers, S, back) {
     await need("qrcode");
     const all = campuses.length ? campuses : [{ id: "", name: "" }];
     const one = campuses.length === 1;
-    const pick = h("select", { "aria-label": "Campus" }, all.map(c => h("option", { value: c.id }, c.name || "All campuses")));
+    const pick = h("select", { "aria-label": `${LB.Campus}` }, all.map(c => h("option", { value: c.id }, c.name || `All ${LB.campuses}`)));
     const box = h("div", { class: "enq-qr" });
     const drawQ = async () => {
       const c = all.find(x => String(x.id) === pick.value) || all[0];
@@ -6965,7 +6977,7 @@ function drawPrint(view, papers, S, back) {
       const url = `${location.origin}/#/enquiry${code ? "/" + code : ""}`;
       const qr = qrcode(0, "M"); qr.addData(url); qr.make();
       show(box, h("div", { class: "enq-qr-img", html: qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true, alt: "QR code for the enquiry form" }) }),
-        h("div", { class: "enq-qr-txt" }, h("p", { class: "small", style: "margin:0" }, h("b", {}, c.name ? c.name + " campus" : "Enquiry form")),
+        h("div", { class: "enq-qr-txt" }, h("p", { class: "small", style: "margin:0" }, h("b", {}, c.name ? c.name + ` ${LB.campus}` : "Enquiry form")),
           h("input", { readonly: true, value: url, "aria-label": "Form link", onclick: e => e.target.select() }),
           h("div", { class: "row" }, h("button", { class: "btn small", type: "button", onclick: async () => { try { await navigator.clipboard.writeText(url); toast("Link copied"); } catch (e) { toast("Select the link and copy it"); } } }, "Copy link"),
             h("a", { class: "btn small ghost", href: url, target: "_blank", rel: "noopener" }, "Open the form"),
@@ -6975,13 +6987,14 @@ function drawPrint(view, papers, S, back) {
     modal((b, close) => {
       b.append(h("div", { style: "display:grid;gap:12px" }, h("h2", {}, "Reception form"),
         h("p", { class: "small", style: "margin:0" }, "Parents fill this form themselves — no login needed. Keep it open on a tablet at the front desk (it clears itself 30 seconds after each enquiry), or print the QR poster so parents can fill it on their own phones. Every enquiry lands here."),
-        one ? null : field("Campus", pick), box, h("button", { class: "btn ghost", type: "button", onclick: close }, "Close")));
+        one ? null : field(`${LB.Campus}`, pick), box, h("button", { class: "btn ghost", type: "button", onclick: close }, "Close")));
       drawQ();
     });
   }
   route(/^\/enquiries\/poster\/([\w-]+)$/, async (view, code) => {
     await need("qrcode");
     const F = await GET("/api/enquiry-form");
+    await GET("/api/brand").then(b => b.labels && setLabels(b.labels.zone, b.labels.campus)).catch(() => {});
     const c = code === "all" ? null : F.campuses.find(x => (x.code && x.code.toUpperCase() === code.toUpperCase()) || String(x.id) === code);
     const url = `${location.origin}/#/enquiry${c ? "/" + (c.code || c.id) : ""}`;
     const qr = qrcode(0, "M"); qr.addData(url); qr.make();
@@ -6991,7 +7004,7 @@ function drawPrint(view, papers, S, back) {
     show(view, h("div", { class: "no-print row", style: "margin-bottom:12px" }, h("a", { href: "#/enquiries" }, "‹ Enquiries"), h("span", { style: "flex:1" }),
         h("button", { class: "btn gold", type: "button", onclick: () => window.print() }, "Print / Save as PDF")),
       h("div", { class: "enq-poster" }, F.logo ? h("img", { src: F.logo, alt: F.institute || "Logo" }) : null,
-        h("div", { class: "enq-p-org" }, F.institute || ""), c ? h("div", { class: "enq-p-campus" }, c.name + " campus") : null,
+        h("div", { class: "enq-p-org" }, F.institute || ""), c ? h("div", { class: "enq-p-campus" }, c.name + ` ${LB.campus}`) : null,
         h("h1", {}, "Admission enquiry"), h("p", { class: "enq-p-sub" }, "Scan with your phone camera and fill in the student's details. Our counsellor will call you."),
         h("div", { class: "enq-p-qr", html: qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true, alt: "QR code" }) }),
         h("p", { class: "enq-p-url" }, url)));
@@ -7793,6 +7806,23 @@ function drawPrint(view, papers, S, back) {
     load();
   }, ["central", "zone", "campus"]);
 
+  // central team picks what the two levels are called (Region / Centre, Zone / Campus, Branch …)
+  function levelNamesCard() {
+    const z = h("input", { id: "lb-zone", value: LB.Zone, maxlength: 24, placeholder: "Region" });
+    const c = h("input", { id: "lb-campus", value: LB.Campus, maxlength: 24, placeholder: "Centre" });
+    const msg = h("p", { class: "small" });
+    return h("form", { class: "card", style: "max-width:460px", onsubmit: async e => {
+      e.preventDefault();
+      try {
+        const r = await PUT("/api/settings/labels", { zone: z.value.trim(), campus: c.value.trim() });
+        setLabels(r.zone, r.campus); state.me.labels = r; toast("Names saved"); location.reload();
+      } catch (x) { msg.className = "small err"; msg.textContent = x.message; }
+    } }, h("h2", {}, "Names for your branches"),
+      h("p", { class: "small" }, "What your institute calls its groups of branches and each branch. Every branch has its own admin login that sees only that branch; the central team sees and controls all of them."),
+      field("Group of branches", z, "e.g. Region, Zone, City, State"), field("One branch", c, "e.g. Centre, Campus, Branch, School"), msg,
+      h("div", {}, h("button", { class: "btn", type: "submit" }, "Save names")));
+  }
+
   // ================================================================ account
   route(/^\/account$/, async view => {
     const cur = h("input", { id: "pw-cur", type: "password", autocomplete: "current-password" });
@@ -7806,8 +7836,9 @@ function drawPrint(view, papers, S, back) {
       state.me.role === "central" ? h("div", { class: "card", style: "max-width:460px" }, h("h2", {}, "Logo and institute name"),
         h("p", { class: "small" }, "Shown at the top of the portal, on the login page, on the app installed on phones and on printed papers."),
         h("div", {}, h("a", { class: "btn ghost", href: "#/settings/paper" }, "Change logo and name"))) : null,
+      state.me.role === "central" ? levelNamesCard() : null,
       state.me.role === "central" ? h("div", { class: "card", style: "max-width:460px" }, h("h2", {}, "Backup"),
-        h("p", { class: "small" }, "Downloads one file with everything: zones, students, question bank, tests and marks. Keep a copy every week, for example in Google Drive. If anything ever goes wrong, the portal can be restored from it."),
+        h("p", { class: "small" }, `Downloads one file with everything: ${LB.zones}, students, question bank, tests and marks. Keep a copy every week, for example in Google Drive. If anything ever goes wrong, the portal can be restored from it.`),
         h("div", {}, h("a", { class: "btn", href: "/api/backup", download: "" }, "Download backup"))) : null,
       state.me.role === "central" ? bankCopyCard() : null);
   });

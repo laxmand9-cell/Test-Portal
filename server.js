@@ -188,7 +188,7 @@ app.get("/api/me", auth, wrap(async req => {
   if (u.zone_id) extra.zone = (await q1("SELECT name FROM zones WHERE id=?", u.zone_id))?.name;
   if (u.campus_id) extra.campus = (await q1("SELECT name FROM campuses WHERE id=?", u.campus_id))?.name;
   if (u.batch_id) extra.batch = await q1("SELECT name, level FROM batches WHERE id=?", u.batch_id);
-  return { ...u, ...extra };
+  return { ...u, ...extra, labels: labelCache };
 }));
 app.post("/api/me/password", auth, wrap(async req => {
   const { current, next } = req.body || {};
@@ -267,23 +267,23 @@ app.post("/api/structure/:kind/:id/remove", auth, central, wrap(async req => {
   await audit(req, `Removed ${K.label}`, row.name);
   return { ok: true };
 }));
-app.post("/api/zones", auth, central, wrap(async req => { const name = str(req.body.name, 80) || bad("Zone name is needed.");
+app.post("/api/zones", auth, central, wrap(async req => { const name = str(req.body.name, 80) || bad(`${LBS().Zone} name is needed.`);
   const id = await insert("INSERT INTO zones (name) VALUES (?)", name); await audit(req, "Added zone", name); return { id }; }));
 app.patch("/api/zones/:id", auth, central, wrap(async req => { const old = await q1("SELECT name FROM zones WHERE id=?", req.params.id), name = str(req.body.name, 80) || bad("Name is needed.");
   await run("UPDATE zones SET name=? WHERE id=?", name, req.params.id); await audit(req, "Renamed zone", `${old ? old.name : "?"} → ${name}`); return { ok: true }; }));
-app.delete("/api/zones/:id", auth, central, wrap(async () => bad("Use Remove on the Zones & batches page.")));
+app.delete("/api/zones/:id", auth, central, wrap(async () => bad(`Use Remove on the ${LBS().Zones} & batches page.`)));
 // short codes: capital letters and digits, used to build batch codes such as MB + JB + 1 = MBJB1
 const shortCode = (v, what) => { const c = String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (c.length < 1 || c.length > 6) bad(`${what} must be 1 to 6 letters or digits.`); return c; };
 async function campusCodeFree(code, exceptId) {
   const hit = await q1("SELECT name FROM campuses WHERE UPPER(COALESCE(code,''))=? AND id<>?", code, exceptId || 0);
-  if (hit) bad(`Campus code ${code} is already used by ${hit.name}.`);
+  if (hit) bad(`${LBS().Campus} code ${code} is already used by ${hit.name}.`);
 }
 // batches made from a batch type follow the campus code: MB + JB + 1
 const batchCode = (campus, type, n) => `${campus.code}${type.code}${n}`;
 app.post("/api/campuses", auth, central, wrap(async req => {
-  const z = (await q1("SELECT id, name FROM zones WHERE id=?", req.body.zone_id)) || bad("Choose a zone.");
-  const name = str(req.body.name, 80) || bad("Campus name is needed.");
+  const z = (await q1("SELECT id, name FROM zones WHERE id=?", req.body.zone_id)) || bad(`Choose a ${LBS().zone}.`);
+  const name = str(req.body.name, 80) || bad(`${LBS().Campus} name is needed.`);
   const code = shortCode(req.body.code, "Campus code"); await campusCodeFree(code);
   const id = await insert("INSERT INTO campuses (zone_id, name, code) VALUES (?,?,?)", z.id, name, code); await audit(req, "Added campus", `${name} [${code}] (${z.name})`); return { id };
 }));
@@ -378,8 +378,8 @@ app.post("/api/year-end", auth, central, wrap(async req => {
 }));
 // make several batches of one type in a campus at once: JB 1, 2, 3 -> MBJB1, MBJB2, MBJB3
 app.post("/api/batches/many", auth, central, wrap(async req => {
-  const c = (await q1("SELECT id, name, COALESCE(code,'') AS code FROM campuses WHERE id=?", req.body.campus_id)) || bad("Choose a campus.");
-  if (!c.code) bad("Give this campus a code first (Edit campus).");
+  const c = (await q1("SELECT id, name, COALESCE(code,'') AS code FROM campuses WHERE id=?", req.body.campus_id)) || bad(`Choose a ${LBS().campus}.`);
+  if (!c.code) bad(`Give this ${LBS().campus} a code first (Edit ${LBS().campus}).`);
   const t = (await q1("SELECT * FROM batch_types WHERE id=?", req.body.type_id)) || bad("Choose a batch type.");
   const nums = [...new Set((Array.isArray(req.body.sections) ? req.body.sections : []).map(Number))].filter(n => Number.isInteger(n) && n >= 1 && n <= 99).sort((a, b) => a - b);
   if (!nums.length) bad("Tick at least one batch number.");
@@ -395,10 +395,10 @@ app.post("/api/batches/many", auth, central, wrap(async req => {
     return { made, skipped };
   });
 }));
-app.delete("/api/campuses/:id", auth, central, wrap(async () => bad("Use Remove on the Zones & batches page.")));
+app.delete("/api/campuses/:id", auth, central, wrap(async () => bad(`Use Remove on the ${LBS().Zones} & batches page.`)));
 const LEVELS = ["11", "12", "Dropper"];
 app.post("/api/batches", auth, central, wrap(async req => {
-  if (!(await q1("SELECT id FROM campuses WHERE id=?", req.body.campus_id))) bad("Choose a campus.");
+  if (!(await q1("SELECT id FROM campuses WHERE id=?", req.body.campus_id))) bad(`Choose a ${LBS().campus}.`);
   const level = LEVELS.includes(req.body.level) ? req.body.level : bad("Choose 11, 12 or Dropper.");
   const name = str(req.body.name, 60) || bad("Batch name is needed."), c = await q1("SELECT name FROM campuses WHERE id=?", req.body.campus_id);
   const id = await insert("INSERT INTO batches (campus_id, name, level, year) VALUES (?,?,?,?)", req.body.campus_id, name, level, str(req.body.year, 20));
@@ -411,7 +411,7 @@ app.patch("/api/batches/:id", auth, central, wrap(async req => {
   if (old && (old.name !== name || old.level !== level)) await audit(req, "Changed batch", `${old.name} → ${name} (${level === "Dropper" ? "Dropper" : level + "th"})`);
   return { ok: true };
 }));
-app.delete("/api/batches/:id", auth, central, wrap(async () => bad("Use Remove on the Zones & batches page.")));
+app.delete("/api/batches/:id", auth, central, wrap(async () => bad(`Use Remove on the ${LBS().Zones} & batches page.`)));
 
 // ------------------------------------------------------------------ people
 async function placeFor(batchId, campusId, zoneId) {
@@ -420,10 +420,10 @@ async function placeFor(batchId, campusId, zoneId) {
     return { batch_id: b.id, campus_id: b.campus_id, zone_id: b.zone_id };
   }
   if (campusId) {
-    const c = (await q1("SELECT id, zone_id FROM campuses WHERE id=?", campusId)) || bad("Unknown campus.");
+    const c = (await q1("SELECT id, zone_id FROM campuses WHERE id=?", campusId)) || bad(`Unknown ${LBS().campus}.`);
     return { batch_id: null, campus_id: c.id, zone_id: c.zone_id };
   }
-  if (zoneId) { (await q1("SELECT id FROM zones WHERE id=?", zoneId)) || bad("Unknown zone."); return { batch_id: null, campus_id: null, zone_id: Number(zoneId) }; }
+  if (zoneId) { (await q1("SELECT id FROM zones WHERE id=?", zoneId)) || bad(`Unknown ${LBS().zone}.`); return { batch_id: null, campus_id: null, zone_id: Number(zoneId) }; }
   return { batch_id: null, campus_id: null, zone_id: null };
 }
 const cleanRoll = r => { const s = str(r, 20).replace(/\s/g, ""); if (s && !/^\d{1,8}$/.test(s)) bad(`Roll number "${s}" must be digits only (up to 8).`); return s || null; };
@@ -526,7 +526,7 @@ app.post("/api/admins", auth, central, wrap(async req => {
   const b = req.body || {};
   const role = ["central", "zone", "campus"].includes(b.role) ? b.role : bad("Choose a level.");
   if (String(b.password || "").length < 6) bad("Password must be at least 6 characters.");
-  const place = role === "zone" ? await placeFor(null, null, b.zone_id || bad("Choose a zone.")) : role === "campus" ? await placeFor(null, b.campus_id || bad("Choose a campus.")) : await placeFor();
+  const place = role === "zone" ? await placeFor(null, null, b.zone_id || bad(`Choose a ${LBS().zone}.`)) : role === "campus" ? await placeFor(null, b.campus_id || bad(`Choose a ${LBS().campus}.`)) : await placeFor();
   return { id: await insert("INSERT INTO users (username, pass, role, name, zone_id, campus_id) VALUES (?,?,?,?,?,?)",
     cleanUser(b.username), await hashPassword(b.password), role, str(b.name, 80), place.zone_id, place.campus_id) };
 }));
@@ -1450,7 +1450,7 @@ app.post("/api/tests/:id/results", auth, admin, wrap(async req => {
     for (const r of rows) {
       const st = roster.get(str(r.roll, 20).replace(/^0+/, ""));
       if (!st) { rejected.push({ roll: r.roll, error: "No student with this roll number in this test's batches." }); continue; }
-      if (!inScope(scope, st.campus_id)) { rejected.push({ roll: r.roll, error: "This student belongs to another campus." }); continue; }
+      if (!inScope(scope, st.campus_id)) { rejected.push({ roll: r.roll, error: `This student belongs to another ${LBS().campus}.` }); continue; }
       const answers = {};
       for (const [k, v] of Object.entries(r.answers || {})) { const q = Number(k); if (q >= 1 && q <= n) answers[q] = str(v, 12); }
       await run(`INSERT INTO results (test_id, student_id, answers, source, uploaded_by) VALUES (?,?,?,?,?)
@@ -1757,6 +1757,32 @@ app.get("/api/dashboard", auth, admin, wrap(async req => {
   return { by, tests: shown, groups: gl, subjects: [...subjects], options, role: u.role };
 }));
 
+// ------------------------------------------------------------------ what the institute calls its two levels (default Region / Centre)
+const LABEL_DEF = { zone: "Region", campus: "Centre" };
+let labelCache = { ...LABEL_DEF };
+const plWord = w => (/(s|x|ch|sh)$/i.test(w) ? w + "es" : /[^aeiou]y$/i.test(w) ? w.slice(0, -1) + "ies" : w + "s");
+function LBS() {
+  const z = labelCache.zone, c = labelCache.campus, low = w => w.toLowerCase();
+  return { Zone: z, zone: low(z), Zones: plWord(z), zones: low(plWord(z)), Campus: c, campus: low(c), Campuses: plWord(c), campuses: low(plWord(c)) };
+}
+async function loadLabels() {
+  const out = { ...LABEL_DEF };
+  for (const r of await qa("SELECT key, value FROM settings WHERE key IN ('label.zone','label.campus')")) if (String(r.value || "").trim()) out[r.key.slice(6)] = r.value.trim();
+  labelCache = out; return out;
+}
+app.get("/api/settings/labels", auth, admin, wrap(() => loadLabels()));
+app.put("/api/settings/labels", auth, central, wrap(async req => {
+  const b = req.body || {};
+  for (const k of ["zone", "campus"]) {
+    const v = String(b[k] ?? "").trim();
+    if (v && !/^[A-Za-z][A-Za-z -]{1,23}$/.test(v)) bad("Use a short word of letters only, e.g. Region, Centre, Branch.");
+    await run("DELETE FROM settings WHERE key=?", "label." + k);
+    if (v) await run("INSERT INTO settings (key, value) VALUES (?,?)", "label." + k, v);
+  }
+  await audit(req, "Changed level names", `${b.zone || LABEL_DEF.zone} / ${b.campus || LABEL_DEF.campus}`);
+  return loadLabels();
+}));
+
 // ------------------------------------------------------------------ printed papers: heading settings and paper data
 const PAPER_KEYS = { institute: 120, tagline: 160, logo: 400_000, instructions: 4000 };
 async function paperSettings() {
@@ -1886,7 +1912,7 @@ app.post("/api/enquiry-form", wrap(async req => {
   let campusId = Number(b.campus_id) || null;
   if (campusId && !campuses.some(c => c.id === campusId)) campusId = null;
   if (!campusId && campuses.length === 1) campusId = campuses[0].id;
-  if (!campusId && campuses.length > 1) bad("Choose the campus.");
+  if (!campusId && campuses.length > 1) bad(`Choose the ${LBS().campus}.`);
   await saveEnquiry(e, campusId, null);
   return { ok: true };
 }));
@@ -1914,7 +1940,7 @@ app.get("/api/enquiries/:id", auth, admin, wrap(async req => {
 app.post("/api/enquiries", auth, admin, wrap(async req => {
   const b = req.body || {}, e = cleanEnquiry(b), scope = await campusScope(req.user);
   let campusId = Number(b.campus_id) || (req.user.role === "campus" ? req.user.campus_id : null);
-  if (!campusId) bad("Choose the campus.");
+  if (!campusId) bad(`Choose the ${LBS().campus}.`);
   if (!inScope(scope, campusId)) forbid();
   return saveEnquiry(e, campusId, req.user);
 }));
@@ -1940,7 +1966,7 @@ app.delete("/api/enquiries/:id", auth, admin, wrap(async req => {
 }));
 
 // logo and name for the login page (shown before anyone logs in)
-app.get("/api/brand", wrap(async () => { const p = await paperSettings(); return { institute: p.institute, tagline: p.tagline, logo: p.logo }; }));
+app.get("/api/brand", wrap(async () => { const p = await paperSettings(); return { institute: p.institute, tagline: p.tagline, logo: p.logo, labels: labelCache }; }));
 app.put("/api/settings/paper", auth, central, wrap(async req => {
   const b = req.body || {};
   if (b.logo && !/^data:image\/(png|jpeg|webp);base64,/.test(b.logo)) bad("Logo must be a PNG, JPG or WEBP image.");
@@ -4816,6 +4842,7 @@ async function namesFromList() {
     await insert("INSERT INTO users (username, pass, role, name) VALUES (?,?,?,?)", u, await hashPassword(p), "central", "Central admin");
     console.log(`Created central admin "${u}".${process.env.ADMIN_PASSWORD ? "" : ` First password: ${p}`} Log in and change the password.`);
   }
+  await loadLabels().catch(() => {});
   app.listen(PORT, () => console.log(`Test portal running on http://localhost:${PORT}`));
   setTimeout(() => cleanRepeatedOptions().catch(e => console.error("Cleaning repeated options:", e.message)), 5000);
 })().catch(e => { console.error("Could not start:", e.message); process.exit(1); });

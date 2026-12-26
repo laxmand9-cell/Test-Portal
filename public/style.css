@@ -1596,3 +1596,13 @@ a.pt-tile:hover { border-color: color-mix(in srgb, var(--navy) 35%, var(--line))
 .mp-band .meter { height: 7px; border-radius: 99px }
 .mp-tp { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
 .chip.bad { background: var(--bad-soft); color: var(--bad) } .chip.ok { background: var(--ok-soft); color: var(--ok) }
+
+/* ---- My mistakes: clarified / revisit */
+.mkb { display: grid; gap: 8px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px }
+.mkb-h { display: flex; justify-content: space-between; align-items: baseline }
+.mkb-bar { display: flex; height: 10px; border-radius: 99px; overflow: hidden; gap: 2px; background: var(--line) }
+.mkb-bar i, .mkb-l i { display: block } .mkb-l i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 6px; vertical-align: -1px }
+.mkb .c { background: var(--ok) } .mkb .r { background: var(--warn) } .mkb .n { background: color-mix(in srgb, var(--muted) 45%, var(--line)) }
+.mkb-l { display: flex; flex-wrap: wrap; gap: 6px 16px }
+.mk-marks { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-top: 4px }
+.btn.ok { background: var(--ok); border-color: var(--ok); color: #fff }

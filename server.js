@@ -4046,9 +4046,22 @@ app.get("/api/my/mistakes-all", auth, wrap(async req => {
     if (seen.has(k)) { seen.get(k).times++; seen.get(k).srcs.add(a.src); continue; }
     seen.set(k, Object.assign({}, a, { times: 1, srcs: new Set([a.src]) }));
   }
-  const items = [...seen.values()].map(x => Object.assign(x, { srcs: [...x.srcs] }));
+  const marks = new Map((await qa("SELECT mkey, status FROM mistake_marks WHERE student_id=?", req.user.id)).map(r => [r.mkey, r.status]));
+  const items = [...seen.entries()].map(([k, x]) => Object.assign(x, { srcs: [...x.srcs], key: k, mark: marks.get(k) || "" }));
   const counts = { all: items.length }; for (const x of items) for (const s of x.srcs) counts[s] = (counts[s] || 0) + 1;
   return { items: items.slice(0, 600), counts, answered: att.length, profile: mistakeProfile(att) };
+}));
+// the student's own mark on a mistake: clarified, revisit, or none
+app.put("/api/my/mistake-mark", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const key = str((req.body || {}).key, 60), status = (req.body || {}).status;
+  if (!/^(q\d+|t\d+\.\d+)$/.test(key)) bad("Unknown question.");
+  if (!["", "clarified", "revisit"].includes(status)) bad("Unknown mark.");
+  await db.tx(async () => {
+    await run("DELETE FROM mistake_marks WHERE student_id=? AND mkey=?", req.user.id, key);
+    if (status) await run("INSERT INTO mistake_marks (student_id, mkey, status, updated_at) VALUES (?,?,?,?)", req.user.id, key, status, Date.now());
+  });
+  return { ok: true, key, status };
 }));
 // one question the student got wrong, with its solution (not a question of a test that has not happened yet)
 app.get("/api/my/question/:id", auth, wrap(async req => {

@@ -5606,6 +5606,8 @@ function drawPrint(view, papers, S, back) {
         bodyEl.parentElement.scrollTop = 0;
       }
       closeFn = wideModal((b, close) => { bodyEl = b; closeFn = close; draw(); });
+      const mo = new MutationObserver(() => { if ($("#modal").hidden) { mo.disconnect(); drawList(); } });
+      mo.observe($("#modal"), { attributes: true, attributeFilter: ["hidden"] });
       document.addEventListener("keydown", keys);
     }
     const qChip = (d, list) => h("button", { type: "button", class: "qchip " + ((RES[d.result] || [])[1] || ""), onclick: () => openQ(list, list.indexOf(d)) }, `Q${d.q}`);
@@ -7151,10 +7153,9 @@ function drawPrint(view, papers, S, back) {
     drawChapters();
     const mkDue = rt.due ? `${rt.due} to retry` : null;
     show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Practice"), h("p", { class: "sub" }, "Practise a little every day. Your weak spots come back until you have mastered them."))),
-      rt.due ? retryCard(rt) : null,
       h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Ways to practise"), h("p", {}, "Choose what you want to solve."))),
         h("div", { class: "pw-grid" },
-          pwTile("mistakes", "#/practice/mistakes", "My mistakes", "Solve the questions you got wrong again.", mkDue),
+          pwTile("mistakes", "#/practice/mistakes", "My mistakes", "Solve the questions you got wrong again."),
           pwTile("pyq", "#/pyq", "PYQ papers", "Solve papers from previous years."),
           pwTile("mock", "#/practice/mock", "Mock tests", "Take a full test with a timer."),
           pwTile("custom", "#/practice/custom", "Custom practice", "Make your own set from any chapter."))),
@@ -7372,8 +7373,16 @@ function drawPrint(view, papers, S, back) {
     const cap = x => (x ? x[0].toUpperCase() + x.slice(1).toLowerCase() : "");
     const RES = { wrong: ["Wrong", "bad"], blank: ["Skipped", ""], partial: ["Partly right", "warn"] };
     let pref = {}; try { pref = JSON.parse(localStorage.getItem("tp-mistakes") || "{}"); } catch (e) { pref = {}; }
-    let src = SRC.some(([k]) => k === pref.src) ? pref.src : "", tab = pref.tab === "profile" ? "profile" : "list";
-    const keep = () => { try { localStorage.setItem("tp-mistakes", JSON.stringify({ type: fType.value, sub: fSub.value, ch: fCh.value, tp: fTp.value, src, tab, sort: fSort.value, hide: fHide.checked })); } catch (e) { /* ignore */ } };
+    let src = SRC.some(([k]) => k === pref.src) ? pref.src : "", tab = pref.tab === "profile" ? "profile" : "list", mk = ["", "none", "revisit", "clarified"].includes(pref.mk) ? pref.mk : "";
+    const MARK = { clarified: ["Clarified", "ok"], revisit: ["Revisit", "warn"] };
+    const markOf = i => i.mark || "none";
+    const setMark = async (m, status) => { const was = m.mark; m.mark = m.mark === status ? "" : status;
+      try { await PUT("/api/my/mistake-mark", { key: m.key, status: m.mark }); } catch (e) { m.mark = was; toast(e.message); } };
+    const markBox = h("div", { class: "pyq-chips", role: "group", "aria-label": "Clarified or not" });
+    const drawMarks = inSrc => markBox.replaceChildren(...[["", "Any status"], ["none", "Not clarified"], ["revisit", "Revisit"], ["clarified", "Clarified"]].map(([k, t]) =>
+      h("button", { type: "button", class: "pyq-chip" + (k === mk ? " on" : ""), "aria-pressed": String(k === mk), onclick: () => { mk = k; draw(); } }, t,
+        h("small", { style: "font-weight:500;opacity:.75" }, ` ${k ? inSrc.filter(i => markOf(i) === k).length : inSrc.length}`))));
+    const keep = () => { try { localStorage.setItem("tp-mistakes", JSON.stringify({ type: fType.value, sub: fSub.value, ch: fCh.value, tp: fTp.value, src, tab, mk, sort: fSort.value, hide: fHide.checked })); } catch (e) { /* ignore */ } };
     const sel = (id, label, opts, v) => h("select", { id, "aria-label": label }, opts.map(([k, t]) => h("option", { value: k, selected: v === k }, t)));
     const SUBJ_ORDER = ["physics", "chemistry", "mathematics", "maths", "biology", "botany", "zoology"];
     const subjects = [...new Set(r.items.map(i => cap(i.subject)))].sort((a, b) => ((SUBJ_ORDER.indexOf(a.toLowerCase()) + 1 || 99) - (SUBJ_ORDER.indexOf(b.toLowerCase()) + 1 || 99)) || a.localeCompare(b));
@@ -7399,6 +7408,11 @@ function drawPrint(view, papers, S, back) {
     const box = h("div", { style: "display:grid;gap:16px" }), tiles = h("div", { class: "stats" });
     const qCache = new Map();
 
+    const markBtns = m => { const box = h("div", { class: "mk-marks" });
+      const drawB = () => box.replaceChildren(h("span", { class: "small muted" }, "Mark this question:"),
+        ...[["clarified", "✓ Clarified"], ["revisit", "↻ Revisit"]].map(([k, t]) => h("button", { type: "button", class: "btn small " + (m.mark === k ? (k === "clarified" ? "ok" : "gold") : "ghost"), "aria-pressed": String(m.mark === k),
+          onclick: async () => { await setMark(m, k); drawB(); } }, t)));
+      drawB(); return box; };
     function popup(list, i) {
       let cur = i, bodyEl, closeFn;
       const keys = e => { if ($("#modal").hidden) { document.removeEventListener("keydown", keys); return; }
@@ -7420,7 +7434,7 @@ function drawPrint(view, papers, S, back) {
           h("div", { class: "qv-head" }, h("b", {}, m.qno && m.src !== "practice" ? `${m.ref} · Q${m.qno}` : m.ref || "Question"), h("span", { class: "pill " + tone }, label), h("span", { class: "small muted" }, `${cur + 1} of ${list.length}`),
             h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: () => closeFn() }, "✕")),
           h("div", { class: "chips" }, [cap(m.subject), m.chapter, m.topic].filter(Boolean).map(t => h("span", { class: "chip" }, t)), m.level ? lvPill(m.level) : null),
-          body, hidden ? h("div", { class: "row" }, h("span", { class: "small muted" }, `Your answer: ${m.marked || "skipped"}`), showBtn) : null, reveal, solBox,
+          body, hidden ? h("div", { class: "row" }, h("span", { class: "small muted" }, `Your answer: ${m.marked || "skipped"}`), showBtn) : null, reveal, solBox, markBtns(m),
           h("div", { class: "qv-foot" },
             h("button", { class: "btn ghost small", type: "button", disabled: cur <= 0, onclick: () => step(-1) }, "‹ Previous"),
             h("button", { class: "btn ghost small", type: "button", disabled: cur >= list.length - 1, onclick: () => step(1) }, "Next ›")));
@@ -7434,20 +7448,24 @@ function drawPrint(view, papers, S, back) {
         show(solBox, q.solution ? h("details", { open: true }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(q.solution)) : h("p", { class: "small muted" }, "No solution for this question."));
       }
       closeFn = wideModal((b, close) => { bodyEl = b; closeFn = close; draw(); });
+      const mo = new MutationObserver(() => { if ($("#modal").hidden) { mo.disconnect(); drawList(); } });
+      mo.observe($("#modal"), { attributes: true, attributeFilter: ["hidden"] });
       document.addEventListener("keydown", keys);
     }
 
     function draw() {
       keep();
       if (tab === "profile") return drawProfile();
-      const list = r.items.filter(i => (!fType.value || i.result === fType.value) && (!fSub.value || cap(i.subject) === fSub.value) && (!src || i.srcs.includes(src))
+      const inSrc = r.items.filter(i => !src || i.srcs.includes(src));
+      drawMarks(inSrc);
+      const list = inSrc.filter(i => (!mk || markOf(i) === mk) && (!fType.value || i.result === fType.value) && (!fSub.value || cap(i.subject) === fSub.value)
         && (any(fCh) || i.chapter === val(fCh)) && (any(fTp) || i.topic === val(fTp)));
-      const cnt = k => list.filter(i => i.result === k).length;
-      show(tiles,
-        h("div", { class: "stat warn" }, h("b", {}, cnt("wrong")), h("span", {}, "Wrong")),
-        h("div", { class: "stat" }, h("b", {}, cnt("blank")), h("span", {}, "Skipped")),
-        cnt("partial") ? h("div", { class: "stat gold" }, h("b", {}, cnt("partial")), h("span", {}, "Partly right")) : null,
-        h("div", { class: "stat" }, h("b", {}, r.answered), h("span", {}, "Questions answered so far")));
+      // status bar: clarified / revisit / not clarified, of the mistakes in this view
+      const N = inSrc.length, nc = inSrc.filter(i => i.mark === "clarified").length, nr = inSrc.filter(i => i.mark === "revisit").length, nn = N - nc - nr;
+      const seg = (n, cls) => (n ? h("i", { class: cls, style: `flex:${n}` }) : null);
+      show(tiles, N ? h("div", { class: "mkb" }, h("div", { class: "mkb-h" }, h("b", {}, `${nc} of ${N} clarified`), h("span", { class: "small muted" }, `${Math.round((nc / N) * 100)}%`)),
+        h("div", { class: "mkb-bar", role: "img", "aria-label": `${nc} clarified, ${nr} to revisit, ${nn} not clarified` }, seg(nc, "c"), seg(nr, "r"), seg(nn, "n")),
+        h("div", { class: "mkb-l small" }, h("span", {}, h("i", { class: "c" }), `Clarified ${nc}`), h("span", {}, h("i", { class: "r" }), `Revisit ${nr}`), h("span", {}, h("i", { class: "n" }), `Not clarified ${nn}`))) : null);
       if (!list.length) { show(box, h("div", { class: "card" }, h("p", { class: "empty" }, r.items.length ? "Nothing matches these choices." : "No mistakes yet. Every question you get wrong or skip, in tests, practice, mock tests and PYQ papers, shows up here."))); return; }
       // order: subject → chapter → topic → newest test first
       const ord = list.slice().sort((a, b) => ((SUBJ_ORDER.indexOf(a.subject.toLowerCase()) + 1 || 99) - (SUBJ_ORDER.indexOf(b.subject.toLowerCase()) + 1 || 99)) || cap(a.subject).localeCompare(cap(b.subject))
@@ -7466,7 +7484,8 @@ function drawPrint(view, papers, S, back) {
       const row = m => { const [label, tone] = RES[m.result] || [m.result, ""];
         return h("button", { class: "mk-row", type: "button", onclick: () => popup(ord, ord.indexOf(m)) },
           h("span", { class: "qdot " + tone }, m.times > 1 ? `${m.times}×` : "•"), h("span", { class: "mk-main" }, h("b", {}, m.ref || SRC_NAME[m.src]), h("span", { class: "small muted" }, ` · ${SRC_NAME[m.src]} · ${m.date ? fmtDate(m.date) : ""}`)),
-          h("span", { class: "pill " + tone }, label), m.level ? h("span", { class: "mk-hide pill " + lvCls(m.level) }, lvLabel(m.level)) : h("span", { class: "mk-hide" })); };
+          m.mark ? h("span", { class: "pill " + MARK[m.mark][1] }, MARK[m.mark][0]) : h("span", { class: "pill " + tone }, label),
+          m.level ? h("span", { class: "mk-hide pill " + lvCls(m.level) }, lvLabel(m.level)) : h("span", { class: "mk-hide" })); };
       show(box, ...[...bySub].map(([s, chs]) => {
         const n = [...chs.values()].reduce((a, tps) => a + [...tps.values()].reduce((x, l) => x + l.length, 0), 0);
         return h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, s), h("span", { class: "pill" }, `${n} question${n === 1 ? "" : "s"}`)),
@@ -7480,6 +7499,7 @@ function drawPrint(view, papers, S, back) {
       null);
     }
     [fType, fSort, fHide].forEach(f => (f.onchange = draw));
+    function drawList() { draw(); }
     // ---- strengths and weaknesses: chapter by chapter, with JEE Main-level and Advanced-level questions apart
     const TONE = { good: "ok", bad: "bad", mid: "warn", new: "" };
     function drawProfile() {
@@ -7512,8 +7532,7 @@ function drawPrint(view, papers, S, back) {
     listFilters.append(h("div", { class: "row filters" }, fType, fSub, fCh, fTp, fSort, h("label", { class: "imp-check" }, fHide, h("span", {}, "Hide the answer until I tap Show"))));
     drawSrc(); drawTab();
     show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/practice" }, "‹ Practice"), h("h1", {}, "My mistakes"), h("p", { class: "sub" }, "Every question you got wrong or skipped: in tests, practice, mock tests and PYQ papers. Tap one to see it again with the solution."))),
-      retryCard(await GET("/api/my/retries").catch(() => ({ items: [], due: 0, later: 0, cleared: 0 }))),
-      h("div", { class: "pt-seg" }, tabSeg), srcBox, profFilters, tiles, listFilters, box);
+      h("div", { class: "pt-seg" }, tabSeg), srcBox, markBox, profFilters, tiles, listFilters, box);
     draw();
   }, ["student"]);
 

@@ -1040,29 +1040,43 @@ app.post("/api/math-check/fix", auth, central, wrap(async req => {
   });
   return { changed, fields };
 }));
-// fixes typed by hand: in one field of one question, a piece of text found exactly once is replaced; checked first, saved on save
-app.post("/api/math-check/edit", auth, central, wrap(async req => {
-  const b = req.body || {}, list = Array.isArray(b.items) ? b.items.slice(0, 200) : bad("Nothing sent.");
-  const out = [];
+// fixes typed by hand, one field of one question or paragraph each: a piece of text found exactly once is replaced
+// (find / replace), or the whole field is set anew (set), only if it still holds the piece named in expect.
+// Fixes on the same field are made one after another. Checked first; saved on save, every change kept in the record.
+async function mcHand(list, save) {
+  const out = [], now = new Map();
   for (const it of list) {
-    const kind = it.kind === "passage" ? "passage" : "question", field = String(it.field || "text");
-    const find = String(it.find || ""), repl = String(it.replace == null ? "" : it.replace);
-    const r = MC_FIELDS.has(field) ? await mcRow(kind, Number(it.id)) : null;
-    const v = r ? mcValue(kind, r, field) : null;
-    const n = v != null && find ? v.split(find).length - 1 : 0;
-    const nv = n === 1 ? v.replace(find, () => repl) : null;
+    const kind = it.kind === "passage" ? "passage" : "question", field = String(it.field || "text"), id = Number(it.id);
+    const key = `${kind}|${id}|${field}`;
+    const r = MC_FIELDS.has(field) ? await mcRow(kind, id) : null;
+    const orig = r ? mcValue(kind, r, field) : null;
+    const v = now.has(key) ? now.get(key) : orig;
+    let n = 0, nv = null;
+    if (v != null && it.set != null) { const ex = String(it.expect || ""); n = ex && v.includes(ex) ? 1 : 0; if (n) nv = String(it.set); }
+    else if (v != null && it.find) { const find = String(it.find); n = v.split(find).length - 1; if (n === 1) nv = v.replace(find, () => String(it.replace == null ? "" : it.replace)); }
+    if (nv != null) now.set(key, nv);
     const pb = v != null ? MATHCK.problems(v, r.fmt) : null, pa = nv != null ? MATHCK.problems(nv, r.fmt) : null;
-    out.push({ kind, id: Number(it.id), field, found: n, ref: r ? (kind === "passage" ? `Paragraph ${r.id}` : refOf(r)) : "", before: v, after: nv,
-      problems_before: pb ? pb.errors.length + pb.raw.length : null, problems_after: pa ? pa.errors.length + pa.raw.length : null, errors_after: pa ? pa.errors : [] });
+    out.push({ kind, id, field, key, found: n, ref: r ? (kind === "passage" ? `Paragraph ${r.id}` : refOf(r)) : "", subject: r ? r.subject || "" : "", before: v, after: nv,
+      problems_before: pb ? pb.errors.length + pb.raw.length : null, problems_after: pa ? pa.errors.length + pa.raw.length : null, errors_after: pa ? pa.errors : [], raw_after: pa ? pa.raw : [] });
   }
-  if (b.save) {
-    if (out.some(o => o.found !== 1)) bad("Some fixes don't match their text exactly once. Nothing was saved.");
+  if (save) {
+    if (out.some(o => o.found !== 1)) bad("Some fixes don't match their text. Nothing was saved.");
     await tx(async () => {
-      for (const o of out) { const r = await mcRow(o.kind, o.id); await mcSave(o.kind, r, o.field, o.after); }
-      await mcLog(out.map(o => ({ kind: o.kind, id: o.id, ref: o.ref, field: o.field, before: o.before, after: o.after, how: "by hand" })));
+      const done = new Set(), log = [];
+      for (let i = out.length - 1; i >= 0; i--) {   // the last fix on a field holds that field's final text
+        const o = out[i]; if (done.has(o.key)) continue; done.add(o.key);
+        const r = await mcRow(o.kind, o.id); const first = out.find(x => x.key === o.key);
+        await mcSave(o.kind, r, o.field, o.after);
+        log.push({ kind: o.kind, id: o.id, ref: o.ref, subject: o.subject, field: o.field, before: first.before, after: o.after, how: "by hand" });
+      }
+      await mcLog(log.reverse());
     });
   }
-  return { items: out, saved: !!b.save };
+  return out;
+}
+app.post("/api/math-check/edit", auth, central, wrap(async req => {
+  const b = req.body || {}, list = Array.isArray(b.items) ? b.items.slice(0, 200) : bad("Nothing sent.");
+  return { items: await mcHand(list, !!b.save), saved: !!b.save };
 }));
 // duplicate finder: the match percentage is how many of the two questions' words (numbers included) appear in the same order,
 // counting the question text and its options; HTML, pictures' code, spacing and maths commands like \frac are ignored

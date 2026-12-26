@@ -102,6 +102,10 @@ function fixMath(tex, display) {
   let t = tex;
   // a superscript or subscript sitting on a space command: 27\,^\circ -> 27\,{}^\circ
   t = t.replace(new RegExp(SPACES + "(\\s*)([\\^_])", "g"), "$1$2{}$3");
+  // Word's hat over a unit vector, a combining mark in \overset{̑}{k}: drawn as \hat{k}
+  t = t.replace(/\\overset\{\s*\u0311\s*\}/g, "\\hat");
+  // words put in $ … $ inside maths, p_{$ext$}: written as text, p_{\text{ext}}
+  t = t.replace(/\{\s*\$([^${}]*)\$\s*\}/g, "{\\text{$1}}");
   // \mspace{2mu} (Word's maths) is not known to the page: \mkern2mu draws the same space
   t = t.replace(/\\mspace\s*\{\s*(-?[\d.]+\s*mu)\s*\}/g, "\\mkern$1");
   // a Greek letter run into the letters after it: \mumv -> \mu mv
@@ -126,8 +130,10 @@ function fix(text, fmt) {
   if (!t.includes("\\") && !t.includes("^")) return null;
   const before = problems(t, fmt);
   if (!before.errors.length && !before.raw.length) return null;
-  let changed = false;
-  const parts = split(t).map(p => {
+  let changed = false, base = t;
+  // a closing $ written as \$ after \right. (the maths never closes): the plain $ closes it
+  if (t.includes("\\right.\\$")) { const c = t.replace(/\\right\.\\\$/g, "\\right.$"); if (count(problems(c, fmt)) < count(before)) { base = c; changed = true; } }
+  const parts = split(base).map(p => {
     if (p.math) { const f = fixMath(p.data, p.display); if (f != null && f !== p.data) { changed = true; return Object.assign({}, p, { data: f }); } return p; }
     if (p.data.includes("$")) return p;   // a $ left without its pair: the marks themselves need a look by hand
     const f = fixText(p.data);

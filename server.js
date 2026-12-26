@@ -542,9 +542,13 @@ const isBio = s => /^(botany|zoology|biology)$/i.test(String(s || "").trim());
 // match the column: List-I / List-II written as lines (or as a maths table) are kept as typed table rows, every time a question is saved
 const MTABLE = require("./public/mtable.js");
 const asTable = (text, fmt) => (fmt === "html" ? text : MTABLE.convert(text) || text);
+// broken maths in what is uploaded or saved (like 27\,^\circ C shown as red code): the same safe fixes as the Maths check
+const MFIX = require("./mathcheck");
+const fixMaths = (text, fmt) => { const f = text ? MFIX.fix(text, fmt) : null; return f == null ? text : f; };
 function cleanQuestion(b) {
   const qtype = QTYPES.includes(b.qtype) ? b.qtype : bad("Choose a question type.");
-  let options = Array.isArray(b.options) ? b.options.map(o => str(o, 4000)) : [];
+  const fm = b.fmt === "html" ? "html" : "";
+  let options = Array.isArray(b.options) ? b.options.map(o => fixMaths(str(o, 4000), fm)) : [];
   let answer = str(b.answer, 40).toUpperCase().replace(/[\s,]/g, "");
   if (qtype === "single" && !/^[A-D]$/.test(answer)) bad("Answer must be one of A, B, C, D.");
   if (qtype === "multi") { if (!/^[A-D]{1,4}$/.test(answer)) bad("Answer must be letters like AC."); answer = [...new Set(answer)].sort().join(""); }
@@ -562,7 +566,7 @@ function cleanQuestion(b) {
   return {
     subject, chapter: str(b.chapter, 120), topic: str(b.topic, 120), qtype,
     difficulty: SYL.fixLevel(b.difficulty, qtype, qstyle), exam: str(b.exam, 40),
-    text: asTable(str(b.text, 60000), b.fmt === "html" ? "html" : ""), image, options: JSON.stringify(options), answer, solution: str(b.solution, 60000),
+    text: fixMaths(asTable(str(b.text, 60000), fm), fm), image, options: JSON.stringify(options), answer, solution: fixMaths(str(b.solution, 60000), fm),
     fmt: b.fmt === "html" ? "html" : "", source: str(b.source, 120), bank, qstyle, neet, ...paperOf(b), passage_id: null, _psg: psg,
   };
 }
@@ -570,7 +574,7 @@ function cleanQuestion(b) {
 // existing passage being edited. Not sent at all (an older form) = keep the question's passage as it is.
 function passageOf(b) {
   if (!("passage_text" in b) && !("passage_image" in b) && !("passage_id" in b)) return null;
-  const text = str(b.passage_text, 60000), image = str(b.passage_image, 3_000_000);
+  const text = fixMaths(str(b.passage_text, 60000), b.passage_fmt === "html" ? "html" : ""), image = str(b.passage_image, 3_000_000);
   if (image && !/^data:image\/(png|jpeg|webp|gif);base64,/.test(image) && !/^\/qimg\/[0-9a-f]+\.(webp|jpg|png)$/.test(image)) bad("The paragraph's picture must be PNG, JPG or WEBP.");
   const id = Number(b.passage_id);
   return { id: Number.isInteger(id) && id > 0 ? id : null, text, image, fmt: b.passage_fmt === "html" ? "html" : "" };

@@ -3121,15 +3121,12 @@ Chapter: Newton's Laws of Motion` });
       for (const q of items) if (q.diagram && !pics.has(String(q.diagram).trim().toLowerCase())) q.problems.push(`picture "${q.diagram}" not chosen`);
       for (const q of items) if (q.pdiagram && !pics.has(String(q.pdiagram).trim().toLowerCase())) q.problems.push(`paragraph picture "${q.pdiagram}" not chosen`);
       for (const q of items) if (q.fmt !== "html") for (const n of [...cellPicNames(q.text), ...cellPicNames(q.solution)]) if (!pics.has(n.toLowerCase())) q.problems.push(`picture "${n}" in the text not chosen`);
+      page = 0;
       drawResult();
     }
-    function drawResult() {
-      const bad = items.filter(q => q.problems.length);
-      const save = h("button", { class: "btn gold", type: "button", disabled: !!bad.length, onclick: () => saveAll(save) }, `Save ${items.length} question${items.length === 1 ? "" : "s"}`);
-      show(result, h("div", { class: "card" },
-        h("div", { class: "head" }, h("div", {}, h("h2", {}, `${items.length} question${items.length === 1 ? "" : "s"} read`),
-          h("p", { class: bad.length ? "err small" : "small muted", style: "margin:0" }, bad.length ? `${bad.length} need fixing (marked red). Fix them in the box above and check again.` : "All look fine. Check the maths and pictures below, then save.")), save),
-        h("div", { class: "bk-list" }, items.map((q, i) => h("div", { class: "bk-item" + (q.problems.length ? " bad" : "") },
+    const PAGE = 100;   // the preview shows 100 questions at a time, so a long file stays light; Save still saves them all
+    let page = 0;
+    const itemNode = (q, i) => h("div", { class: "bk-item" + (q.problems.length ? " bad" : "") },
           h("div", { class: "bk-meta small" }, h("b", {}, mode === "text" ? `Q${q.no || i + 1}` : mode === "word" ? `Question ${i + 1}` : `Row ${q.no}`), ` · ${QT[q.qtype]} · ${q.subject}${q.chapter ? " · " + q.chapter : ""}${q.topic ? " · " + q.topic : ""} · ${lvLabel(q.difficulty)}${q.neet ? " · NEET" : ""}${q.paper ? ` · ${q.exam} ${q.year} ${q.paper} Q${q.pqno}` : ""}`),
           q.pnote ? h("p", { class: "yp-fix small" }, h("b", {}, "Corrected: "), q.pnote) : null,
           q.warnings && q.warnings.length ? h("p", { class: "small", style: "margin:4px 0;color:var(--warn,#b7791f)" }, "Note: " + q.warnings.join("; ") + ". It will still be saved; you can add it to the chapter list later.") : null,
@@ -3139,7 +3136,29 @@ Chapter: Newton's Laws of Motion` });
           q.diagram && pics.has(String(q.diagram).trim().toLowerCase()) ? h("img", { class: "bk-img", alt: q.diagram, src: URL.createObjectURL(pics.get(String(q.diagram).trim().toLowerCase())) }) : null,
           q.options.some(Boolean) ? h("div", { class: "bk-opts" }, q.options.map((o, k) => o ? h("div", { class: "qprev-opt" }, h("b", {}, `(${"ABCD"[k]}) `), q.fmt === "html" ? richNode(o) : h("span", { style: "white-space:pre-wrap" }, o)) : null)) : null,
           h("p", { class: "small", style: "margin:6px 0 0" }, h("b", {}, "Answer: "), q.answer || "—"),
-          q.solution ? h("details", {}, h("summary", { class: "small" }, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(previewPics(q.solution))) : null)))));
+          q.solution ? h("details", {}, h("summary", { class: "small" }, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(previewPics(q.solution))) : null);
+    function drawResult() {
+      const bad = items.filter(q => q.problems.length);
+      const pages = Math.max(1, Math.ceil(items.length / PAGE));
+      if (page >= pages) page = pages - 1;
+      const list = h("div", { class: "bk-list" }), pager = h("div", { class: "row", style: "align-items:center;gap:6px;flex-wrap:wrap;margin:8px 0" });
+      const drawPage = () => {
+        const from = page * PAGE, to = Math.min(items.length, from + PAGE);
+        list.replaceChildren(...items.slice(from, to).map((q, k) => itemNode(q, from + k)));
+        pager.replaceChildren(...(pages < 2 ? [] : [
+          h("button", { class: "btn ghost small", type: "button", disabled: page === 0, onclick: () => { page--; drawPage(); list.scrollIntoView({ block: "start" }); } }, "‹ Previous"),
+          ...Array.from({ length: pages }, (_, n) => h("button", { class: "btn small" + (n === page ? "" : " ghost"), type: "button", "aria-pressed": String(n === page), onclick: () => { page = n; drawPage(); list.scrollIntoView({ block: "start" }); } },
+            `${n * PAGE + 1}–${Math.min(items.length, (n + 1) * PAGE)}` + (items.slice(n * PAGE, (n + 1) * PAGE).some(q => q.problems.length) ? " ⚠" : ""))),
+          h("button", { class: "btn ghost small", type: "button", disabled: page === pages - 1, onclick: () => { page++; drawPage(); list.scrollIntoView({ block: "start" }); } }, "Next ›")]));
+      };
+      drawPage();
+      const badRows = bad.slice(0, 20).map(q => mode === "text" ? `Q${q.no}` : mode === "word" ? `Question ${items.indexOf(q) + 1}` : `row ${q.no}`).join(", ") + (bad.length > 20 ? ` and ${bad.length - 20} more` : "");
+      const save = h("button", { class: "btn gold", type: "button", disabled: !!bad.length, onclick: () => saveAll(save) }, `Save ${items.length} question${items.length === 1 ? "" : "s"}`);
+      show(result, h("div", { class: "card" },
+        h("div", { class: "head" }, h("div", {}, h("h2", {}, `${items.length} question${items.length === 1 ? "" : "s"} read`),
+          h("p", { class: bad.length ? "err small" : "small muted", style: "margin:0" }, bad.length ? `${bad.length} need fixing (marked red): ${badRows}. Fix them and check again.` : "All look fine. Check the maths and pictures below, then save."),
+          pages > 1 ? h("p", { class: "small muted", style: "margin:2px 0 0" }, `Showing ${PAGE} at a time. Save saves all ${items.length}.`) : null), save),
+        pager, list));
     }
     async function saveAll(btn) {
       btn.disabled = true; err.textContent = "";

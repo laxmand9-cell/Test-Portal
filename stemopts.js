@@ -3,18 +3,26 @@
 // The same rule is in public/app.js (stemOnly).
 function stemOnly(x) {
   const t = String(x.text || ""), opts = Array.isArray(x.options) ? x.options : [];
-  if (!opts.some(o => String(o || "").trim())) return t;
-  if (x.fmt === "html") {
-    const at = t.search(/<p>\s*\((A|a|1)\)/); if (at < 0) return t;
-    const tail = t.slice(at), re = /<p>\s*\(([A-Da-d1-4])\)\s*([\s\S]*?)<\/p>/g, n = (tail.match(re) || []).length;
-    return n >= 2 && n <= 4 && !tail.replace(re, "").trim() ? t.slice(0, at) : t;
+  const nOpts = opts.filter(o => String(o || "").trim()).length;
+  if (!nOpts) return t;
+  const html = x.fmt === "html" || /<(p|br|div|li)\b/i.test(t);
+  const plain = s => (html ? s.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">") : s);
+  const nz = v => plain(String(v || "")).replace(/\\(?:d?frac|tfrac|text|mathrm|mathbf|rm|left|right|times|cdot|,|;|!|quad)/g, "").replace(/[^0-9a-z\u0080-\uffff]/gi, "").toLowerCase();
+  const LAB = /\(\s*([A-Da-d])\s*\)/g;
+  const starts = []; let m; while ((m = LAB.exec(t))) if (/[Aa]/.test(m[1])) starts.push(m.index);
+  for (let k = starts.length - 1; k >= 0; k--) {
+    const tail = plain(t.slice(starts[k]));
+    const labs = [...tail.matchAll(/\(\s*([A-Da-d])\s*\)/g)].map(r => r[1].toUpperCase()).join("");
+    if (labs !== "ABCD".slice(0, labs.length) || labs.length < Math.min(3, nOpts) || labs.length > 4) continue;
+    const parts = tail.split(/\(\s*[A-Da-d]\s*\)/).slice(1);
+    if (parts.some(p => p.length > 300)) continue;
+    const same = parts.filter((p, i) => { const a = nz(p), b = nz(opts[i]); return a && b && (a === b || a.startsWith(b.slice(0, 24)) || b.startsWith(a.slice(0, 24))); }).length;
+    if (same < Math.max(2, parts.length - 1)) continue;
+    // cut there, and drop any empty paragraph / line break left open at the end
+    let head = t.slice(0, starts[k]);
+    head = head.replace(/(?:\s|&nbsp;|<br\s*\/?>|<(?:p|li|ol|ul|div)\b[^>]*>)+$/i, "");
+    return head.trimEnd();
   }
-  const m = t.match(/\s*\(\s*[Aa1]\s*\)[^]*?\(\s*[Bb2]\s*\)[^]*?\(\s*[Cc3]\s*\)(?:[^]*?\(\s*[Dd4]\s*\))?[^]*$/);
-  if (!m) return t;
-  const parts = m[0].split(/\(\s*[A-Da-d1-4]\s*\)/).slice(1);
-  if (parts.length < 3 || parts.length > 4 || parts.some(p => p.length > 260)) return t;
-  const nz = v => String(v || "").replace(/<[^>]+>|[\s$\\{}.,;:]/g, "").toLowerCase();
-  const same = parts.filter((p, i) => { const a = nz(p), b = nz(opts[i]); return a && b && (a === b || a.startsWith(b.slice(0, 24)) || b.startsWith(a.slice(0, 24))); }).length;
-  return same >= Math.max(2, parts.length - 1) ? t.slice(0, m.index).trimEnd() : t;
+  return t;
 }
 module.exports = { stemOnly };

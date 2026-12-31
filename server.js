@@ -679,7 +679,15 @@ function paperOf(b) {
 }
 // columns written when a question is added or changed
 const QCOLS = ["subject", "chapter", "topic", "qtype", "difficulty", "text", "image", "options", "answer", "solution", "fmt", "source", "exam", "bank", "qstyle", "neet", "year", "paper", "pqno", "pnote", "passage_id"];
-const insertQuestion = (q, userId) => insert(`INSERT INTO questions (${QCOLS.join(", ")}, created_by) VALUES (${QCOLS.map(() => "?").join(",")},?)`, ...QCOLS.map(c => q[c]), userId);
+// a question whose text also lists its own options: the list is left out when it is saved
+function dropRepeatedOptions(q) {
+  if (!(q.qtype === "single" || q.qtype === "multi")) return q;
+  let opts = q.options; if (typeof opts === "string") { try { opts = JSON.parse(opts || "[]"); } catch (e) { return q; } }
+  if (!Array.isArray(opts)) return q;
+  const t = stemOnly({ text: q.text, options: opts, fmt: q.fmt });
+  return t !== q.text && t.trim() ? Object.assign({}, q, { text: t }) : q;
+}
+const insertQuestion = (q, userId) => { q = dropRepeatedOptions(q); return insert(`INSERT INTO questions (${QCOLS.join(", ")}, created_by) VALUES (${QCOLS.map(() => "?").join(",")},?)`, ...QCOLS.map(c => q[c]), userId); };
 // where a question is stored: Botany/Zoology/Biology in the NEET bank; JEE Advanced questions are in the Main + Adv bank ("main"); the NEET tab is a filter over it
 function bankFor(bank, subject) {
   if (isBio(subject)) return "neet";
@@ -1120,7 +1128,7 @@ app.post("/api/questions/upload", auth, central, wrap(async req => {
   return { ok: true, ids };
 }));
 app.put("/api/questions/:id", auth, central, wrap(async req => {
-  const q = await storeQuestionImage(cleanQuestion(req.body || {}));
+  let q = await storeQuestionImage(cleanQuestion(req.body || {}));
   await placeInList([q]);
   // an edit from a form that doesn't know about past papers keeps the question's paper details
   const keep = req.body && "paper" in req.body ? null : await q1("SELECT year, paper, pqno, pnote FROM questions WHERE id=?", req.params.id);
@@ -1128,6 +1136,7 @@ app.put("/api/questions/:id", auth, central, wrap(async req => {
   const was = await q1("SELECT passage_id FROM questions WHERE id=?", req.params.id);
   await placePassage(q, was && was.passage_id);
   if (q.passage_id && q.qstyle !== "paragraph") q.qstyle = "paragraph";
+  q = dropRepeatedOptions(q);
   await run(`UPDATE questions SET ${QCOLS.map(c => c + "=?").join(", ")} WHERE id=?`, ...QCOLS.map(c => q[c]), req.params.id);
   if (was && was.passage_id && was.passage_id !== q.passage_id) await dropLonePassage(was.passage_id);
   return { ok: true };
@@ -4200,7 +4209,7 @@ app.get("/api/my/question/:id", auth, wrap(async req => {
 // ---- once: questions whose text also lists their options at the end lose that list (the options stay as options).
 // The old text of every question changed is kept in text_backups, so it can be put back.
 async function cleanRepeatedOptions() {
-  if (await q1("SELECT key FROM settings WHERE key='fix.stemopts.v1'")) return;
+  if (await q1("SELECT key FROM settings WHERE key='fix.stemopts.v2'")) return;
   let last = 0, fixed = 0;
   for (;;) {
     const rows = await qa("SELECT id, text, options, fmt FROM questions WHERE id>? AND qtype IN ('single','multi') AND options IS NOT NULL AND options NOT IN ('', '[]') ORDER BY id LIMIT 500", last);
@@ -4218,7 +4227,7 @@ async function cleanRepeatedOptions() {
     }
     last = rows[rows.length - 1].id;
   }
-  await run("INSERT INTO settings (key, value) VALUES ('fix.stemopts.v1', ?)", `${fixed} questions, ${new Date().toISOString().slice(0, 10)}`);
+  await run("INSERT INTO settings (key, value) VALUES ('fix.stemopts.v2', ?)", `${fixed} questions, ${new Date().toISOString().slice(0, 10)}`);
   console.log(`Repeated options taken out of ${fixed} question texts (old texts kept in text_backups).`);
 }
 

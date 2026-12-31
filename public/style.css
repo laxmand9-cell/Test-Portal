@@ -1649,3 +1649,16 @@ a.pt-tile:hover { border-color: color-mix(in srgb, var(--navy) 35%, var(--line))
 .wa-st { display: grid; gap: 4px; margin-top: 8px } .wa-st a { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 8px; text-decoration: none; color: var(--fg) }
 .wa-st a:hover { background: color-mix(in srgb, var(--line) 50%, transparent) }
 .t-warn { color: var(--warn) }
+
+/* subtopic tagging */
+.tg-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px }
+.tg-filt select { min-width: 0; flex: 1 1 180px }
+.tg-list { display: grid; gap: 12px }
+.tg-card { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line); border-left: 4px solid var(--warn); border-radius: 14px; background: var(--surface); min-width: 0 }
+.tg-card.done { border-left-color: var(--ok) }
+.tg-h { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px }
+.tg-body { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere }
+.tg-opts { margin: 0; padding-left: 22px; display: grid; gap: 4px }
+.tg-picks { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+.tg-picks .pyq-chip { flex: 0 1 auto; max-width: 100%; white-space: normal; text-align: left; font-size: 13px; padding: 7px 12px }
+.tg-picks select { max-width: 100%; min-width: 0; flex: 1 1 160px }

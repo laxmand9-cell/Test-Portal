@@ -15,6 +15,7 @@ const { openDatabase, tableColumns } = require("./db");
 const BANKTOOLS = require("./bank-tools");
 const DUPES = require("./dupes");
 const { stemOnly } = require("./stemopts");
+const TAGGER = require("./tagger");
 const OMR = require("./public/vendor/omr_core.js");
 const TPL = require("./public/vendor/tpl_core.js");
 
@@ -1138,6 +1139,7 @@ app.put("/api/questions/:id", auth, central, wrap(async req => {
   if (q.passage_id && q.qstyle !== "paragraph") q.qstyle = "paragraph";
   q = dropRepeatedOptions(q);
   await run(`UPDATE questions SET ${QCOLS.map(c => c + "=?").join(", ")} WHERE id=?`, ...QCOLS.map(c => q[c]), req.params.id);
+  await run("UPDATE questions SET topic_src='' WHERE id=?", req.params.id); // saved by hand: a later rules run leaves its subtopic alone
   if (was && was.passage_id && was.passage_id !== q.passage_id) await dropLonePassage(was.passage_id);
   return { ok: true };
 }));
@@ -1764,6 +1766,79 @@ app.get("/api/dashboard", auth, admin, wrap(async req => {
     sheets: allSheets.map(k => ({ id: k, title: (OMR.getLayout(k) || {}).title || k })),
   };
   return { by, tests: shown, groups: gl, subjects: [...subjects], options, role: u.role };
+}));
+
+
+// ------------------------------------------------------------------ subtopic tagging without AI (word rules, then a teacher check)
+// Scopes: "main" = JEE Main past papers, "adv" = JEE Advanced past papers, "all" = every question with options in the bank.
+const TAG_SCOPES = {
+  main: "year IS NOT NULL AND exam='JEE Main'",
+  adv: "year IS NOT NULL AND exam='JEE Advanced'",
+  all: "tpl_id IS NULL",
+};
+const tagScope = s => TAG_SCOPES[s] || TAG_SCOPES.main;
+function topicsOf(syl, subject, chapter) {
+  const list = syl[subject] || syl[Object.keys(syl).find(k => k.toLowerCase() === String(subject || "").toLowerCase())] || [];
+  const ch = SYL.findChapter(list, chapter);
+  return ch ? { chapter: ch.chapter, topics: ch.topics } : null;
+}
+const parseOpts = o => { try { const v = JSON.parse(o || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
+// questions that have no subtopic yet, or one set by the rules (which a new run may improve), are (re)tagged
+app.post("/api/tagging/run", auth, central, wrap(async req => {
+  const where = tagScope((req.body || {}).scope), syl = await getSyllabus();
+  let last = 0, sure = 0, unsure = 0, nochapter = 0;
+  for (;;) {
+    const rows = await qa(`SELECT id, subject, chapter, topic, text, options, solution, COALESCE(topic_src,'') AS src FROM questions
+      WHERE ${where} AND id>? AND passage_id IS NULL AND (topic IS NULL OR topic='' OR topic_src='auto') ORDER BY id LIMIT 400`, last);
+    if (!rows.length) break;
+    for (const r of rows) {
+      const place = topicsOf(syl, r.subject, r.chapter);
+      if (!place || !place.topics.length) { nochapter++; continue; }
+      const t = TAGGER.tagQuestion({ ...r, options: parseOpts(r.options) }, place.topics, r.subject);
+      if (t.sure) { sure++; if (t.best !== r.topic || r.src !== "auto") await run("UPDATE questions SET topic=?, topic_src='auto' WHERE id=?", t.best, r.id); }
+      else { unsure++; if (r.src === "auto") await run("UPDATE questions SET topic='', topic_src='' WHERE id=?", r.id); }
+    }
+    last = rows[rows.length - 1].id;
+  }
+  await audit(req, "Tagged subtopics", `${sure} by the rules, ${unsure} to check`);
+  return { sure, unsure, nochapter };
+}));
+// the list: status "check" (no subtopic), "auto" (set by the rules), "teacher" (checked by hand)
+app.get("/api/tagging", auth, central, wrap(async req => {
+  const where = tagScope(req.query.scope), syl = await getSyllabus();
+  const counts = {};
+  for (const r of await qa(`SELECT CASE WHEN topic IS NULL OR topic='' THEN 'check' WHEN topic_src='auto' THEN 'auto' ELSE 'teacher' END AS st, subject, COUNT(*) AS n
+      FROM questions WHERE ${where} AND passage_id IS NULL GROUP BY st, subject`)) {
+    counts[r.st] = (counts[r.st] || 0) + Number(r.n);
+    counts[`${r.subject}|${r.st}`] = Number(r.n);
+  }
+  const status = ["check", "auto", "teacher"].includes(req.query.status) ? req.query.status : "check";
+  const cond = status === "check" ? "(topic IS NULL OR topic='')" : status === "auto" ? "topic<>'' AND topic_src='auto'" : "topic<>'' AND COALESCE(topic_src,'')<>'auto'";
+  const args = [];
+  let extra = "";
+  if (req.query.subject) { extra += " AND subject=?"; args.push(String(req.query.subject)); }
+  if (req.query.chapter) { extra += " AND chapter=?"; args.push(String(req.query.chapter)); }
+  const page = Math.max(0, Number(req.query.page) || 0), per = 20;
+  const total = Number((await q1(`SELECT COUNT(*) AS n FROM questions WHERE ${where} AND passage_id IS NULL AND ${cond}${extra}`, ...args)).n);
+  const rows = await qa(`SELECT id, subject, chapter, topic, qtype, text, options, solution, fmt, image, year, paper, pqno, COALESCE(topic_src,'') AS topic_src FROM questions
+      WHERE ${where} AND passage_id IS NULL AND ${cond}${extra} ORDER BY subject, chapter, id LIMIT ${per} OFFSET ${page * per}`, ...args);
+  const items = rows.map(r => {
+    const options = parseOpts(r.options), place = topicsOf(syl, r.subject, r.chapter);
+    const t = place ? TAGGER.tagQuestion({ ...r, options }, place.topics, r.subject) : { guesses: [] };
+    return { ...r, options, topics: place ? place.topics : [], guesses: t.guesses };
+  });
+  const chapters = await qa(`SELECT subject, chapter, COUNT(*) AS n FROM questions WHERE ${where} AND passage_id IS NULL AND ${cond} GROUP BY subject, chapter ORDER BY subject, chapter`);
+  return { counts, status, total, page, per, items, chapters };
+}));
+app.put("/api/tagging/:id", auth, central, wrap(async req => {
+  const q = (await q1("SELECT id, subject, chapter FROM questions WHERE id=?", req.params.id)) || bad("Question not found.");
+  const topic = String((req.body || {}).topic || "");
+  if (topic) {
+    const place = topicsOf(await getSyllabus(), q.subject, q.chapter);
+    if (!place || !place.topics.includes(topic)) bad("Choose a subtopic of this question's chapter.");
+  }
+  await run("UPDATE questions SET topic=?, topic_src=? WHERE id=?", topic, topic ? "teacher" : "", q.id);
+  return { ok: true };
 }));
 
 // ------------------------------------------------------------------ what the institute calls its two levels (default Region / Centre)

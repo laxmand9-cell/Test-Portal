@@ -4852,6 +4852,11 @@ async function namesFromList() {
     console.log(`Created central admin "${u}".${process.env.ADMIN_PASSWORD ? "" : ` First password: ${p}`} Log in and change the password.`);
   }
   await loadLabels().catch(() => {});
+  // subtopic tagging was taken out again: subtopics that its word rules set are cleared once (those set by hand stay)
+  if (!(await q1("SELECT key FROM settings WHERE key='undo.tagging.v1'"))) {
+    try { await run("UPDATE questions SET topic='', topic_src='' WHERE topic_src='auto'"); } catch (e) { /* the column was never added: nothing to undo */ }
+    await run("INSERT INTO settings (key, value) VALUES ('undo.tagging.v1', ?)", new Date().toISOString().slice(0, 10));
+  }
   app.listen(PORT, () => console.log(`Test portal running on http://localhost:${PORT}`));
   setTimeout(() => cleanRepeatedOptions().catch(e => console.error("Cleaning repeated options:", e.message)), 5000);
 })().catch(e => { console.error("Could not start:", e.message); process.exit(1); });

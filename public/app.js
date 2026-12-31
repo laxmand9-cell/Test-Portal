@@ -1526,7 +1526,6 @@
     let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => load(false), 300); };
     show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Question bank"), h("p", { class: "sub" }, "Choose a bank, then PYQ or Non-PYQ, subject and chapter.")),
       h("div", { class: "row" }, h("a", { class: "btn ghost", href: "#/syllabus" }, "Chapters & subtopics"),
-        h("a", { class: "btn ghost", href: "#/tagging" }, "Subtopic tagging"),
         h("button", { class: "btn ghost", type: "button", onclick: () => findDuplicates(() => load(true)) }, "Find duplicates"),
         h("button", { class: "btn ghost", type: "button", onclick: () => matchTables(() => load(true)) }, "Match tables"),
         h("button", { class: "btn ghost", type: "button", onclick: () => mathCheck(() => load(true)) }, "Maths check"),
@@ -3595,68 +3594,6 @@ Chapter: Newton's Laws of Motion` });
         h("div", { class: "row", style: "align-items:center" }, field("Logo", file, "PNG or JPG. A logo on a white background prints best."), h("span", { class: "shrink" }, prev), rm),
         field("Extra instructions", ins), err, h("div", {}, h("button", { class: "btn", type: "submit" }, "Save heading"))));
     draw();
-  }, ["central"]);
-
-  // ================================================================ subtopic tagging: word rules first, then a quick check by the teacher
-  route(/^\/tagging$/, async view => {
-    const V = { scope: "main", status: "check", subject: "", chapter: "", page: 0 };
-    const SCOPES = [["main", "JEE Main PYQs"], ["adv", "JEE Advanced PYQs"], ["all", "Whole bank"]];
-    const STATUS = [["check", "Need a check"], ["auto", "Tagged by rules"], ["teacher", "Checked"]];
-    const stats = h("div", { class: "tg-stats" }), chips = h("div", {}), filt = h("div", { class: "row tg-filt" }), list = h("div", { class: "tg-list" }), more = h("div", {});
-    const runMsg = h("p", { class: "small muted", style: "margin:0" });
-    const runBtn = h("button", { class: "btn gold", type: "button", onclick: async () => {
-      runBtn.disabled = true; runMsg.textContent = "Tagging… this can take a minute for a big bank.";
-      try { const r = await POST("/api/tagging/run", { scope: V.scope }); runMsg.textContent = `Done: ${r.sure} tagged by the rules, ${r.unsure} need a check${r.nochapter ? `, ${r.nochapter} have a chapter not in the chapter list` : ""}.`; V.page = 0; await load(); }
-      catch (e) { runMsg.textContent = e.message; }
-      runBtn.disabled = false;
-    } }, "Tag automatically");
-    const chipRow = (opts, cur, pick) => h("div", { class: "pyq-chips" }, opts.map(([v, l]) => h("button", { type: "button", class: "pyq-chip" + (v === cur ? " on" : ""), onclick: () => pick(v) }, l)));
-    function card(q) {
-      const st = h("span", { class: "small muted" }, q.topic ? (q.topic_src === "auto" ? "Tagged by rules" : "Checked") : "No subtopic yet");
-      const pickTopic = async (t, btn) => {
-        try { await PUT(`/api/tagging/${q.id}`, { topic: t }); q.topic = t; q.topic_src = "teacher"; el.classList.add("done"); st.textContent = "Checked ✓"; draw(); toast("Saved"); }
-        catch (e) { toast(e.message); }
-      };
-      const sel = h("select", { "aria-label": "Subtopic", onchange: () => sel.value && pickTopic(sel.value) },
-        h("option", { value: "" }, "Other subtopic…"), q.topics.map(t => h("option", { value: t, selected: t === q.topic }, t)));
-      const btns = h("div", { class: "tg-picks" });
-      const draw = () => {
-        const g = q.guesses.map(x => x.topic), shown = [...new Set([q.topic, ...g].filter(Boolean))].slice(0, 4);
-        btns.replaceChildren(...shown.map(t => h("button", { type: "button", class: "pyq-chip" + (t === q.topic ? " on" : ""), onclick: () => pickTopic(t) }, t)), sel);
-      };
-      draw();
-      const src = [q.subject, q.chapter, q.year ? `${q.year}${q.paper ? " · " + q.paper : ""}${q.pqno ? " · Q" + q.pqno : ""}` : ""].filter(Boolean).join(" · ");
-      const body = h("div", { class: "tg-body" }, q.fmt === "html" ? richNode(stemOnly(q)) : plainNode(stemOnly(q)), q.image ? h("img", { src: q.image, alt: "", style: "max-width:100%" }) : null,
-        (q.options || []).some(Boolean) ? h("ol", { class: "tg-opts", type: "A" }, q.options.map(o => h("li", {}, q.fmt === "html" ? richNode(o) : plainNode(o)))) : null);
-      const sol = q.solution ? h("details", {}, h("summary", { class: "small" }, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(q.solution)) : null;
-      const el = h("div", { class: "tg-card" + (q.topic && q.topic_src !== "auto" ? " done" : "") }, h("div", { class: "tg-h" }, h("b", { class: "small" }, src), st), body, sol, btns);
-      return el;
-    }
-    async function load(append) {
-      const r = await GET(`/api/tagging?scope=${V.scope}&status=${V.status}&subject=${encodeURIComponent(V.subject)}&chapter=${encodeURIComponent(V.chapter)}&page=${V.page}`);
-      const c = r.counts, all = (c.check || 0) + (c.auto || 0) + (c.teacher || 0);
-      show(stats, ...[["Questions", all, ""], ["Tagged by rules", c.auto || 0, "ok"], ["Checked by you", c.teacher || 0, "ok"], ["Need a check", c.check || 0, "warn"]]
-        .map(([l, n, k]) => h("div", { class: "stat " + k }, h("b", {}, String(n)), h("span", {}, l))));
-      show(chips, chipRow(STATUS, V.status, v => { V.status = v; V.page = 0; V.chapter = ""; load(); }));
-      const subs = [...new Set(r.chapters.map(x => x.subject))];
-      const sSel = h("select", { "aria-label": "Subject", onchange: () => { V.subject = sSel.value; V.chapter = ""; V.page = 0; load(); } }, h("option", { value: "" }, "All subjects"), subs.map(x => h("option", { value: x, selected: x === V.subject }, x)));
-      const cSel = h("select", { "aria-label": "Chapter", onchange: () => { V.chapter = cSel.value; V.page = 0; load(); } }, h("option", { value: "" }, "All chapters"),
-        r.chapters.filter(x => !V.subject || x.subject === V.subject).map(x => h("option", { value: x.chapter, selected: x.chapter === V.chapter }, `${x.chapter || "(no chapter)"} (${x.n})`)));
-      show(filt, sSel, cSel);
-      const cards = r.items.map(card);
-      if (append) list.append(...cards); else show(list, ...(cards.length ? cards : [h("p", { class: "empty" }, V.status === "check" ? "Nothing to check here." : "No questions here yet.")]));
-      const shownN = (r.page + 1) * r.per;
-      show(more, shownN < r.total ? h("button", { class: "btn ghost", type: "button", onclick: () => { V.page++; load(true); } }, `Show more (${r.total - shownN} left)`) : null);
-      renderMath(list);
-    }
-    const scopeBox = h("div", {});
-    const drawScope = () => show(scopeBox, chipRow(SCOPES, V.scope, v => { V.scope = v; V.page = 0; V.subject = V.chapter = ""; drawScope(); load(); }));
-    drawScope();
-    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank", class: "small" }, "‹ Question bank"), h("h1", {}, "Subtopic tagging"),
-        h("p", { class: "sub" }, "Each question gets one subtopic from your chapter list. Word rules tag the clear ones; you tap the right subtopic for the rest. Practice, similar questions and reports then work subtopic by subtopic."))),
-      h("div", { class: "card", style: "display:grid;gap:12px" }, scopeBox, h("div", { class: "row", style: "align-items:center" }, runBtn, runMsg), stats),
-      h("div", { class: "card", style: "display:grid;gap:12px" }, chips, filt, list, more));
-    await load();
   }, ["central"]);
 
   // ================================================================ paper discussion report: most skipped, most wrong, easy ones missed, with names

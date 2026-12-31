@@ -1304,7 +1304,7 @@
       await W.content(q.passage.text || "", q.passage.fmt, "Paragraph: ");
       if (q.passage.image) await W.image(q.passage.image);
     }
-    await W.content(q.text || "", q.fmt, `${no}. `);
+    await W.content(stemOnly(q) || "", q.fmt, `${no}. `);
     if (q.image) await W.image(q.image);
     if ((q.qtype === "single" || q.qtype === "multi") && (q.options || []).some(Boolean))
       for (let k = 0; k < 4; k++) if (q.options[k]) await W.content(q.options[k], q.fmt, `(${o.letters ? o.letters[k] : "ABCD"[k]}) `);
@@ -1761,7 +1761,7 @@
     return t;
   }
   function splitOptions(x) {
-    if ((x.options || []).some(Boolean) || x.fmt !== "html" || !(x.qtype === "single" || x.qtype === "multi")) return { stem: x.text, options: x.options || [] };
+    if ((x.options || []).some(Boolean) || x.fmt !== "html" || !(x.qtype === "single" || x.qtype === "multi")) return { stem: stemOnly(x), options: x.options || [] };
     const t = x.text || "", at = t.search(/<p>\s*\((A|1)\)/);
     if (at < 0) return { stem: t, options: [] };
     const tail = t.slice(at), re = /<p>\s*\(([A-D1-4])\)\s*([\s\S]*?)<\/p>/g, found = [];
@@ -1847,7 +1847,7 @@
         lvPill(x.difficulty), x.neet ? h("span", { class: "pill neet" }, "NEET") : null, x.paper ? h("span", { class: "pill navy" }, paperLabel(x)) : x.source ? h("span", { class: "pill navy" }, x.source) : x.exam ? h("span", { class: "pill" }, x.exam) : null),
       x.pnote ? h("p", { class: "yp-fix small" }, h("b", {}, "Corrected: "), x.pnote) : null,
       psgBox(x.passage, !sameP, sameP ? " · same as the question above" : ""),
-      x.fmt === "html" ? richNode(splitOptions(x).stem) : x.text ? plainNode(x.text) : null,
+      x.fmt === "html" ? richNode(splitOptions(x).stem) : x.text ? plainNode(stemOnly(x)) : null,
       x.image ? h("img", { src: x.image, alt: `Question ${x.id}`, style: "max-width:100%;border-radius:4px" }) : null,
       tryIt(x),
       h("div", { class: "qc-foot" }, sol,
@@ -1880,7 +1880,7 @@
           lvPill(q.difficulty), q.neet ? h("span", { class: "pill neet" }, "NEET") : null, q.paper ? h("span", { class: "pill navy" }, paperLabel(q)) : q.source ? h("span", { class: "pill navy" }, q.source) : null),
         q.pnote ? h("p", { class: "yp-fix small" }, h("b", {}, "Corrected: "), q.pnote) : null,
         psgBox(q.passage, true),
-        q.fmt === "html" ? richNode(splitOptions(q).stem) : q.text ? plainNode(q.text) : null,
+        q.fmt === "html" ? richNode(splitOptions(q).stem) : q.text ? plainNode(stemOnly(q)) : null,
         q.image ? h("img", { src: q.image, alt: `Question ${q.id}`, style: "max-width:100%;border-radius:4px" }) : null,
         tryIt(q),
         q.solution ? h("details", {}, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(q.solution)) : null,
@@ -3756,7 +3756,7 @@ function drawPrint(view, papers, S, back) {
           for (let n = a; n <= b; n++) {
             const qq = byNo[n];
             if (!qq || qq.missing) { cols.append(h("div", { class: "pp-q missing" }, h("b", { class: "pp-no" }, `${n}.`), mat ? " This question was removed from the bank." : " Question not picked yet.")); continue; }
-            const body = qq.fmt === "html" ? richNode(qq.text) : plainNode(qq.text || "");
+            const body = qq.fmt === "html" ? richNode(stemOnly(qq)) : plainNode(stemOnly(qq) || "");
             if (qq.fmt === "html") tidyOptions(body);
             cols.append(h("div", { class: "pp-q" }, h("b", { class: "pp-no" }, `${n}.`), h("div", { class: "pp-body" },
               tagOf(qq), body,
@@ -4293,7 +4293,7 @@ function drawPrint(view, papers, S, back) {
           lvPill(x.difficulty || it.lv), it.k === "g" ? h("span", { class: "pill gold-p", title: it.title }, "Generator") : h("span", { class: "pill navy" }, x.exam ? `${x.exam}${x.year ? " " + x.year : ""}${(M.kind === "pyq" || M.kind === "module") && x.paper ? " · " + x.paper : ""}` : "Bank"),
           M.can_edit && M.kind !== "pyq" && !it.p ? swapBtn(it) : null),
         x.passage ? psgBox(x.passage, !sameP, sameP ? " · same as the question above" : "") : null,
-        x.fmt === "html" ? richNode(sp.stem) : plainNode(x.text || ""),
+        x.fmt === "html" ? richNode(sp.stem) : plainNode(stemOnly(x) || ""),
         x.image ? h("img", { src: x.image, alt: `Question ${n} figure`, class: "qprev-img" }) : null,
         opts.length && (x.qtype === "single" || x.qtype === "multi") ? h("div", { class: "qprev-opts" }, opts.map((o, i) => h("div", { class: "tpl-opt" + (String(x.answer).includes("ABCD"[i]) ? " right" : "") }, h("b", {}, `(${"ABCD"[i]}) `), x.fmt === "html" ? richNode(o) : o))) : null,
         ansTxt ? h("p", { class: "small" }, h("b", {}, "Answer: "), ansTxt) : null,
@@ -5258,7 +5258,7 @@ function drawPrint(view, papers, S, back) {
         h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `Q${it.qno}`), h("span", { class: "small muted qc-meta" }, [x.chapter, x.topic].filter(Boolean).join(" · ")),
           lvPill(it.level, moved ? " *" : "", moved ? `${lvLabel(it.wanted.level)} was wanted; the chosen chapters ran short` : ""),
           it.kind === "gen" ? h("span", { class: "pill gold-p", title: it.tpl_title }, "Generator") : h("span", { class: "pill navy" }, x.exam ? `${x.exam}${x.year ? " " + x.year : ""}` : "Bank"), swapBtn),
-        x.fmt === "html" ? richNode(sp.stem) : plainNode(x.text || ""),
+        x.fmt === "html" ? richNode(sp.stem) : plainNode(stemOnly(x) || ""),
         x.image ? h("img", { src: x.image, alt: `Question ${it.qno} figure`, class: "qprev-img" }) : null,
         opts.length ? h("div", { class: "qprev-opts" }, opts.map((o, i) => h("div", { class: "tpl-opt" + (String(x.answer).includes("ABCD"[i]) ? " right" : "") }, h("b", {}, `(${"ABCD"[i]}) `), x.fmt === "html" ? richNode(o) : o))) : null,
         h("div", { class: "small" }, h("b", {}, "Answer: "), String(x.answer).replace(":", " to "), it.kind === "gen" ? h("span", { class: "muted" }, ` · from “${it.tpl_title}”`) : h("span", { class: "muted" }, ` · ID ${it.id}`)),
@@ -5646,7 +5646,7 @@ function drawPrint(view, papers, S, back) {
           h("div", { class: "qv-head" }, h("b", {}, `Question ${d.q}`), h("span", { class: "pill " + tone }, label), h("span", { class: "small muted" }, `${cur + 1} of ${list.length}`),
             h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: () => closeFn() }, "✕")),
           h("div", { class: "chips" }, [cap(d.subject), q && q.chapter, q && q.topic].filter(Boolean).map(t => h("span", { class: "chip" }, t)), q && q.level ? lvPill(q.level) : null),
-          q ? (q.fmt === "html" ? richNode(q.text) : q.text ? plainNode(q.text) : null) : h("p", { class: "muted small" }, "The question text is not linked to this test."),
+          q ? (q.fmt === "html" ? richNode(stemOnly(q)) : q.text ? plainNode(stemOnly(q)) : null) : h("p", { class: "muted small" }, "The question text is not linked to this test."),
           q && q.image ? h("img", { src: q.image, alt: `Question ${d.q}`, style: "max-width:100%;border-radius:4px" }) : null,
           q && q.options && q.options.some(Boolean) ? h("div", { class: "opts" }, q.options.map((o, k) => o ? h("div", {}, `(${"ABCD"[k]}) ${o}`) : null)) : null,
           h("div", { class: "ra-facts" },

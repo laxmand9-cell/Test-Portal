@@ -7181,19 +7181,35 @@ function drawPrint(view, papers, S, back) {
     const fillCh = () => addCh.replaceChildren(h("option", { value: "" }, "Add a chapter…"), ...avail.filter(a => a.subject === addSub.value).map(a => h("option", { value: a.chapter }, a.chapter)));
     addSub.onchange = fillCh; fillCh();
     addCh.onchange = () => { if (addCh.value) { picked.set(`${addSub.value}|${addCh.value}`, { subject: addSub.value, chapter: addCh.value }); addCh.value = ""; drawPicked(); } };
+    // each chosen chapter: all its subtopics, or only the ones ticked
+    const topicsOf = c => (avail.find(a => a.subject === c.subject && a.chapter === c.chapter) || {}).topics || [];
+    const openTopics = new Set();
+    function pickedCard(k, c) {
+      const all = topicsOf(c), sel = c.topics || (c.topics = new Set());
+      const label = !sel.size ? "All subtopics" : sel.size === 1 ? [...sel][0] : `${sel.size} subtopics`;
+      const open = openTopics.has(k);
+      const toggle = all.length ? h("button", { type: "button", class: "btn small ghost pr-tbtn", "aria-expanded": String(open), onclick: () => { open ? openTopics.delete(k) : openTopics.add(k); drawPicked(); } }, `${label} ${open ? "▴" : "▾"}`) : null;
+      const chip = (text, on, fn) => h("button", { type: "button", class: "pyq-chip" + (on ? " on" : ""), "aria-pressed": String(on), onclick: fn }, text);
+      const list = open && all.length ? h("div", { class: "pr-topics" },
+        chip("All subtopics", !sel.size, () => { sel.clear(); drawPicked(); }),
+        all.map(t => chip(t, sel.has(t), () => { sel.has(t) ? sel.delete(t) : sel.add(t); if (sel.size === all.length) sel.clear(); drawPicked(); }))) : null;
+      return h("div", { class: "pr-pick" }, h("div", { class: "pr-pick-h" }, h("div", {}, h("b", {}, c.chapter), h("div", { class: "muted small" }, capS(c.subject))),
+          h("div", { class: "row", style: "gap:6px;flex-wrap:nowrap" }, toggle, h("button", { type: "button", class: "btn small ghost", "aria-label": `Remove ${c.chapter}`, onclick: () => { picked.delete(k); openTopics.delete(k); drawPicked(); } }, "✕"))),
+        list);
+    }
     function drawPicked() {
-      show(chipsBox, ...(picked.size ? [...picked].map(([k, c]) => h("span", { class: "chip pr-chip" }, c.chapter, h("span", { class: "muted small" }, ` · ${capS(c.subject)}`),
-        h("button", { type: "button", "aria-label": `Remove ${c.chapter}`, onclick: () => { picked.delete(k); drawPicked(); } }, "✕"))) : [h("span", { class: "small muted" }, "No chapters chosen yet. Add one below.")]));
+      show(chipsBox, ...(picked.size ? [...picked].map(([k, c]) => pickedCard(k, c)) : [h("span", { class: "small muted" }, "No chapters chosen yet. Add one below.")]));
       startBtn.disabled = !picked.size;
     }
-    startBtn.onclick = () => startPractice([...picked.values()].filter(c => has.has(`${c.subject}|${c.chapter}`)).length ? [...picked.values()] : [], { count: +count.value, level: level.value, retry: retry.checked, mode: mode.value });
+    startBtn.onclick = () => startPractice([...picked.values()].filter(c => has.has(`${c.subject}|${c.chapter}`))
+      .map(c => ({ subject: c.subject, chapter: c.chapter, topics: [...(c.topics || [])] })), { count: +count.value, level: level.value, retry: retry.checked, mode: mode.value });
     drawPicked(); mode.onchange();
-    const ownCard = h("div", { class: "card" }, h("h2", {}, "Choose chapters"),
+    const ownCard = h("div", { class: "card" }, h("h2", {}, "Choose chapters and subtopics"),
       h("div", { style: "display:grid;gap:12px" }, chipsBox, h("div", { class: "row filters" }, addSub, addCh),
         h("div", { class: "row filters" }, mode, count, level, retryBox), h("div", { class: "row" }, startBtn)));
 
       return show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, "Custom practice"),
-        h("p", { class: "sub" }, "Pick chapters, how many questions and how you want to practise."))), ownCard);
+        h("p", { class: "sub" }, "Pick chapters (and subtopics if you like), how many questions and how you want to practise."))), ownCard);
     }
     // ---- every chapter, with concepts
     if (sub === "chapters") {

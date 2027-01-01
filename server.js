@@ -3398,13 +3398,30 @@ app.get("/api/my/chapters", auth, wrap(async req => {
   return { tests, chapters: rows.sort((a, b) => a.accuracy - b.accuracy || b.n - a.n), weak: weak.slice(0, 5) };
 }));
 // chapters a student can practise: everything in the bank that has answers to mark against
+// "AND topic IN (...)" when a chapter names subtopics
+const topicIn = c => (c.topics && c.topics.length ? `AND COALESCE(topic,'') IN (${c.topics.map(() => "?").join(",")})` : "");
+const practiceTitle = chosen => {
+  const one = c => (c.topics && c.topics.length === 1 ? c.topics[0] : c.topics && c.topics.length ? `${c.chapter} (${c.topics.length} subtopics)` : c.chapter);
+  return chosen.length === 1 ? one(chosen[0]) : `${one(chosen[0])} + ${chosen.length - 1} more`;
+};
 app.get("/api/my/practice/chapters", auth, wrap(async req => {
   if (req.user.role !== "student") forbid();
   // bank questions and generators (a generator makes new numbers each time)
-  const rows = await qa(`SELECT subject, chapter FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL AND chapter != '' AND answer != '' AND qtype IN ('single','integer','decimal')
-             GROUP BY subject, chapter UNION SELECT subject, chapter FROM templates WHERE COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter`);
-  const seen = new Set(), out = [];
-  for (const r of rows) { const k = `${String(r.subject).toLowerCase()}\u0001${r.chapter}`; if (!seen.has(k)) { seen.add(k); out.push(r); } }
+  const rows = await qa(`SELECT subject, chapter, COALESCE(topic,'') AS topic FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL AND chapter != '' AND answer != '' AND qtype IN ('single','integer','decimal')
+             GROUP BY subject, chapter, COALESCE(topic,'') UNION SELECT subject, chapter, COALESCE(topic,'') AS topic FROM templates WHERE COALESCE(hidden,0)=0 AND chapter != '' GROUP BY subject, chapter, COALESCE(topic,'')`);
+  const by = new Map(), syl = await getSyllabus();
+  for (const r of rows) {
+    const k = `${String(r.subject).toLowerCase()}\u0001${r.chapter}`;
+    if (!by.has(k)) by.set(k, { subject: r.subject, chapter: r.chapter, topics: new Set() });
+    if (r.topic) by.get(k).topics.add(r.topic);
+  }
+  // subtopics that have questions, in the order of the chapter list (others after)
+  const out = [...by.values()].map(c => {
+    const list = syl[c.subject] || syl[Object.keys(syl).find(x => x.toLowerCase() === String(c.subject).toLowerCase())] || [];
+    const ch = SYL.findChapter(list, c.chapter), order = ch ? ch.topics : [];
+    const rank = t => { const i = order.indexOf(t); return i < 0 ? 999 : i; };
+    return { subject: c.subject, chapter: c.chapter, topics: [...c.topics].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)) };
+  });
   return out.sort((x, y) => x.subject.localeCompare(y.subject) || x.chapter.localeCompare(y.chapter));
 }));
 const practiceMark = (q, a) => {
@@ -3417,7 +3434,11 @@ const practiceMark = (q, a) => {
 app.post("/api/my/practice", auth, wrap(async req => {
   if (req.user.role !== "student") forbid();
   const b = req.body || {}, count = [10, 15, 20, 25].includes(Number(b.count)) ? Number(b.count) : 10;
-  const chosen = (Array.isArray(b.chapters) ? b.chapters : []).slice(0, 12).map(c => ({ subject: str(c.subject, 40), chapter: str(c.chapter, 120) })).filter(c => c.subject && c.chapter);
+  // each chapter may name some of its subtopics; none named means the whole chapter
+  const chosen = (Array.isArray(b.chapters) ? b.chapters : []).slice(0, 12).map(c => {
+    const topics = [...new Set((Array.isArray(c.topics) ? c.topics : []).slice(0, 40).map(t => str(t, 160)).filter(Boolean))];
+    return Object.assign({ subject: str(c.subject, 40), chapter: str(c.chapter, 120) }, topics.length ? { topics } : {});
+  }).filter(c => c.subject && c.chapter);
   if (!chosen.length) bad("Choose at least one chapter.");
   if (b.mode === "adaptive") return { id: await adCreate(req.user.id, chosen, count) };
   const level = QLEVELS.includes(b.level) ? b.level : "";
@@ -3429,15 +3450,15 @@ app.post("/api/my/practice", auth, wrap(async req => {
   const per = Math.ceil(count / chosen.length), pick = [];
   for (const c of chosen) {
     // questions of tests not yet published stay out, so an upcoming paper (and its answers) can't be seen through practice
-    const pool = await qa(`SELECT id FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL AND answer != '' AND qtype IN ('single','integer','decimal') AND subject=? AND chapter=? ${level ? "AND difficulty=?" : ""}
+    const pool = await qa(`SELECT id FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL AND answer != '' AND qtype IN ('single','integer','decimal') AND subject=? AND chapter=? ${level ? "AND difficulty=?" : ""} ${topicIn(c)}
       AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND x.published=0)`,
-      ...[c.subject, c.chapter, ...(level ? [level] : [])]);
+      ...[c.subject, c.chapter, ...(level ? [level] : []), ...(c.topics || [])]);
     const ids = pool.map(r => r.id).filter(id => !rightIds.has(id));
     const again = b.retry ? ids.filter(id => wrongIds.has(id)).sort(() => Math.random() - 0.5).slice(0, Math.ceil(per * 0.3)) : [];
     const fresh = ids.filter(id => !wrongIds.has(id) && !recent.has(id)).sort(() => Math.random() - 0.5);
     const stale = ids.filter(id => !wrongIds.has(id) && recent.has(id)).sort(() => Math.random() - 0.5);
     // generators of this chapter give new numbers: about a third of the questions, more when the bank has few
-    const gens = (await qa(`SELECT * FROM templates WHERE COALESCE(hidden,0)=0 AND lower(subject)=? AND chapter=? ${level ? "AND difficulty=?" : ""}`, c.subject.toLowerCase(), c.chapter, ...(level ? [level] : [])))
+    const gens = (await qa(`SELECT * FROM templates WHERE COALESCE(hidden,0)=0 AND lower(subject)=? AND chapter=? ${level ? "AND difficulty=?" : ""} ${topicIn(c)}`, c.subject.toLowerCase(), c.chapter, ...(level ? [level] : []), ...(c.topics || [])))
       .sort(() => Math.random() - 0.5);
     const fromBank = [...again, ...fresh, ...stale];
     const nGen = Math.min(gens.length, Math.max(per - fromBank.length, gens.length ? Math.round(per / 3) : 0));
@@ -3451,7 +3472,7 @@ app.post("/api/my/practice", auth, wrap(async req => {
   }
   const qids = [...new Set(pick)].sort(() => Math.random() - 0.5).slice(0, count);
   if (!qids.length) bad("No questions are available for these chapters yet.");
-  const title = chosen.length === 1 ? chosen[0].chapter : `${chosen[0].chapter} + ${chosen.length - 1} more`;
+  const title = practiceTitle(chosen);
   return { id: await insert("INSERT INTO practice (student_id, created_at, title, qids) VALUES (?,?,?,?)", req.user.id, Date.now(), title.slice(0, 160), JSON.stringify(qids)) };
 }));
 app.get("/api/my/practice", auth, wrap(async req => {
@@ -3727,9 +3748,9 @@ function adStartLevel(h, k) {
 async function adPools(st) {
   const bank = [], gens = [];
   for (const c of st.scopes || []) {
-    for (const q of await qa(`SELECT id, subject, chapter, COALESCE(topic,'') AS topic, difficulty FROM questions WHERE subject=? AND chapter=? AND tpl_id IS NULL AND ${AD_Q_OK}`, c.subject, c.chapter))
+    for (const q of await qa(`SELECT id, subject, chapter, COALESCE(topic,'') AS topic, difficulty FROM questions WHERE subject=? AND chapter=? ${topicIn(c)} AND tpl_id IS NULL AND ${AD_Q_OK}`, c.subject, c.chapter, ...(c.topics || [])))
       bank.push(Object.assign(q, { level: levelOf(q.difficulty), k: adKey(c.subject, c.chapter, q.topic) }));
-    for (const t of await qa(`SELECT * FROM templates WHERE COALESCE(hidden,0)=0 AND lower(subject)=lower(?) AND chapter=? AND qtype IN ('single','integer','decimal')`, c.subject, c.chapter)) {
+    for (const t of await qa(`SELECT * FROM templates WHERE COALESCE(hidden,0)=0 AND lower(subject)=lower(?) AND chapter=? ${topicIn(c)} AND qtype IN ('single','integer','decimal')`, c.subject, c.chapter, ...(c.topics || []))) {
       try { tplOut(t); } catch (e) { continue; }
       gens.push(Object.assign(t, { level: levelOf(t.difficulty), topic: t.topic || "", k: adKey(c.subject, c.chapter, t.topic || "") }));
     }
@@ -3886,7 +3907,7 @@ async function adCreate(studentId, chosen, count) {
   const st = { v: 1, target: count, scopes: chosen, lv: {}, log: [], retry: [], active: [], dead: [], cur: null };
   const p = { qids: "[]" };
   if (!(await adServe(p, st, studentId))) bad("No questions are available for these chapters yet.");
-  const title = chosen.length === 1 ? chosen[0].chapter : `${chosen[0].chapter} + ${chosen.length - 1} more`;
+  const title = practiceTitle(chosen);
   return insert("INSERT INTO practice (student_id, created_at, title, qids, kind, adapt) VALUES (?,?,?,?,?,?)", studentId, Date.now(), title.slice(0, 160), p.qids, "adaptive", JSON.stringify(st));
 }
 const adTopicOut = (k, v) => ({ ...adSplit(k), level: v.level, start: v.start || v.level, n: v.n || 0, right: v.right || 0, wrong: v.wrong || 0 });

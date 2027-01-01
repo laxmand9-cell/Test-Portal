@@ -1649,3 +1649,12 @@ a.pt-tile:hover { border-color: color-mix(in srgb, var(--navy) 35%, var(--line))
 .wa-st { display: grid; gap: 4px; margin-top: 8px } .wa-st a { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 8px; text-decoration: none; color: var(--fg) }
 .wa-st a:hover { background: color-mix(in srgb, var(--line) 50%, transparent) }
 .t-warn { color: var(--warn) }
+
+/* custom practice: chosen chapters and their subtopics */
+.qchips:has(.pr-pick) { display: grid; gap: 8px }
+.pr-pick { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; display: grid; gap: 10px; min-width: 0 }
+.pr-pick-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0 }
+.pr-pick-h > div:first-child { min-width: 0 }
+.pr-tbtn { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pr-topics { display: flex; flex-wrap: wrap; gap: 8px }
+.pr-topics .pyq-chip { flex: 0 1 auto; max-width: 100%; white-space: normal; text-align: left; font-size: 13px; padding: 7px 12px }

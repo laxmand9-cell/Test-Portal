@@ -95,7 +95,9 @@ const ADDED_COLUMNS = [["questions", "fmt", "TEXT DEFAULT ''"], ["questions", "s
   // past papers: which paper a question came from (exam + year + paper, e.g. "22 Jan Shift 1"), its number there, and any correction note
   ["questions", "paper", "TEXT DEFAULT ''"], ["questions", "pqno", "INTEGER"], ["questions", "pnote", "TEXT DEFAULT ''"],
   // paragraph questions: the passage they share
-  ["questions", "passage_id", "INTEGER"]];
+  ["questions", "passage_id", "INTEGER"],
+  // online batches: one built-in region and centre, run by the central team only
+  ["zones", "online", "INTEGER DEFAULT 0"], ["campuses", "online", "INTEGER DEFAULT 0"]];
 // indexes for lookups that run on most student and teacher pages (added Dec 2026 for larger institutes)
 const INDEXES = ["CREATE INDEX IF NOT EXISTS results_student ON results (student_id)", "CREATE INDEX IF NOT EXISTS test_questions_q ON test_questions (question_id)",
   "CREATE INDEX IF NOT EXISTS test_batches_batch ON test_batches (batch_id)", "CREATE INDEX IF NOT EXISTS users_batch ON users (batch_id, role)",

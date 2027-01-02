@@ -751,6 +751,7 @@ body.menu-open .scrim { z-index: 55 }
 .st-zone-h { flex-wrap: nowrap }
 .st-campuses { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px }
 .st-campus { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: grid; gap: 10px; background: var(--sunk); align-content: start; min-width: 0 }
+.st-online { border-left: 4px solid var(--teal, #0f9d8a) }
 .st-campus-h { display: flex; align-items: flex-start; gap: 8px }
 .st-campus-t { flex: 1; min-width: 0; display: grid }
 .st-level { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; align-items: start }

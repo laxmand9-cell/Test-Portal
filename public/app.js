@@ -853,11 +853,13 @@
     const draw = () => {
       const f = q.value.trim().toLowerCase();
       const allStudents = s.campuses.reduce((a, c) => a + (c.students || 0), 0);
-      show(tiles, ...[[s.zones.length, `${LB.Zones}`, "structure", "t-violet"], [s.campuses.length, `${LB.Campuses}`, "home", "t-blue"], [s.batches.length, "Batches", "students", "t-teal"], [allStudents, "Students", "account", "t-gold"]]
+      const zonesR = s.zones.filter(z => !z.online), campusesR = s.campuses.filter(c => !c.online);
+      show(tiles, ...[[zonesR.length, `${LB.Zones}`, "structure", "t-violet"], [campusesR.length, `${LB.Campuses}`, "home", "t-blue"], [s.batches.length, "Batches", "students", "t-teal"], [allStudents, "Students", "account", "t-gold"]]
         .map(([n, l, ic, t]) => h("div", { class: "stat si " + t }, h("span", { class: "si-ic" }, navIcon(ic)), h("b", {}, n), h("span", {}, l))));
       drawTypes();
-      if (!s.zones.length) { show(box, h("div", { class: "card" }, h("p", { class: "empty" }, central ? `No ${LB.zones} yet. Use Add ${LB.zone} to create the first one.` : "Nothing assigned to you yet."))); return; }
-      const shown = s.zones.map(z => {
+      const onl = drawOnline(f);
+      if (!zonesR.length) { show(box, ...[onl, h("div", { class: "card" }, h("p", { class: "empty" }, central ? `No ${LB.zones} yet. Use Add ${LB.zone} to create the first one.` : onl ? `No ${LB.zones} assigned to you.` : "Nothing assigned to you yet."))].filter(Boolean)); return; }
+      const shown = zonesR.map(z => {
         const { cs, bs, students } = zoneStats(z);
         const campusCards = cs.map(c => {
           const cb = s.batches.filter(b => b.campus_id === c.id);
@@ -883,8 +885,37 @@
             central ? more(z.name, [[`Rename ${LB.zone}`, () => nameBox(`Rename ${LB.zone}`, z.name, n => PATCH(`/api/zones/${z.id}`, { name: n }))], [`Remove ${LB.zone}…`, () => removeBox("zone", z.id), true]]) : null),
           campusCards.length ? h("div", { class: "st-campuses" }, campusCards) : h("p", { class: "small muted", style: "margin:0" }, `No ${LB.campuses} yet.`));
       }).filter(Boolean);
-      show(box, ...(shown.length ? shown : [h("div", { class: "card" }, h("p", { class: "empty" }, "Nothing matches that name."))]));
+      show(box, ...[onl, ...(shown.length ? shown : onl && f ? [] : [h("div", { class: "card" }, h("p", { class: "empty" }, "Nothing matches that name."))])].filter(Boolean));
     };
+    // ---- online batches: no region or centre, run straight from the central team
+    const onlineCampus = () => s.campuses.find(c => c.online);
+    function batchChips(cb, f, c) {
+      const groups = ["11", "12", "Dropper"].map(l => [l, cb.filter(b => b.level === l)]).filter(([, l]) => l.length);
+      return groups.map(([l, list]) => h("div", { class: "st-level" }, h("span", { class: "st-lv lv-" + l }, LEVEL[l]),
+        h("div", { class: "st-batches" }, list.map(b => h("span", { class: "st-batch" + (f && b.name.toLowerCase().includes(f) ? " hit" : "") },
+          h("a", { href: `#/students?batch=${b.id}`, title: `Students in ${b.name}` }, h("b", {}, b.name), h("span", {}, b.students || 0)),
+          central ? h("button", { type: "button", class: "st-edit", "aria-label": `Edit batch ${b.name}`, title: "Edit batch", onclick: () => batchBox(c, b) }, "✎") : null)))));
+    }
+    async function addOnline() {
+      let c = onlineCampus();
+      if (!c) { try { await POST("/api/online"); Object.assign(s, await structure(true)); c = onlineCampus(); } catch (e) { toast(e.message); return; } }
+      if ((s.types || []).length) manyBox(null, c); else batchBox(c);
+    }
+    function drawOnline(f) {
+      const c = onlineCampus();
+      if (!central && !c) return null;
+      const cb = c ? s.batches.filter(b => b.campus_id === c.id) : [];
+      if (f && !"online".includes(f) && !cb.some(b => b.name.toLowerCase().includes(f))) return null;
+      const students = c ? c.students || 0 : 0;
+      return h("section", { class: "st-zone st-online" },
+        h("header", { class: "st-zone-h" }, h("span", { class: "si-ic t-teal" }, navIcon("students")),
+          h("div", { class: "st-zone-t" }, h("h2", {}, "Online batches"),
+            h("span", { class: "small muted" }, c ? `Run by the central team, no ${LB.zone} or ${LB.campus} · ${plural(cb.length, "batch", "batches")} · ${plural(students, "student")}` : `For students who study online. They sit straight under the central team, with no ${LB.zone} or ${LB.campus}.`)),
+          central ? h("button", { class: "btn small ghost", type: "button", onclick: addOnline }, "+ Online batches") : null,
+          central && c ? more("Online batches", [[`Change batch code start (${c.code || "none"})`, () => campusBox(null, c)]]) : null),
+        cb.length ? h("div", { class: "st-campus st-online-b" }, batchChips(cb, f, c))
+          : h("p", { class: "small muted", style: "margin:0" }, central ? "No online batches yet. Use + Online batches to add them." : "No online batches yet."));
+    }
     async function drawLog() {
       if (!central) return;
       let rows = []; try { rows = await GET("/api/structure/log"); } catch (e) { return; }
@@ -940,7 +971,7 @@
         b.append(h("form", { onsubmit: async e => { e.preventDefault();
             try { bt ? await PATCH(`/api/batches/${bt.id}`, { name: n.value, level: l.value, year: y.value }) : await POST("/api/batches", { campus_id: c.id, name: n.value, level: l.value, year: y.value }); close(); act(async () => {}); }
             catch (x) { err.textContent = x.message; } }, style: "display:grid;gap:12px" },
-          h("h2", {}, bt ? `Edit batch ${bt.name}` : `New batch in ${c.name}`), field("Batch name", n), field("Class", l), field("Academic year", y, "Optional"), err,
+          h("h2", {}, bt ? `Edit batch ${bt.name}` : c.online ? "New online batch" : `New batch in ${c.name}`), field("Batch name", n), field("Class", l), field("Academic year", y, "Optional"), err,
           h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel")),
           bt ? h("div", { class: "danger-zone" }, h("span", { class: "small muted" }, "Remove this batch only if it was made by mistake."),
             h("button", { class: "link danger-link", type: "button", onclick: () => { close(); removeBox("batch", bt.id); } }, "Remove batch…")) : null));
@@ -985,15 +1016,16 @@
     }
     function campusBox(z, c) {
       modal((b, close) => {
-        const nm = h("input", { id: "cp-name", value: c ? c.name : "", maxlength: 80, placeholder: "e.g. Madhapur Main" });
+        const nm = h("input", { id: "cp-name", value: c ? c.name : "", maxlength: 80, placeholder: "e.g. Madhapur Main", disabled: !!(c && c.online) });
         const cd = h("input", { id: "cp-code", value: c ? c.code : "", maxlength: 6, class: "mono", placeholder: "e.g. MB", style: "text-transform:uppercase" });
         const nb = c ? s.batches.filter(x => x.campus_id === c.id && x.type_id).length : 0;
         const err = h("p", { class: "err small" });
         b.append(h("form", { style: "display:grid;gap:12px", onsubmit: async e => { e.preventDefault(); err.textContent = "";
             try { c ? await PATCH(`/api/campuses/${c.id}`, { name: nm.value, code: cd.value }) : await POST("/api/campuses", { zone_id: z.id, name: nm.value, code: cd.value }); close(); act(async () => {}); }
             catch (x) { err.textContent = x.message; } } },
-          h("h2", {}, c ? `Edit ${c.name}` : `New ${LB.campus} in ${z.name}`), field(`${LB.Campus} name`, nm),
-          field(`${LB.Campus} code`, cd, `1–6 letters or digits, unique. Starts every batch code of this ${LB.campus} (MB → MBJB1).` + (nb ? ` Changing it renames this ${LB.campus}'s ${nb} batch codes too.` : "")), err,
+          h("h2", {}, c && c.online ? "Online batch codes" : c ? `Edit ${c.name}` : `New ${LB.campus} in ${z.name}`), c && c.online ? null : field(`${LB.Campus} name`, nm),
+          c && c.online ? field("Batch code start", cd, `1–6 letters or digits, unique. Online batches made from a batch type start with it (${c.code || "ON"} + JB + 1 = ${c.code || "ON"}JB1).` + (nb ? ` Changing it renames the ${nb} online batch codes too.` : ""))
+            : field(`${LB.Campus} code`, cd, `1–6 letters or digits, unique. Starts every batch code of this ${LB.campus} (MB → MBJB1).` + (nb ? ` Changing it renames this ${LB.campus}'s ${nb} batch codes too.` : "")), err,
           h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Save"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
         setTimeout(() => nm.focus(), 50);
       });
@@ -1023,7 +1055,7 @@
             try { const r = await POST("/api/batches/many", { campus_id: c.id, type_id: Number(ty.value), sections: [...pick], year: yr.value });
               close(); toast(r.made.length ? `Added ${r.made.join(", ")}` : "Nothing new to add"); act(async () => {}); }
             catch (x) { err.textContent = x.message; } } },
-          h("h2", {}, `Add batches to ${c.name}`), field("Batch type", ty), h("div", {}, h("b", { class: "small" }, "Batch numbers"), grid), prev,
+          h("h2", {}, c.online ? "Add online batches" : `Add batches to ${c.name}`), field("Batch type", ty), h("div", {}, h("b", { class: "small" }, "Batch numbers"), grid), prev,
           field("Academic year", yr, "Optional"), err,
           h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, "Add batches"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"),
             h("span", { style: "flex:1" }), h("button", { class: "link small", type: "button", onclick: () => { close(); batchBox(c); } }, "Other batch with its own name…"))));
@@ -1200,7 +1232,7 @@
         } catch (x) { out.replaceChildren(h("p", { class: "err" }, "Could not read this file: " + x.message)); }
       };
       b.append(h("h2", {}, "Import students from Excel"),
-        h("p", { class: "small" }, `Columns: roll, name, ${LB.zone}, ${LB.campus}, batch, and optionally username and password. ${LB.Zone}, ${LB.campus} and batch names must match the portal. Username defaults to the roll number; empty passwords are generated.`),
+        h("p", { class: "small" }, `Columns: roll, name, ${LB.zone}, ${LB.campus}, batch, and optionally username and password. ${LB.Zone}, ${LB.campus} and batch names must match the portal. For an online batch, write Online in the ${LB.zone} and ${LB.campus} columns, or leave them empty. Username defaults to the roll number; empty passwords are generated.`),
         tmpl, field("Excel or CSV file", fileIn), out, h("div", { class: "row" }, h("button", { class: "btn ghost", type: "button", onclick: close }, "Close")));
     });
   }
@@ -1213,8 +1245,8 @@
     function adminBox(a) {
       modal((b, close) => {
         const role = h("select", { id: "ad-role", disabled: !!a }, ["central", "zone", "campus"].map(r => h("option", { value: r, selected: a && a.role === r }, ROLE[r])));
-        const zone = h("select", { id: "ad-zone" }, state.s.zones.map(z => h("option", { value: z.id, selected: a && a.zone_id === z.id }, z.name)));
-        const camp = h("select", { id: "ad-campus" }, state.s.campuses.map(c => h("option", { value: c.id, selected: a && a.campus_id === c.id }, `${c.name} (${zoneName(c.zone_id)})`)));
+        const zone = h("select", { id: "ad-zone" }, state.s.zones.filter(z => !z.online).map(z => h("option", { value: z.id, selected: a && a.zone_id === z.id }, z.name)));
+        const camp = h("select", { id: "ad-campus" }, state.s.campuses.filter(c => !c.online).map(c => h("option", { value: c.id, selected: a && a.campus_id === c.id }, `${c.name} (${zoneName(c.zone_id)})`)));
         const zf = field(`${LB.Zone}`, zone), cf = field(`${LB.Campus}`, camp);
         const sync = () => { zf.hidden = role.value !== "zone" || !!a; cf.hidden = role.value !== "campus" || !!a; };
         role.onchange = sync;
@@ -3322,11 +3354,13 @@ Chapter: Newton's Laws of Motion` });
     const exitsSel = h("select", { id: "t-exits" }, [[0, "Never — only warn"], [10, "After 10 exits"]].map(([v, l]) => h("option", { value: v, selected: (t.max_exits || 0) === v }, l)));
     const cbtBox = h("div", { class: "row" }, field("Duration (minutes)", dur), field("Auto-submit", exitsSel, "Leaving the test window (another app, tab or window) counts as an exit. Every exit is recorded; from the 5th exit students get a warning."), field("Opens at", opens, "Optional. Students can start from this time."), field("Closes at", closes, "Optional. No one can start after this, and time ends here."));
     const syncMode = () => (cbtBox.hidden = mode.value === "omr");
-    const levelFilter = h("select", { id: "t-level", "aria-label": "Select by class" }, h("option", { value: "" }, "Tick all of a class…"), ["11", "12", "Dropper"].map(l => h("option", { value: l }, `All ${LEVEL[l]} batches`)));
+    const levelFilter = h("select", { id: "t-level", "aria-label": "Select by class" }, h("option", { value: "" }, "Tick all of a class…"), ["11", "12", "Dropper"].map(l => h("option", { value: l }, `All ${LEVEL[l]} batches`)),
+      state.s.campuses.some(c => c.online) ? h("option", { value: "online" }, "All online batches") : null);
     const checks = h("div", { class: "checks" });
     const drawChecks = () => checks.replaceChildren(...state.s.batches.map(bt => h("label", {}, h("input", { type: "checkbox", checked: chosen.has(bt.id), onchange: e => { e.target.checked ? chosen.add(bt.id) : chosen.delete(bt.id); } }),
       `${bt.name} · ${LEVEL[bt.level]} · ${campusName(bt.campus_id)}`)));
-    levelFilter.onchange = () => { state.s.batches.filter(bt => bt.level === levelFilter.value).forEach(bt => chosen.add(bt.id)); levelFilter.value = ""; drawChecks(); };
+    const isOnlineB = bt => (state.s.campuses.find(c => c.id === bt.campus_id) || {}).online;
+    levelFilter.onchange = () => { state.s.batches.filter(bt => levelFilter.value === "online" ? isOnlineB(bt) : bt.level === levelFilter.value).forEach(bt => chosen.add(bt.id)); levelFilter.value = ""; drawChecks(); };
     drawChecks();
     sheet.addEventListener("change", () => { if (!t.duration) dur.value = DEF_MIN[sheet.value] || 180; });
     mode.onchange = syncMode; syncMode();

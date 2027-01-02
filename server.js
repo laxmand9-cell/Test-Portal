@@ -202,11 +202,11 @@ app.post("/api/me/password", auth, wrap(async req => {
 // ------------------------------------------------------------------ structure
 app.get("/api/structure", auth, admin, wrap(async req => {
   const scope = await campusScope(req.user);
-  const campuses = await qa(`SELECT c.id, c.name, COALESCE(c.code,'') AS code, c.zone_id, (SELECT COUNT(*) FROM users u WHERE u.campus_id=c.id AND u.role='student' AND u.active=1) AS students
+  const campuses = await qa(`SELECT c.id, c.name, COALESCE(c.code,'') AS code, c.zone_id, COALESCE(c.online,0) AS online, (SELECT COUNT(*) FROM users u WHERE u.campus_id=c.id AND u.role='student' AND u.active=1) AS students
                        FROM campuses c WHERE ${inList("c.id", scope)} ORDER BY c.name`);
   const zoneIds = [...new Set(campuses.map(c => c.zone_id))];
-  const zones = req.user.role === "central" ? await qa("SELECT id, name FROM zones ORDER BY name")
-    : await qa(`SELECT id, name FROM zones WHERE ${inList("id", req.user.role === "zone" ? [req.user.zone_id] : zoneIds)} ORDER BY name`);
+  const zones = req.user.role === "central" ? await qa("SELECT id, name, COALESCE(online,0) AS online FROM zones ORDER BY name")
+    : await qa(`SELECT id, name, COALESCE(online,0) AS online FROM zones WHERE ${inList("id", req.user.role === "zone" ? [req.user.zone_id] : zoneIds)} ORDER BY name`);
   const batches = await qa(`SELECT b.id, b.name, b.level, b.year, b.campus_id, b.type_id, b.section,
                       (SELECT COUNT(*) FROM users u WHERE u.batch_id=b.id AND u.role='student' AND u.active=1) AS students
                       FROM batches b WHERE ${inList("b.campus_id", scope)} ORDER BY b.level, b.name`);
@@ -267,9 +267,37 @@ app.post("/api/structure/:kind/:id/remove", auth, central, wrap(async req => {
   await audit(req, `Removed ${K.label}`, row.name);
   return { ok: true };
 }));
+// ---- online batches: they sit straight under the central team, with no region or centre of their own.
+// Behind the scenes they live in one built-in region + centre marked online, so tests, results, DPPs and the planner
+// treat them like any other batch. Only central admins can see or run them (no region or centre admin can be given them).
+const isOnlineZone = async id => !!(await q1("SELECT id FROM zones WHERE id=? AND online=1", id));
+const isOnlineCampus = async id => !!(await q1("SELECT id FROM campuses WHERE id=? AND online=1", id));
+const ONLINE_ONLY_CENTRAL = "Online batches are run by the central team only, so they have no region or centre admin.";
+async function onlineCampus(create) {
+  const have = await q1("SELECT id, name, COALESCE(code,'') AS code, zone_id FROM campuses WHERE online=1 ORDER BY id LIMIT 1");
+  if (have || !create) return have || null;
+  return tx(async () => {
+    let z = await q1("SELECT id FROM zones WHERE online=1 ORDER BY id LIMIT 1");
+    if (!z) {
+      let name = "Online"; for (let i = 2; await q1("SELECT id FROM zones WHERE lower(name)=lower(?)", name); i++) name = `Online ${i}`;
+      z = { id: await insert("INSERT INTO zones (name, online) VALUES (?,1)", name) };
+    }
+    // batch codes of online batches start with this: ON + JB + 1 = ONJB1 (the central team can change it)
+    let code = null;
+    for (const c of ["ON", "ONL", "OL", "OB", "ONLN", "OX"]) { if (!(await q1("SELECT id FROM campuses WHERE UPPER(COALESCE(code,''))=?", c))) { code = c; break; } }
+    for (let i = 1; !code; i++) if (!(await q1("SELECT id FROM campuses WHERE UPPER(COALESCE(code,''))=?", `ON${i}`))) code = `ON${i}`;
+    const id = await insert("INSERT INTO campuses (zone_id, name, code, online) VALUES (?,?,?,1)", z.id, "Online", code);
+    return { id, name: "Online", code, zone_id: z.id };
+  });
+}
+app.post("/api/online", auth, central, wrap(async req => {
+  const had = await onlineCampus(false), c = await onlineCampus(true);
+  if (!had) await audit(req, "Turned on online batches", `batch codes start with ${c.code}`);
+  return c;
+}));
 app.post("/api/zones", auth, central, wrap(async req => { const name = str(req.body.name, 80) || bad(`${LBS().Zone} name is needed.`);
   const id = await insert("INSERT INTO zones (name) VALUES (?)", name); await audit(req, "Added zone", name); return { id }; }));
-app.patch("/api/zones/:id", auth, central, wrap(async req => { const old = await q1("SELECT name FROM zones WHERE id=?", req.params.id), name = str(req.body.name, 80) || bad("Name is needed.");
+app.patch("/api/zones/:id", auth, central, wrap(async req => { if (await isOnlineZone(req.params.id)) bad("The online section can't be renamed."); const old = await q1("SELECT name FROM zones WHERE id=?", req.params.id), name = str(req.body.name, 80) || bad("Name is needed.");
   await run("UPDATE zones SET name=? WHERE id=?", name, req.params.id); await audit(req, "Renamed zone", `${old ? old.name : "?"} → ${name}`); return { ok: true }; }));
 app.delete("/api/zones/:id", auth, central, wrap(async () => bad(`Use Remove on the ${LBS().Zones} & batches page.`)));
 // short codes: capital letters and digits, used to build batch codes such as MB + JB + 1 = MBJB1
@@ -282,14 +310,15 @@ async function campusCodeFree(code, exceptId) {
 // batches made from a batch type follow the campus code: MB + JB + 1
 const batchCode = (campus, type, n) => `${campus.code}${type.code}${n}`;
 app.post("/api/campuses", auth, central, wrap(async req => {
-  const z = (await q1("SELECT id, name FROM zones WHERE id=?", req.body.zone_id)) || bad(`Choose a ${LBS().zone}.`);
+  const z = (await q1("SELECT id, name, COALESCE(online,0) AS online FROM zones WHERE id=?", req.body.zone_id)) || bad(`Choose a ${LBS().zone}.`);
+  if (z.online) bad(`Online batches need no ${LBS().campus}. Add them under Online batches.`);
   const name = str(req.body.name, 80) || bad(`${LBS().Campus} name is needed.`);
   const code = shortCode(req.body.code, "Campus code"); await campusCodeFree(code);
   const id = await insert("INSERT INTO campuses (zone_id, name, code) VALUES (?,?,?)", z.id, name, code); await audit(req, "Added campus", `${name} [${code}] (${z.name})`); return { id };
 }));
 app.patch("/api/campuses/:id", auth, central, wrap(async req => {
-  const old = (await q1("SELECT id, name, COALESCE(code,'') AS code FROM campuses WHERE id=?", req.params.id)) || bad("Not found.");
-  const name = str(req.body.name, 80) || bad("Name is needed.");
+  const old = (await q1("SELECT id, name, COALESCE(code,'') AS code, COALESCE(online,0) AS online FROM campuses WHERE id=?", req.params.id)) || bad("Not found.");
+  const name = old.online ? old.name : str(req.body.name, 80) || bad("Name is needed.");
   const code = req.body.code === undefined ? old.code : shortCode(req.body.code, "Campus code");
   if (code !== old.code) await campusCodeFree(code, old.id);
   return tx(async () => {
@@ -527,6 +556,7 @@ app.post("/api/admins", auth, central, wrap(async req => {
   const role = ["central", "zone", "campus"].includes(b.role) ? b.role : bad("Choose a level.");
   if (String(b.password || "").length < 6) bad("Password must be at least 6 characters.");
   const place = role === "zone" ? await placeFor(null, null, b.zone_id || bad(`Choose a ${LBS().zone}.`)) : role === "campus" ? await placeFor(null, b.campus_id || bad(`Choose a ${LBS().campus}.`)) : await placeFor();
+  if ((role === "zone" && await isOnlineZone(place.zone_id)) || (role === "campus" && await isOnlineCampus(place.campus_id))) bad(ONLINE_ONLY_CENTRAL);
   return { id: await insert("INSERT INTO users (username, pass, role, name, zone_id, campus_id) VALUES (?,?,?,?,?,?)",
     cleanUser(b.username), await hashPassword(b.password), role, str(b.name, 80), place.zone_id, place.campus_id) };
 }));
@@ -4873,8 +4903,9 @@ app.get("/api/overview", auth, admin, wrap(async req => {
   const n = async (sql, ...a) => (await q1(sql, ...a)).n;
   return {
     temporary_storage: req.user.role === "central" && TEMP_STORAGE,
-    zones: req.user.role === "central" ? await n("SELECT COUNT(*) AS n FROM zones") : null,
-    campuses: await n(`SELECT COUNT(*) AS n FROM campuses WHERE ${inList("id", scope)}`),
+    zones: req.user.role === "central" ? await n("SELECT COUNT(*) AS n FROM zones WHERE COALESCE(online,0)=0") : null,
+    campuses: await n(`SELECT COUNT(*) AS n FROM campuses WHERE COALESCE(online,0)=0 AND ${inList("id", scope)}`),
+    online_batches: req.user.role === "central" ? await n("SELECT COUNT(*) AS n FROM batches b JOIN campuses c ON c.id=b.campus_id WHERE c.online=1") : null,
     batches: await n(`SELECT COUNT(*) AS n FROM batches WHERE ${inList("campus_id", scope)}`),
     students: await n(`SELECT COUNT(*) AS n FROM users WHERE role='student' AND active=1 AND ${inList("campus_id", scope)}`),
     questions: await n("SELECT COUNT(*) AS n FROM questions WHERE tpl_id IS NULL AND COALESCE(hidden,0)=0"),

@@ -1137,8 +1137,27 @@ app.get("/api/questions/duplicates", auth, central, wrap(async req => {
   return DUPES.findDuplicates(db, req.query.min, opt);
 }));
 // ---- most repeated PYQs: each past-year question carries a question type (concept); this counts them by chapter and year
-app.get("/api/repeats", auth, admin, wrap(async req => {
+app.get("/api/repeats", auth, admin, wrap(req => repeatsData(req.query)));
+// the same counts for a student: questions that sit in a test not yet published are left out, so an upcoming paper can't be seen this way
+app.get("/api/my/repeats", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  return repeatsData(req.query, NOT_UPCOMING_SQL());
+}));
+// the questions of one question type, for a student: read, try, then see the answer and solution
+app.get("/api/my/repeats/questions", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const w = ["COALESCE(hidden,0)=0", "tpl_id IS NULL", "year IS NOT NULL", "concept=?", "chapter=?", NOT_UPCOMING_SQL()], a = [str(req.query.concept, 120), str(req.query.chapter, 120)];
+  if (req.query.subject) { w.push("lower(subject)=?"); a.push(str(req.query.subject, 60).toLowerCase()); }
+  if (["JEE Main", "JEE Advanced"].includes(req.query.exam)) { w.push("exam=?"); a.push(req.query.exam); } else w.push("exam IN ('JEE Main','JEE Advanced')");
+  if (Number(req.query.yfrom)) { w.push("year >= ?"); a.push(Number(req.query.yfrom)); }
+  const rows = await withPassages(await qa(`SELECT id, subject, chapter, topic, qtype, qstyle, text, image, options, fmt, passage_id, answer, solution, exam, year, paper, pqno
+    FROM questions WHERE ${w.join(" AND ")} ORDER BY year DESC, exam, paper, pqno LIMIT 80`, ...a));
+  return { rows: rows.map(q => Object.assign(q, { options: JSON.parse(q.options || "[]") })) };
+}));
+async function repeatsData(query, extra) {
+  const req = { query };
   const w = ["COALESCE(hidden,0)=0", "tpl_id IS NULL", "year IS NOT NULL"], a = [];
+  if (extra) w.push(extra);
   if (req.query.subject) { w.push("lower(subject)=?"); a.push(str(req.query.subject, 60).toLowerCase()); }
   if (["JEE Main", "JEE Advanced"].includes(req.query.exam)) { w.push("exam=?"); a.push(req.query.exam); } else w.push("exam IN ('JEE Main','JEE Advanced')");
   if (Number(req.query.yfrom)) { w.push("year >= ?"); a.push(Number(req.query.yfrom)); }
@@ -1161,7 +1180,7 @@ app.get("/api/repeats", auth, admin, wrap(async req => {
   const years = (await qa(`SELECT DISTINCT year FROM questions WHERE ${base} ORDER BY year`, ...baseArgs)).map(r => r.year);
   const subjects = (await qa("SELECT subject, COUNT(*) AS n FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL AND year IS NOT NULL AND exam IN ('JEE Main','JEE Advanced') GROUP BY subject ORDER BY subject")).map(r => r.subject);
   return { types: req.query.chapter ? types : types.slice(0, 60), total: Number(tot.n || 0), tagged: Number(tot.tagged || 0), chapters, years, subjects, recent_from: recentFrom };
-}));
+}
 // question types uploaded from an Excel sheet (Exam, Year, Paper, Q no, Question type): matched to past-paper questions by their paper and
 // number; save=1 writes them, otherwise it only says how many match. A blank type clears it.
 app.post("/api/question-types", auth, central, wrap(async req => {
@@ -3715,9 +3734,10 @@ app.post("/api/my/pyq", auth, wrap(async req => {
   const chosen = (Array.isArray(b.chapters) ? b.chapters : []).slice(0, 40).map(c => ({ subject: subjUp(str(c.subject, 40)), chapter: str(c.chapter, 120) })).filter(c => c.subject);
   if (!chosen.length) bad("Choose at least one subject or chapter.");
   const types = (Array.isArray(b.types) ? b.types : []).filter(t => ["single", "multi", "integer", "decimal"].includes(t));
-  const all = await qa(`SELECT id, subject, chapter, qtype, year, paper, pqno, passage_id FROM questions WHERE exam=? AND COALESCE(paper,'') != '' AND COALESCE(hidden,0)=0 AND tpl_id IS NULL
+  const concept = str(b.concept, 120);   // one question type from Most repeated PYQs
+  const all = await qa(`SELECT id, subject, chapter, qtype, year, paper, pqno, passage_id, COALESCE(concept,'') AS concept FROM questions WHERE exam=? AND COALESCE(paper,'') != '' AND COALESCE(hidden,0)=0 AND tpl_id IS NULL
       AND answer != '' AND qtype IN ('single','multi','integer','decimal') AND year BETWEEN ? AND ? AND ${NOT_UPCOMING_SQL()}`, exam, y0, y1);
-  const pool = all.filter(q => (!types.length || types.includes(q.qtype) || (types.includes("integer") && q.qtype === "decimal"))
+  const pool = all.filter(q => (!types.length || types.includes(q.qtype) || (types.includes("integer") && q.qtype === "decimal")) && (!concept || q.concept === concept)
     && chosen.some(c => c.subject === subjUp(q.subject) && (!c.chapter || c.chapter === q.chapter)));
   if (!pool.length) bad("No past-paper questions match these choices. Choose more chapters or years.");
   // questions from the student's earlier PYQ tests come last
@@ -3746,7 +3766,7 @@ app.post("/api/my/pyq", auth, wrap(async req => {
   const perQ = exam === "JEE Main" ? 2.4 : 180 / 54, duration = Math.max(10, Math.round((qs.length * perQ) / 5) * 5);
   const names = [...new Set(chosen.map(c => c.chapter || `${c.subject[0] + c.subject.slice(1).toLowerCase()} (all chapters)`))];
   // a full mock (every subject, whole syllabus) is named as one
-  const title = b.mock ? `${exam} mock test` : `${exam} PYQs · ${names.length === 1 ? names[0] : `${names[0]} + ${names.length - 1} more`}`;
+  const title = b.mock ? `${exam} mock test` : concept ? `${exam} PYQs · ${concept}` : `${exam} PYQs · ${names.length === 1 ? names[0] : `${names[0]} + ${names.length - 1} more`}`;
   const id = await insert(`INSERT INTO self_tests (student_id, kind, title, exam, layout, qmap, duration, created_at) VALUES (?,?,?,?,?,?,?,?)`,
     req.user.id, "custom", title.slice(0, 160), exam, JSON.stringify({ id: "SELF", title: title.slice(0, 160), sections }), JSON.stringify(qmap), duration, now);
   return { id, questions: qs.length, duration };

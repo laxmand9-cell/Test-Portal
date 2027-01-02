@@ -7507,6 +7507,8 @@ function drawPrint(view, papers, S, back) {
           pwTile("pyq", "#/pyq", "PYQ papers", "Solve papers from previous years."),
           pwTile("mock", "#/practice/mock", "Mock tests", "Take a full test with a timer."),
           pwTile("custom", "#/practice/custom", "Custom practice", "Make your own set from any chapter."))),
+      h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Most repeated PYQs"), h("p", {}, "The kinds of questions JEE asks again and again, chapter by chapter."))),
+        h("div", { class: "pw-grid two" }, pwTile("pyq", "#/pyq/top", "Most repeated PYQs", "See which questions come back every year, try them and see the solutions."))),
       null);
   }, ["student"]);
   // ================================================================ PYQ tests: a whole past paper, or a paper made from many past papers
@@ -7531,7 +7533,92 @@ function drawPrint(view, papers, S, back) {
       h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Choose your exam"))),
         h("div", { class: "pw-grid two" },
           pwTile("pyq", "#/pyq/main", "JEE Main", "Past papers and tests from JEE Main. +4 / −1 marking."),
-          pwTile("mock", "#/pyq/adv", "JEE Advanced", "Past papers and tests from JEE Advanced, with each year's marking."))));
+          pwTile("mock", "#/pyq/adv", "JEE Advanced", "Past papers and tests from JEE Advanced, with each year's marking."))),
+      h("section", { class: "pw-sec" }, h("div", { class: "pw-h" }, h("div", {}, h("h2", {}, "Most repeated PYQs"), h("p", {}, "The kinds of questions JEE asks again and again, chapter by chapter."))),
+        h("div", { class: "pw-grid two" }, pwTile("pyq", "#/pyq/top", "Most repeated PYQs", "See which questions come back every year, try them and see the solutions."))));
+  }, ["student"]);
+
+  // ---- Most repeated PYQs for a student: the question types JEE asks again and again, with the questions to try and their solutions
+  const topView = { subject: "", exam: "", chapter: "", yfrom: "" };
+  function studyCard(x, no, prev) {
+    const sameP = x.passage && prev && prev.passage && prev.passage.id === x.passage.id;
+    const sol = x.solution ? h("details", { class: "qc-sol" }, h("summary", {}, "Solution")) : null;
+    if (sol) sol.addEventListener("toggle", () => { if (sol.open && sol.children.length === 1) { sol.append(x.fmt === "html" ? richNode(x.solution) : plainNode(x.solution)); renderMath(sol); } });
+    return h("article", { class: "qc" },
+      h("div", { class: "qc-head" }, h("b", { class: "qc-no" }, `${no}.`),
+        h("span", { class: "small muted qc-meta" }, [x.topic, x.qstyle === "paragraph" ? "Paragraph" : x.qstyle === "matrix" ? "Match the column" : "", QT[x.qtype]].filter(Boolean).join(" · ")),
+        x.paper ? h("span", { class: "pill navy" }, paperLabel(x)) : null),
+      psgBox(x.passage, !sameP, sameP ? " · same as the question above" : ""),
+      x.fmt === "html" ? richNode(splitOptions(x).stem) : x.text ? plainNode(stemOnly(x)) : null,
+      x.image ? h("img", { src: x.image, alt: "Figure", style: "max-width:100%;border-radius:4px" }) : null,
+      tryIt(x), sol ? h("div", { class: "qc-foot" }, sol) : null);
+  }
+  route(/^\/pyq\/top$/, async view => {
+    const nice = s => (/^math/i.test(s) ? "Maths" : s.charAt(0).toUpperCase() + s.slice(1).toLowerCase());
+    const subjBox = h("div", { class: "seg", role: "group", "aria-label": "Subject" }), examSeg = h("div", { class: "seg", role: "group", "aria-label": "Exam" });
+    const chapSel = h("select", { "aria-label": "Chapter" }), yrSel = h("select", { "aria-label": "From year" });
+    const info = h("p", { class: "small muted", style: "margin:0" }, "Counting…"), list = h("div", { class: "rep-list" });
+    chapSel.onchange = () => { topView.chapter = chapSel.value; load(); };
+    yrSel.onchange = () => { topView.yfrom = yrSel.value; load(); };
+    const qs = extra => new URLSearchParams(Object.entries(Object.assign({ subject: topView.subject, exam: topView.exam, chapter: topView.chapter, yfrom: topView.yfrom }, extra || {})).filter(([, v]) => v));
+    async function load() {
+      info.textContent = "Counting…";
+      let r; try { r = await GET("/api/my/repeats?" + qs()); } catch (x) { info.textContent = x.message; return; }
+      if (r.subjects.length && !r.subjects.some(s => s.toLowerCase() === topView.subject.toLowerCase())) {
+        let keep = ""; try { keep = localStorage.getItem("tp-top-subj") || ""; } catch (e) { /* default */ }
+        topView.subject = r.subjects.find(s => s.toLowerCase() === keep.toLowerCase()) || r.subjects.find(s => /^phys/i.test(s)) || r.subjects[0]; return load();
+      }
+      subjBox.replaceChildren(...r.subjects.map(s => h("button", { type: "button", class: s.toLowerCase() === topView.subject.toLowerCase() ? "on" : "", "aria-pressed": String(s.toLowerCase() === topView.subject.toLowerCase()),
+        onclick: () => { topView.subject = s; topView.chapter = ""; try { localStorage.setItem("tp-top-subj", s); } catch (e) { /* not kept */ } load(); } }, nice(s))));
+      examSeg.replaceChildren(...[["", "Main + Advanced"], ["JEE Main", "JEE Main"], ["JEE Advanced", "JEE Advanced"]].map(([v, t]) => h("button", { type: "button", class: topView.exam === v ? "on" : "", "aria-pressed": String(topView.exam === v), onclick: () => { topView.exam = v; load(); } }, t)));
+      const syl = (SYL_CACHE && SYL_CACHE.syllabus) || {};
+      const chs = r.chapters.filter(c => Number(c.tagged)).sort((a, b) => sylIndex(syl, topView.subject, a.chapter) - sylIndex(syl, topView.subject, b.chapter) || a.chapter.localeCompare(b.chapter));
+      chapSel.replaceChildren(h("option", { value: "" }, `All ${nice(topView.subject)} chapters (top 60)`), ...chs.map(c => h("option", { value: c.chapter }, `${c.chapter} (${c.tagged} PYQs)`)));
+      chapSel.value = topView.chapter;
+      yrSel.replaceChildren(h("option", { value: "" }, "All years"), ...r.years.slice().reverse().map(y => h("option", { value: String(y) }, `From ${y}`)));
+      yrSel.value = topView.yfrom;
+      info.textContent = !r.types.length ? "No question types here yet."
+        : topView.chapter ? `${r.types.length} question types in ${topView.chapter}, most asked first.` : `The ${Math.min(60, r.types.length)} question types JEE asks most in ${nice(topView.subject)}.`;
+      const max = Math.max(1, ...r.types.map(t => t.n));
+      show(list, ...r.types.map((t, i) => typeRow(t, i + 1, max, r.recent_from)));
+    }
+    function typeRow(t, rank, max, recentFrom) {
+      const body = h("div", { class: "qlist", hidden: true });
+      const yrs = Object.keys(t.years).map(Number).sort((a, b) => a - b);
+      const label = `See the ${t.n} question${t.n === 1 ? "" : "s"}`;
+      const openBtn = h("button", { class: "btn ghost small", type: "button" }, label);
+      openBtn.onclick = async () => {
+        if (!body.hidden) { body.hidden = true; openBtn.textContent = label; return; }
+        body.hidden = false; openBtn.textContent = "Hide the questions";
+        if (body.children.length) return;
+        show(body, h("p", { class: "small muted" }, "Loading…"));
+        try {
+          const r = await GET("/api/my/repeats/questions?" + qs({ chapter: t.chapter, concept: t.concept }));
+          show(body, ...r.rows.map((x, k) => studyCard(x, k + 1, r.rows[k - 1])));
+          if (!r.rows.length) show(body, h("p", { class: "small muted" }, "These questions can't be shown right now."));
+          renderMath(body);
+        } catch (x) { show(body, h("p", { class: "err small" }, x.message)); }
+      };
+      // a test of this type's questions, marked like the exam (JEE Main unless the type is only asked in Advanced)
+      const exam = topView.exam || (t.main ? "JEE Main" : "JEE Advanced"), nIn = exam === "JEE Advanced" ? t.adv : t.main;
+      const testBtn = nIn >= 3 ? h("button", { class: "btn gold small", type: "button", onclick: e => pyqGo({ kind: "custom", exam, concept: t.concept, chapters: [{ subject: topView.subject, chapter: t.chapter }],
+        from: Number(topView.yfrom) || 2000, to: 2100, count: 30 }, e.currentTarget) }, `Write as a test (${exam === "JEE Advanced" ? "Advanced" : "Main"})`) : null;
+      return h("div", { class: "card rep-row", style: "padding:12px 14px;margin:0 0 10px" },
+        h("div", { style: "display:flex;align-items:baseline;gap:10px;text-align:left" },
+          h("b", { style: "flex:none;min-width:2em" }, `${rank}.`), h("b", { style: "flex:1 1 auto;text-align:left" }, t.concept),
+          h("span", { class: "pill navy", style: "flex:none;width:auto" }, `${t.n}×`)),
+        h("div", { style: `height:6px;border-radius:3px;background:var(--gold, #c9a227);width:${Math.max(4, Math.round((100 * t.n) / max))}%;margin:6px 0` }),
+        h("p", { class: "small", style: "margin:0" }, [!topView.chapter ? t.chapter : "", `asked in ${t.nyears} year${t.nyears === 1 ? "" : "s"} (${t.first === t.last ? t.first : `${t.first} to ${t.last}`})`,
+          `${t.recent} since ${recentFrom}`, t.adv && t.main ? `Main ${t.main}, Advanced ${t.adv}` : t.adv ? "JEE Advanced" : "JEE Main"].filter(Boolean).join(" · ")),
+        h("p", { class: "small muted", style: "margin:2px 0 6px" }, yrs.map(y => (t.years[y] > 1 ? `${y} ×${t.years[y]}` : String(y))).join(", ")),
+        h("div", { class: "row", style: "gap:6px" }, openBtn, testBtn), body);
+    }
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/practice" }, "‹ Practice"), h("h1", {}, "Most repeated PYQs"),
+        h("p", { class: "sub" }, "The kinds of questions JEE asks again and again, counted from past papers. Start with the top ones in each chapter."))),
+      h("div", { class: "card bank-card" }, h("div", { class: "row", style: "align-items:center;gap:8px" }, subjBox, examSeg),
+        h("div", { class: "row", style: "align-items:center;gap:8px;margin-top:8px" }, chapSel, yrSel), info), list);
+    try { await loadSyl(); } catch (e) { /* chapter order only */ }
+    load();
   }, ["student"]);
 
   route(/^\/pyq\/(main|adv)(?:\/(papers|own))?$/, async (view, ek, sub) => {

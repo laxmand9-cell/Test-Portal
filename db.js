@@ -89,7 +89,7 @@ const TABLE_NAMES = TABLES.map(t => t.split(" ")[0]);
 // columns added after the first release; older databases get them on start-up
 const ADDED_COLUMNS = [["questions", "fmt", "TEXT DEFAULT ''"], ["questions", "source", "TEXT DEFAULT ''"], ["questions", "ref", "TEXT DEFAULT ''"], ["questions", "year", "INTEGER"], ["questions", "exam", "TEXT DEFAULT ''"],
   ["tests", "mode", "TEXT DEFAULT 'omr'"], ["tests", "duration", "INTEGER"], ["tests", "opens_at", "BIGINT"], ["tests", "closes_at", "BIGINT"],
-  ["tests", "max_exits", "INTEGER DEFAULT 0"], ["attempts", "exits", "TEXT DEFAULT '[]'"],
+  ["tests", "max_exits", "INTEGER DEFAULT 0"], ["tests", "paper_only", "INTEGER DEFAULT 0"], ["attempts", "exits", "TEXT DEFAULT '[]'"],
   ["questions", "hidden", "INTEGER DEFAULT 0"], ["questions", "bank", "TEXT DEFAULT ''"], ["questions", "qstyle", "TEXT DEFAULT ''"],
   ["campuses", "code", "TEXT DEFAULT ''"], ["batches", "type_id", "INTEGER"], ["batches", "section", "INTEGER"], ["batch_types", "next_id", "INTEGER"], ["questions", "tpl_id", "INTEGER"], ["questions", "tpl_vals", "TEXT DEFAULT ''"], ["practice", "kind", "TEXT DEFAULT ''"], ["questions", "tpl_form", "INTEGER DEFAULT 0"], ["templates", "variety", "TEXT"], ["tests", "blueprint", "TEXT DEFAULT ''"], ["practice", "adapt", "TEXT DEFAULT ''"], ["questions", "neet", "INTEGER DEFAULT 0"],
   // past papers: which paper a question came from (exam + year + paper, e.g. "22 Jan Shift 1"), its number there, and any correction note

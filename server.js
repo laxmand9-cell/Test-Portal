@@ -1318,7 +1318,10 @@ async function visibleTest(u, id) {
 }
 app.get("/api/tests", auth, admin, wrap(async req => {
   const scope = await campusScope(req.user);
-  const rows = req.user.role === "central" ? await qa("SELECT * FROM tests ORDER BY test_date DESC, id DESC")
+  // papers made only to download (no batch) are listed apart: ?papers=1
+  const papers = req.query.papers === "1";
+  if (papers && req.user.role !== "central") return [];
+  const rows = req.user.role === "central" ? await qa(`SELECT * FROM tests WHERE COALESCE(paper_only,0)=${papers ? 1 : 0} ORDER BY test_date DESC, id DESC`)
     : await qa(`SELECT DISTINCT t.* FROM tests t JOIN test_batches tb ON tb.test_id=t.id JOIN batches b ON b.id=tb.batch_id
           WHERE ${inList("b.campus_id", scope)} ORDER BY t.test_date DESC, t.id DESC`);
   const out = [];
@@ -1336,18 +1339,27 @@ async function saveTest(req, id) {
   const b = req.body || {};
   const sheet = typeof b.sheet === "string" && b.sheet.length < 600 && OMR.getLayout(b.sheet) ? b.sheet : bad("Choose an OMR sheet type.");
   try { OMR.buildGeometry(OMR.getLayout(sheet)); } catch (e) { bad("This pattern has too many questions for an OMR sheet."); }
-  const code = str(b.code, 16).replace(/[^A-Za-z0-9_-]/g, "") || bad("Test code is needed (letters, digits, - or _).");
-  const name = str(b.name, 100) || bad("Test name is needed.");
+  // a paper made only to download is written by no batch: it needs no batch and gets a code of its own when none is typed
+  const before = id ? await q1("SELECT paper_only FROM tests WHERE id=?", id) : null;
+  const paperOnly = before ? !!before.paper_only : !!b.paper_only;
+  let code = str(b.code, 16).replace(/[^A-Za-z0-9_-]/g, "");
+  if (!code && paperOnly) {
+    const last = (await q1("SELECT MAX(id) AS n FROM tests")).n || 0;
+    for (let k = last + 1; !code; k++) if (!(await q1("SELECT 1 AS x FROM tests WHERE code=?", `PAPER${k}`))) code = `PAPER${k}`;
+  }
+  if (!code) bad("Test code is needed (letters, digits, - or _).");
+  if (await q1("SELECT 1 AS x FROM tests WHERE code=? AND id<>?", code, id || 0)) bad(`The code ${code} is already used by another test or paper. Choose another code.`);
+  const name = str(b.name, 100) || bad(paperOnly ? "Paper name is needed." : "Test name is needed.");
   const known = new Set((await qa("SELECT id FROM batches")).map(r => r.id));
-  const batchIds = [...new Set((Array.isArray(b.batch_ids) ? b.batch_ids : []).map(Number))].filter(n => known.has(n));
-  if (!batchIds.length) bad("Choose at least one batch.");
+  const batchIds = paperOnly ? [] : [...new Set((Array.isArray(b.batch_ids) ? b.batch_ids : []).map(Number))].filter(n => known.has(n));
+  if (!paperOnly && !batchIds.length) bad("Choose at least one batch.");
   return tx(async () => {
     if (id) {
       const t = (await q1("SELECT * FROM tests WHERE id=?", id)) || bad("Unknown test.");
       if (t.sheet !== sheet && await q1("SELECT 1 AS x FROM results WHERE test_id=? LIMIT 1", id)) bad("Sheets are already read for this test, so its sheet type can't change.");
       await run("UPDATE tests SET code=?, name=?, test_date=?, sheet=? WHERE id=?", code, name, str(b.test_date, 20), sheet, id);
     } else {
-      id = await insert("INSERT INTO tests (code, name, test_date, sheet, created_by) VALUES (?,?,?,?,?)", code, name, str(b.test_date, 20), sheet, req.user.id);
+      id = await insert("INSERT INTO tests (code, name, test_date, sheet, created_by, paper_only) VALUES (?,?,?,?,?,?)", code, name, str(b.test_date, 20), sheet, req.user.id, paperOnly ? 1 : 0);
     }
     await run("DELETE FROM test_batches WHERE test_id=?", id);
     for (const bid of batchIds) await run("INSERT INTO test_batches (test_id, batch_id) VALUES (?,?)", id, bid);
@@ -1834,6 +1846,9 @@ app.get("/api/settings/paper", auth, admin, wrap(() => paperSettings()));
 // Everyone is present unless marked absent. The record keeps who was in the batch that day, so later moves don't change it.
 const isDay = d => /^\d{4}-\d{2}-\d{2}$/.test(String(d || "")) && !isNaN(Date.parse(d));
 const todayIST = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+// a question in a test that is still to be written (not published) is kept away from students. A paper made only to download is
+// never published, so it keeps its questions away only until its date has passed (or not at all when it has no date).
+const heldX = () => `x.published=0 AND (COALESCE(x.paper_only,0)=0 OR COALESCE(x.test_date,'') >= '${todayIST()}')`;
 async function attBatch(req, id) {
   const b = await q1("SELECT * FROM batches WHERE id=?", Number(id));
   if (!b) bad("Choose a batch.");
@@ -2030,7 +2045,7 @@ app.get("/api/tests/:id/paper", auth, admin, wrap(async req => {
     if (pid && !same) firstOf = q.qno;
     lastP = pid; lastNo = q.qno; mergePassage(q, same);
   }
-  return { test: { id: t.id, code: t.code, name: t.name, test_date: t.test_date, duration: t.duration || DEFAULT_MIN[t.sheet] || 180, sheet_title: layout.title, answer_key: t.answer_key },
+  return { test: { id: t.id, code: t.code, name: t.name, test_date: t.test_date, paper_only: t.paper_only ? 1 : 0, duration: t.duration || DEFAULT_MIN[t.sheet] || 180, sheet_title: layout.title, answer_key: t.answer_key },
     sections: layout.sections.map(s => ({ name: s.name, subject: s.subject, qtype: s.qtype, count: s.count, options: s.options, marks: s.marks })),
     questions: qs, settings: await paperSettings() };
 }));
@@ -2499,7 +2514,7 @@ async function genCopy(T, v, by, forStudent) {
   if ((T.qtype === "single" || T.qtype === "multi") && Array.isArray(v.options)) v = Object.assign({}, v, { text: stemOnly({ text: v.text, options: v.options }) });
   const opts = JSON.stringify(v.options || []);
   const hit = await q1(`SELECT id FROM questions WHERE tpl_id=? AND tpl_vals=? AND COALESCE(tpl_form,0)=? AND text=? AND options=?
-      ${forStudent ? "AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND x.published=0)" : ""} ORDER BY id LIMIT 1`,
+      ${forStudent ? `AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND ${heldX()})` : ""} ORDER BY id LIMIT 1`,
     T.id, v.key, v.form || 0, v.text, opts);
   if (hit) { GEN_FRESH.set(Number(hit.id), Date.now()); return hit.id; }
   const id = await insert(`INSERT INTO questions (subject, chapter, topic, qtype, difficulty, text, image, options, answer, solution, created_by, fmt, source, exam, bank, qstyle, tpl_id, tpl_vals, tpl_form)
@@ -3489,7 +3504,7 @@ app.post("/api/my/practice", auth, wrap(async req => {
   for (const c of chosen) {
     // questions of tests not yet published stay out, so an upcoming paper (and its answers) can't be seen through practice
     const pool = await qa(`SELECT id FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL AND answer != '' AND qtype IN ('single','integer','decimal') AND subject=? AND chapter=? ${level ? "AND difficulty=?" : ""} ${topicIn(c)}
-      AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND x.published=0)`,
+      AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND ${heldX()})`,
       ...[c.subject, c.chapter, ...(level ? [level] : []), ...(c.topics || [])]);
     const ids = pool.map(r => r.id).filter(id => !rightIds.has(id));
     const again = b.retry ? ids.filter(id => wrongIds.has(id)).sort(() => Math.random() - 0.5).slice(0, Math.ceil(per * 0.3)) : [];
@@ -3559,7 +3574,7 @@ const PYQ_EXAMS = ["JEE Main", "JEE Advanced"];
 const SUBJ_ORDER = ["PHYSICS", "CHEMISTRY", "MATHEMATICS"];
 const subjUp = x => (/^math/i.test(x) ? "MATHEMATICS" : String(x || "").toUpperCase());
 // a question that is in a paper not yet published stays out, so an upcoming test (and its answers) can't be seen this way
-const NOT_UPCOMING = "NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND x.published=0)";
+const NOT_UPCOMING_SQL = () => `NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND ${heldX()})`;
 const selfLayout = st => (st.sheet ? OMR.getLayout(st.sheet) : JSON.parse(st.layout || "{}"));
 const layoutMax = layout => layout.sections.reduce((n, s) => n + (s.attempt || s.count) * s.marks.correct, 0);
 // marks of a paper made from many papers: the exam's own marking for each kind of question
@@ -3601,7 +3616,7 @@ app.get("/api/my/pyq", auth, wrap(async req => {
   await finishLateSelf(req.user.id);
   const exam = PYQ_EXAMS.includes(req.query.exam) ? req.query.exam : "JEE Main";
   // whole papers: every question in the bank, with an answer, and none of them in an upcoming test
-  const rows = await qa(`SELECT exam, year, paper, COUNT(*) AS n, SUM(CASE WHEN answer != '' THEN 1 ELSE 0 END) AS answered, SUM(CASE WHEN ${NOT_UPCOMING} THEN 0 ELSE 1 END) AS upcoming
+  const rows = await qa(`SELECT exam, year, paper, COUNT(*) AS n, SUM(CASE WHEN answer != '' THEN 1 ELSE 0 END) AS answered, SUM(CASE WHEN ${NOT_UPCOMING_SQL()} THEN 0 ELSE 1 END) AS upcoming
     FROM questions WHERE exam=? AND COALESCE(paper,'') != '' AND COALESCE(hidden,0)=0 AND tpl_id IS NULL GROUP BY exam, year, paper`, exam);
   const mine = (await qa("SELECT * FROM self_tests WHERE student_id=? ORDER BY id DESC LIMIT 100", req.user.id)).map(selfRow);
   const papers = rows.map(r => {
@@ -3613,7 +3628,7 @@ app.get("/api/my/pyq", auth, wrap(async req => {
   }).sort((a, b) => b.year - a.year || paperSortKey(a.paper) - paperSortKey(b.paper) || a.paper.localeCompare(b.paper));
   // chapters for a paper made from many papers
   const chapters = (await qa(`SELECT subject, chapter, COUNT(*) AS n, MIN(year) AS y0, MAX(year) AS y1 FROM questions WHERE exam=? AND COALESCE(paper,'') != '' AND COALESCE(hidden,0)=0 AND tpl_id IS NULL
-      AND answer != '' AND qtype IN ('single','multi','integer','decimal') AND chapter != '' AND ${NOT_UPCOMING} GROUP BY subject, chapter`, exam))
+      AND answer != '' AND qtype IN ('single','multi','integer','decimal') AND chapter != '' AND ${NOT_UPCOMING_SQL()} GROUP BY subject, chapter`, exam))
     .map(r => ({ subject: subjUp(r.subject), chapter: r.chapter, n: Number(r.n), y0: Number(r.y0), y1: Number(r.y1) }))
     .sort((a, b) => SUBJ_ORDER.indexOf(a.subject) - SUBJ_ORDER.indexOf(b.subject) || a.chapter.localeCompare(b.chapter));
   return { exam, papers, chapters, mine };
@@ -3632,7 +3647,7 @@ app.post("/api/my/pyq", auth, wrap(async req => {
     const { links } = await paperLinks(pp, L);
     if (Object.keys(links).length !== OMR.totalQ(L)) bad("This paper is not complete in the bank yet.");
     const ids = Object.values(links);
-    const chk = await q1(`SELECT SUM(CASE WHEN answer = '' THEN 1 ELSE 0 END) AS noans, SUM(CASE WHEN ${NOT_UPCOMING} THEN 0 ELSE 1 END) AS upcoming FROM questions WHERE ${inList("id", ids)}`);
+    const chk = await q1(`SELECT SUM(CASE WHEN answer = '' THEN 1 ELSE 0 END) AS noans, SUM(CASE WHEN ${NOT_UPCOMING_SQL()} THEN 0 ELSE 1 END) AS upcoming FROM questions WHERE ${inList("id", ids)}`);
     if (Number(chk.noans)) bad("Some answers of this paper are not in the bank yet, so it can't be marked.");
     if (Number(chk.upcoming)) bad("This paper is part of an upcoming test, so it can't be written yet.");
     const id = await insert(`INSERT INTO self_tests (student_id, kind, title, exam, paper_key, sheet, qmap, duration, created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
@@ -3647,7 +3662,7 @@ app.post("/api/my/pyq", auth, wrap(async req => {
   if (!chosen.length) bad("Choose at least one subject or chapter.");
   const types = (Array.isArray(b.types) ? b.types : []).filter(t => ["single", "multi", "integer", "decimal"].includes(t));
   const all = await qa(`SELECT id, subject, chapter, qtype, year, paper, pqno, passage_id FROM questions WHERE exam=? AND COALESCE(paper,'') != '' AND COALESCE(hidden,0)=0 AND tpl_id IS NULL
-      AND answer != '' AND qtype IN ('single','multi','integer','decimal') AND year BETWEEN ? AND ? AND ${NOT_UPCOMING}`, exam, y0, y1);
+      AND answer != '' AND qtype IN ('single','multi','integer','decimal') AND year BETWEEN ? AND ? AND ${NOT_UPCOMING_SQL()}`, exam, y0, y1);
   const pool = all.filter(q => (!types.length || types.includes(q.qtype) || (types.includes("integer") && q.qtype === "decimal"))
     && chosen.some(c => c.subject === subjUp(q.subject) && (!c.chapter || c.chapter === q.chapter)));
   if (!pool.length) bad("No past-paper questions match these choices. Choose more chapters or years.");
@@ -3756,8 +3771,8 @@ const adState = p => { try { const s = JSON.parse(p.adapt || "{}"); if (!s || ty
   return s; } catch (e) { return {}; } };
 const adRand = a => a[Math.floor(Math.random() * a.length)];
 // questions a student may practise: answer known, a type practice can mark, not a passage question, not in a paper that is still to be written
-const AD_Q_OK = `COALESCE(questions.hidden,0)=0 AND questions.answer != '' AND questions.qtype IN ('single','integer','decimal') AND COALESCE(questions.qstyle,'')<>'paragraph'
-  AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND x.published=0)`;
+const AD_Q_OK_SQL = () => `COALESCE(questions.hidden,0)=0 AND questions.answer != '' AND questions.qtype IN ('single','integer','decimal') AND COALESCE(questions.qstyle,'')<>'paragraph'
+  AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=questions.id AND ${heldX()})`;
 
 // what the student has done before: accuracy in tests per chapter and subtopic, the level each subtopic was left at, questions already met
 async function adHistory(studentId) {
@@ -3786,7 +3801,7 @@ function adStartLevel(h, k) {
 async function adPools(st) {
   const bank = [], gens = [];
   for (const c of st.scopes || []) {
-    for (const q of await qa(`SELECT id, subject, chapter, COALESCE(topic,'') AS topic, difficulty FROM questions WHERE subject=? AND chapter=? ${topicIn(c)} AND tpl_id IS NULL AND ${AD_Q_OK}`, c.subject, c.chapter, ...(c.topics || [])))
+    for (const q of await qa(`SELECT id, subject, chapter, COALESCE(topic,'') AS topic, difficulty FROM questions WHERE subject=? AND chapter=? ${topicIn(c)} AND tpl_id IS NULL AND ${AD_Q_OK_SQL()}`, c.subject, c.chapter, ...(c.topics || [])))
       bank.push(Object.assign(q, { level: levelOf(q.difficulty), k: adKey(c.subject, c.chapter, q.topic) }));
     for (const t of await qa(`SELECT * FROM templates WHERE COALESCE(hidden,0)=0 AND lower(subject)=lower(?) AND chapter=? ${topicIn(c)} AND qtype IN ('single','integer','decimal')`, c.subject, c.chapter, ...(c.topics || []))) {
       try { tplOut(t); } catch (e) { continue; }
@@ -3798,7 +3813,7 @@ async function adPools(st) {
 // a version of a generator the student hasn't met: an existing one if there is one, otherwise a new one saved to the bank
 async function adGenQuestion(tp, studentId, ctx) {
   const T = tp, nForms = TPL.formsOf(T.spec).length || 1;
-  const all = await qa(`SELECT id, tpl_vals, COALESCE(tpl_form,0) AS f, CASE WHEN ${AD_Q_OK} THEN 1 ELSE 0 END AS ok FROM questions WHERE tpl_id=?`, tp.id);
+  const all = await qa(`SELECT id, tpl_vals, COALESCE(tpl_form,0) AS f, CASE WHEN ${AD_Q_OK_SQL()} THEN 1 ELSE 0 END AS ok FROM questions WHERE tpl_id=?`, tp.id);
   const seenVals = new Set(all.filter(q => ctx.h.seen.has(q.id) || ctx.used.has(q.id)).map(q => q.tpl_vals));
   const rr = await q1("SELECT seen FROM retries WHERE student_id=? AND tpl_id=?", studentId, tp.id);
   if (rr) try { JSON.parse(rr.seen || "[]").forEach(v => seenVals.add(v)); } catch (e) { /* none */ }
@@ -4253,13 +4268,13 @@ app.get("/api/my/questions", auth, wrap(async req => {
   if (req.user.role !== "student") forbid();
   const ids = String(req.query.ids || "").split(",").map(Number).filter(n => n > 0).slice(0, 60);
   if (!ids.length) return { rows: {} };
-  const qs = await withPassages(await qa(`SELECT id, text, image, options, solution, fmt, qtype, answer, passage_id FROM questions WHERE ${inList("id", ids)} AND COALESCE(hidden,0)=0 AND ${NOT_UPCOMING}`));
+  const qs = await withPassages(await qa(`SELECT id, text, image, options, solution, fmt, qtype, answer, passage_id FROM questions WHERE ${inList("id", ids)} AND COALESCE(hidden,0)=0 AND ${NOT_UPCOMING_SQL()}`));
   return { rows: Object.fromEntries(qs.map(m => [m.id, Object.assign(mergePassage({ text: m.text, image: m.image, options: JSON.parse(m.options || "[]"), fmt: m.fmt, passage: m.passage, solution: m.solution }), { qtype: m.qtype, answer: m.answer })])) };
 }));
 // one question the student got wrong, with its solution (not a question of a test that has not happened yet)
 app.get("/api/my/question/:id", auth, wrap(async req => {
   if (req.user.role !== "student") forbid();
-  const q = await q1(`SELECT id, text, image, options, solution, fmt, qtype, answer, passage_id FROM questions WHERE id=? AND COALESCE(hidden,0)=0 AND ${NOT_UPCOMING}`, Number(req.params.id));
+  const q = await q1(`SELECT id, text, image, options, solution, fmt, qtype, answer, passage_id FROM questions WHERE id=? AND COALESCE(hidden,0)=0 AND ${NOT_UPCOMING_SQL()}`, Number(req.params.id));
   if (!q) throw new HttpError(404, "Not found.");
   const [m] = await withPassages([q]);
   return Object.assign(mergePassage({ text: m.text, image: m.image, options: JSON.parse(m.options || "[]"), fmt: m.fmt, passage: m.passage, solution: m.solution }), { qtype: m.qtype, answer: m.answer });
@@ -4312,7 +4327,7 @@ async function planSimilar(studentId, sources, per, h) {
       continue;
     }
     const ck = `${q.subject}|${q.chapter}`;
-    if (!poolCache.has(ck)) poolCache.set(ck, await qa(`SELECT id, COALESCE(topic,'') AS topic, qtype, difficulty, text, options FROM questions WHERE subject=? AND chapter=? AND tpl_id IS NULL AND passage_id IS NULL AND ${AD_Q_OK}`, q.subject, q.chapter));
+    if (!poolCache.has(ck)) poolCache.set(ck, await qa(`SELECT id, COALESCE(topic,'') AS topic, qtype, difficulty, text, options FROM questions WHERE subject=? AND chapter=? AND tpl_id IS NULL AND passage_id IS NULL AND ${AD_Q_OK_SQL()}`, q.subject, q.chapter));
     const words = DUPES.qWords(q.text, q.options), li = adIdx(lvl);
     const okLevel = c => { const d = li - adIdx(levelOf(c.difficulty)); return d === 0 || d === 1; };
     const fresh = poolCache.get(ck).filter(c => !used.has(c.id) && !h.seen.has(c.id) && !h.rightIds.has(c.id) && SIM_TYPE(c.qtype) === SIM_TYPE(q.qtype));
@@ -4343,7 +4358,7 @@ async function startPlanned(studentId, plan, title) {
 app.post("/api/my/similar", auth, wrap(async req => {
   if (req.user.role !== "student") forbid();
   const qid = Number((req.body || {}).qid), mkey = str((req.body || {}).mkey, 60) || `q${qid}`;
-  const q = qid && await q1(`SELECT id, chapter FROM questions WHERE id=? AND ${NOT_UPCOMING}`, qid);
+  const q = qid && await q1(`SELECT id, chapter FROM questions WHERE id=? AND ${NOT_UPCOMING_SQL()}`, qid);
   if (!q) bad("This question can't be practised.");
   const plan = await planSimilar(req.user.id, [{ qid, mkey }], 3, await adHistory(req.user.id));
   const n = plan.length;
@@ -4384,7 +4399,7 @@ app.post("/api/my/mock", auth, wrap(async req => {
   if (Number(open.n) >= 10) bad("Finish or submit your unfinished tests first (10 are open).");
   const lv = exam === "JEE Main" ? "difficulty IN ('L1','L2','L3')" : "difficulty IN ('L4','L5')";
   const pool = await qa(`SELECT id, subject, chapter, qtype FROM questions WHERE bank='main' AND ${lv} AND year IS NULL AND COALESCE(exam,'')='' AND COALESCE(paper,'')=''
-      AND COALESCE(hidden,0)=0 AND tpl_id IS NULL AND passage_id IS NULL AND answer != '' AND qtype IN ('single','multi','integer','decimal') AND COALESCE(chapter,'') != '' AND ${NOT_UPCOMING}`);
+      AND COALESCE(hidden,0)=0 AND tpl_id IS NULL AND passage_id IS NULL AND answer != '' AND qtype IN ('single','multi','integer','decimal') AND COALESCE(chapter,'') != '' AND ${NOT_UPCOMING_SQL()}`);
   const weightRows = await qa("SELECT subject, chapter, COUNT(*) AS n FROM questions WHERE exam=? AND COALESCE(hidden,0)=0 AND COALESCE(chapter,'') != '' GROUP BY subject, chapter", exam);
   const W = new Map(weightRows.map(r => [`${subjUp(r.subject)}|${r.chapter}`, Number(r.n)]));
   const had = new Set((await qa("SELECT qmap FROM self_tests WHERE student_id=? AND kind='mock' ORDER BY id DESC LIMIT 20", req.user.id)).flatMap(r => Object.values(JSON.parse(r.qmap || "{}")).map(Number)));
@@ -4584,7 +4599,7 @@ app.post("/api/my/retries/practice", auth, wrap(async req => {
     // forms: the one met least comes first, and the one got wrong last time comes after the others
     const rank = f => (Number(r.formSeen && r.formSeen[f]) || 0) + (nForms > 1 && f === r.wrongForm ? 0.5 : 0);
     const pool = (await qa(`SELECT q.id, q.tpl_vals, COALESCE(q.tpl_form,0) AS f FROM questions q WHERE q.tpl_id=? AND COALESCE(q.hidden,0)=0
-                              AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=q.id AND x.published=0)`, t.id))
+                              AND NOT EXISTS (SELECT 1 FROM test_questions tq JOIN tests x ON x.id=tq.test_id WHERE tq.question_id=q.id AND ${heldX()})`, t.id))
       .filter(q => !seen.has(q.tpl_vals) && Number(q.f) < nForms);
     let v = null;
     try { v = TPL.make(T.spec, { avoid: seen, formSeen: r.formSeen, preferNot: r.wrongForm }); } catch (e) { v = null; }
@@ -4909,7 +4924,7 @@ app.get("/api/overview", auth, admin, wrap(async req => {
     batches: await n(`SELECT COUNT(*) AS n FROM batches WHERE ${inList("campus_id", scope)}`),
     students: await n(`SELECT COUNT(*) AS n FROM users WHERE role='student' AND active=1 AND ${inList("campus_id", scope)}`),
     questions: await n("SELECT COUNT(*) AS n FROM questions WHERE tpl_id IS NULL AND COALESCE(hidden,0)=0"),
-    tests: req.user.role === "central" ? await n("SELECT COUNT(*) AS n FROM tests")
+    tests: req.user.role === "central" ? await n("SELECT COUNT(*) AS n FROM tests WHERE COALESCE(paper_only,0)=0")
       : await n(`SELECT COUNT(DISTINCT tb.test_id) AS n FROM test_batches tb JOIN batches b ON b.id=tb.batch_id WHERE ${inList("b.campus_id", scope)}`),
   };
 }));

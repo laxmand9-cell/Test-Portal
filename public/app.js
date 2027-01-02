@@ -1562,7 +1562,8 @@
         h("button", { class: "btn ghost", type: "button", onclick: () => matchTables(() => load(true)) }, "Match tables"),
         h("button", { class: "btn ghost", type: "button", onclick: () => mathCheck(() => load(true)) }, "Maths check"),
         h("button", { class: "btn ghost", type: "button", onclick: () => wordBox(matching, params(), [BANK_TABS.find(b => b[0] === V.bank)[1], V.subject && nice(V.subject), V.chapter && V.chapter !== "__none" ? V.chapter : ""].filter(Boolean).join(" · ")) }, "Download Word"),
-        h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
+        h("a", { class: "btn ghost", href: `#/bank/bulk` }, "Bulk upload"), h("a", { class: "btn", href: "#/papers", title: "Make a question paper from the bank only to print or download, without giving it to any batch" }, "Make a paper to download"),
+        h("a", { class: "btn gold", href: `#/bank/new` }, "Add question"))),
       tabsBox,
       h("div", { class: "card bank-card" }, h("div", { class: "row", style: "align-items:center" }, pyqBox, examSeg, viewSeg, paper), paperHead, subjBox,
         (filterRow.append(chap, topicSel, yr, typ, dif), filterRow), (searchRow.append(q, count, h("span", { class: "shrink" }, size)), searchRow), papersBox, pagerTop, list, pager));
@@ -3270,13 +3271,15 @@ Chapter: Newton's Laws of Motion` });
 
   const SHEETS = [["JM", "JEE Main · full (75)"], ["JM90", "JEE Main 2021-24 · full (90)"], ["JMP", "JEE Main · physics (25)"], ["RJM", "Classic JEE Main (75)"], ["JA", "JEE Advanced · full (51)"], ["JAP", "JEE Advanced · physics (17)"],
     ["NEET", "NEET · full (180)"], ["NEETP", "NEET · physics (45)"], ["R180", "Classic EAPCET (180, options 1–4)"], ["DR30", "Formula drill (30)"]];
-  route(/^\/tests\/(new|\d+)\/edit$|^\/tests\/(new)$/, async (view, a, b) => {
-    const id = a || b, isNew = id === "new";
+  route(/^\/tests\/(new|\d+)\/edit$|^\/tests\/(new)$|^\/papers\/(new)$/, async (view, a, b, c) => {
+    const id = a || b || c, isNew = id === "new";
     await structure(true);
-    const fromPaper = isNew ? pendingPaper : null; pendingPaper = null;
-    const t = isNew ? { code: "", name: fromPaper ? fromPaper.title : "", test_date: new Date().toISOString().slice(0, 10), sheet: fromPaper ? fromPaper.sheet : "JM", batch_ids: [] } : await GET(`/api/tests/${id}`);
-    const code = h("input", { id: "t-code", value: t.code, maxlength: 16, class: "mono", placeholder: "e.g. WT12" });
-    const name = h("input", { id: "t-name", value: t.name, maxlength: 100, placeholder: "e.g. Weekly Test 12" });
+    const fromPaper = isNew && !c ? pendingPaper : null; pendingPaper = null;
+    const t = isNew ? { code: "", name: fromPaper ? fromPaper.title : "", test_date: new Date().toISOString().slice(0, 10), sheet: fromPaper ? fromPaper.sheet : "JM", batch_ids: [], paper_only: c ? 1 : 0 } : await GET(`/api/tests/${id}`);
+    // a paper only to download: no batch, no online settings; questions, answer key and printing work as for a test
+    const paperOnly = !!t.paper_only;
+    const code = h("input", { id: "t-code", value: t.code, maxlength: 16, class: "mono", placeholder: paperOnly ? "Empty: the portal gives one" : "e.g. WT12" });
+    const name = h("input", { id: "t-name", value: t.name, maxlength: 100, placeholder: paperOnly ? "e.g. Physics chapter test: Current Electricity" : "e.g. Weekly Test 12" });
     const date = h("input", { id: "t-date", type: "date", value: t.test_date });
     const isCustom = String(t.sheet).startsWith("C~");
     const advLabel = k => { const L = O.PRESETS[k], n = O.totalQ(L), m = L.sections.reduce((a, x) => a + x.count * x.marks.correct, 0);
@@ -3365,7 +3368,9 @@ Chapter: Newton's Laws of Motion` });
     sheet.addEventListener("change", () => { if (!t.duration) dur.value = DEF_MIN[sheet.value] || 180; });
     mode.onchange = syncMode; syncMode();
     const err = h("p", { class: "err small" });
-    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: isNew ? "#/tests" : `#/tests/${id}` }, "‹ Back"), h("h1", {}, isNew ? (fromPaper ? "New test from a past paper" : "New test") : "Edit test"))),
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: isNew ? (paperOnly ? "#/papers" : "#/tests") : `#/tests/${id}` }, "‹ Back"),
+        h("h1", {}, paperOnly ? (isNew ? "New paper to download" : "Edit paper") : isNew ? (fromPaper ? "New test from a past paper" : "New test") : "Edit test"),
+        paperOnly ? h("p", { class: "sub" }, "A question paper only to print or download as PDF or Word, with its answer key and solutions. It is not given to any batch and students don't see it.") : null)),
       fromPaper ? h("div", { class: "card yp-note" }, h("b", {}, fromPaper.title), ` · ${fromPaper.n} questions go in, in the paper's order, with the answer key. The paper pattern is set to match; keep it as it is.`) : null,
       h("form", { class: "card", onsubmit: async e => {
         e.preventDefault(); err.textContent = "";
@@ -3374,18 +3379,18 @@ Chapter: Newton's Laws of Motion` });
           if (csum.classList.contains("bad")) { err.textContent = "Fix the custom pattern first: " + csum.textContent; return; }
           sheetId = customLayout().id;
         }
-        const body = { code: code.value, name: name.value, test_date: date.value, sheet: sheetId, batch_ids: [...chosen],
-          mode: mode.value, duration: +dur.value, max_exits: +exitsSel.value, opens_at: opens.value ? new Date(opens.value).getTime() : null, closes_at: closes.value ? new Date(closes.value).getTime() : null };
+        const body = { code: code.value, name: name.value, test_date: date.value, sheet: sheetId, batch_ids: paperOnly ? [] : [...chosen], paper_only: paperOnly ? 1 : 0,
+          mode: paperOnly ? "omr" : mode.value, duration: +dur.value, max_exits: +exitsSel.value, opens_at: opens.value ? new Date(opens.value).getTime() : null, closes_at: closes.value ? new Date(closes.value).getTime() : null };
         try { const r = isNew ? await POST("/api/tests", body) : await PUT(`/api/tests/${id}`, body);
           if (isNew && fromPaper) { try { const f = await PUT(`/api/tests/${r.id}/past-paper`, { paper: fromPaper.key }); toast(`${f.linked} questions of ${fromPaper.title} put in`); } catch (x) { toast(`Test made, but the paper's questions couldn't be put in: ${x.message}`); } }
           location.hash = isNew ? `#/tests/${r.id}/questions` : `#/tests/${id}`; }
         catch (x) { err.textContent = x.message; }
-      } }, h("div", { class: "row" }, field("Test code", code, "Short, printed in the QR of every sheet"), field("Test name", name), field("Date", date)),
-        field("Paper pattern", sheet, "Sets the sections, question types and marking scheme (also the OMR sheet design)."), patInfo, customBox,
-        field("How students write it", mode), cbtBox,
-        h("div", { class: "row" }, h("h3", { class: "shrink" }, "Batches writing this test"), levelFilter), checks, err,
-        h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, isNew ? "Create test" : "Save"),
-          !isNew ? h("button", { class: "btn danger", type: "button", onclick: () => confirmBox("Delete this test and all its results?", "Delete", async () => { await DEL(`/api/tests/${id}`); location.hash = "#/tests"; }) }, "Delete test") : null)));
+      } }, h("div", { class: "row" }, field(paperOnly ? "Paper code" : "Test code", code, paperOnly ? "Short, printed at the top of the paper" : "Short, printed in the QR of every sheet"), field(paperOnly ? "Paper name" : "Test name", name), field("Date", date, paperOnly ? "Printed on the paper" : undefined)),
+        field("Paper pattern", sheet, paperOnly ? "Sets the sections, question types and marking scheme printed on the paper." : "Sets the sections, question types and marking scheme (also the OMR sheet design)."), patInfo, customBox,
+        paperOnly ? null : field("How students write it", mode), paperOnly ? null : cbtBox,
+        paperOnly ? null : h("div", { class: "row" }, h("h3", { class: "shrink" }, "Batches writing this test"), levelFilter), paperOnly ? null : checks, err,
+        h("div", { class: "row" }, h("button", { class: "btn", type: "submit" }, isNew ? (paperOnly ? "Make paper and pick questions" : "Create test") : "Save"),
+          !isNew ? h("button", { class: "btn danger", type: "button", onclick: () => confirmBox(paperOnly ? "Delete this paper? The questions stay in the bank." : "Delete this test and all its results?", "Delete", async () => { await DEL(`/api/tests/${id}`); location.hash = paperOnly ? "#/papers" : "#/tests"; }) }, paperOnly ? "Delete paper" : "Delete test") : null)));
   }, ["central"]);
 
   route(/^\/tests\/(\d+)\/import$/, async (view, id) => {
@@ -3403,6 +3408,7 @@ Chapter: Newton's Laws of Motion` });
     const t = await GET(`/api/tests/${id}`);
     const layout = O.getLayout(t.sheet);
     const central = state.me.role === "central";
+    if (t.paper_only) return paperPage(view, t, layout, tab === "key" ? "key" : "questions");
     const tabs = [["results", "Results"], ["analysis", "Analysis"], ["discuss", "Paper discussion"], ["sheets", "Print sheets"], ["scans", "Upload scans"], ...(central ? [["questions", "Questions"], ["key", "Answer key"]] : [])];
     const body = h("div", { style: "display:grid;gap:16px" });
     show(view, 
@@ -3421,6 +3427,40 @@ Chapter: Newton's Laws of Motion` });
     if (t.mode && t.mode !== "omr") body.append(await attemptsCard(t));
     return resultsTab(body, t, layout);
   }, ["central", "zone", "campus"]);
+  // a paper only to download: its questions and answer key, and the print page (PDF or Word, with answer key and solutions)
+  async function paperPage(view, t, layout, tab) {
+    const body = h("div", { style: "display:grid;gap:16px" });
+    show(view,
+      h("div", { class: "head" }, h("div", {}, h("a", { href: "#/papers" }, "‹ Papers to download"), h("h1", {}, t.name),
+        h("p", { class: "sub" }, [t.code, fmtDate(t.test_date), t.sheet_title, `${t.questions} questions`].filter(Boolean).join(" · "))),
+        h("div", { class: "row" }, h("span", { class: "pill navy" }, "Only to download · no batch"),
+          h("a", { class: "btn gold small", href: `#/print/${t.id}` }, "Download paper"),
+          h("a", { class: "btn ghost small", href: `#/tests/${t.id}/edit` }, "Edit"))),
+      h("div", { class: "tabs" }, [["questions", "Questions"], ["key", "Answer key"]].map(([k, v]) => h("a", { href: `#/tests/${t.id}/${k}`, class: k === tab ? "on" : "" }, v))), body);
+    return tab === "key" ? keyTab(body, t, layout) : questionsTab(body, t, layout);
+  }
+  // the list of papers made only to download
+  route(/^\/papers$/, async view => {
+    const rows = await GET("/api/tests?papers=1");
+    const q = h("input", { type: "search", placeholder: "Search name or code", "aria-label": "Search papers" });
+    const box = h("div");
+    const draw = () => {
+      const w = q.value.trim().toLowerCase(), list = rows.filter(t => !w || `${t.name} ${t.code}`.toLowerCase().includes(w));
+      show(box, !rows.length ? h("p", { class: "empty" }, "No papers yet. Make one with New paper: choose the pattern, pick or generate the questions from the bank, then download it.")
+        : !list.length ? h("p", { class: "empty" }, "No papers match.")
+        : h("div", { class: "tablebox" }, h("table", {}, h("thead", {}, h("tr", {}, ["Date", "Code", "Paper", "Pattern", "Questions", ""].map(x => h("th", {}, x)))),
+          h("tbody", {}, list.map(t => h("tr", { tabindex: 0, onclick: () => (location.hash = `#/tests/${t.id}/questions`), onkeydown: e => e.key === "Enter" && (location.hash = `#/tests/${t.id}/questions`) },
+            h("td", {}, fmtDate(t.test_date)), h("td", { class: "mono" }, t.code), h("td", { class: "wrap" }, t.name), h("td", { class: "wrap small" }, t.sheet_title),
+            h("td", {}, h("span", { class: "pill " + (t.linked_count >= t.questions ? "ok" : "warn") }, `${t.linked_count} of ${t.questions} picked`)),
+            h("td", { onclick: e => e.stopPropagation() }, t.linked_count ? h("a", { class: "btn ghost small", href: `#/print/${t.id}` }, "Download") : null)))))));
+    };
+    q.oninput = draw;
+    show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Papers to download"),
+        h("p", { class: "sub" }, "Question papers made from the bank only to print or download as PDF or Word, with the answer key and solutions. They are not given to any batch, and students don't see them.")),
+        h("a", { class: "btn gold", href: "#/papers/new" }, "New paper")),
+      h("div", { class: "card" }, h("div", { class: "ec-bar" }, q, h("span", { class: "small muted" }, `${rows.length} paper${rows.length === 1 ? "" : "s"}`)), box));
+    draw();
+  }, ["central"]);
   async function attemptsCard(t) {
     const list = await GET(`/api/tests/${t.id}/attempts`);
     const when = ms => (ms ? new Date(ms).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "");
@@ -3460,7 +3500,7 @@ Chapter: Newton's Laws of Motion` });
         const key = {}; for (const q in inputs) if (inputs[q].value.trim()) key[q] = inputs[q].value.trim();
         try { const r = await PUT(`/api/tests/${t.id}/key`, { key }); msg.textContent = `Saved · ${r.count} of ${idx.length} answers`; toast("Answer key saved"); } catch (x) { toast(x.message); }
       } }, "Save answer key"), msg)),
-      h("div", { class: "card" }, h("h2", {}, "Publish"), h("p", { class: "small" }, "Students see their marks, ranks and question-wise review only after you publish. You can keep reading more sheets after publishing; new results appear straight away."), h("div", {}, pub)),
+      t.paper_only ? null : h("div", { class: "card" }, h("h2", {}, "Publish"), h("p", { class: "small" }, "Students see their marks, ranks and question-wise review only after you publish. You can keep reading more sheets after publishing; new results appear straight away."), h("div", {}, pub)),
       h("div", { class: "card" }, h("p", { class: "small", style: "margin:0" }, `${t.linked.length} of ${idx.length} questions are picked from the question bank; their answers are filled in above automatically. `,
         h("a", { href: `#/tests/${t.id}/questions` }, "Pick questions"))));
   }
@@ -3968,7 +4008,7 @@ function drawPrint(view, papers, S, back) {
   }
   route(/^\/print\/(\d+)$/, async (view, id) => {
     const P = await GET(`/api/tests/${id}/paper`);
-    drawPrint(view, [P], P.settings, [`#/tests/${id}`, "Back to test"]);
+    drawPrint(view, [P], P.settings, P.test && P.test.paper_only ? [`#/tests/${id}/questions`, "Back to paper"] : [`#/tests/${id}`, "Back to test"]);
   }, ["central", "zone", "campus"]);
 
   // ================================================================ material & DPP: print-ready DPPs, revision DPPs and past-year booklets
@@ -4886,11 +4926,12 @@ function drawPrint(view, papers, S, back) {
     const used = () => Object.values(links);
     function draw() {
       const n = Object.keys(links).length;
-      show(summary, h("div", { class: "head" }, h("div", {}, h("h2", {}, "Questions for this test"),
-        h("p", { class: "small muted", style: "margin:0" }, "Pick questions for each section from the question bank. Their answers go into the answer key automatically, and students see each question with its solution in their results.")),
+      show(summary, h("div", { class: "head" }, h("div", {}, h("h2", {}, t.paper_only ? "Questions for this paper" : "Questions for this test"),
+        h("p", { class: "small muted", style: "margin:0" }, t.paper_only ? "Pick questions for each section from the question bank, or generate the whole paper. Their answers go into the answer key automatically. Then download the paper with its answer key and solutions."
+          : "Pick questions for each section from the question bank. Their answers go into the answer key automatically, and students see each question with its solution in their results.")),
         h("div", { class: "row" }, h("span", { class: "pill " + (n === idx.length ? "ok" : "warn") }, `${n} of ${idx.length} picked`),
           h("a", { class: "btn gold small", href: `#/tests/${t.id}/generate` }, "Generate paper"),
-          h("a", { class: "btn ghost small", href: `#/tests/${t.id}/import` }, "Import paper from PDF"), n ? h("a", { class: "btn ghost small", href: `#/print/${t.id}` }, "Print paper") : null)),
+          h("a", { class: "btn ghost small", href: `#/tests/${t.id}/import` }, "Import paper from PDF"), n ? h("a", { class: (t.paper_only ? "btn gold small" : "btn ghost small"), href: `#/print/${t.id}` }, t.paper_only ? "Download paper" : "Print paper") : null)),
         !n ? h("div", { class: "ap-hint" }, h("div", {}, h("b", {}, "Make this paper in one go"), h("p", { class: "small", style: "margin:2px 0 0" }, "Choose chapters or subtopics for each subject and how many questions of each level (1 to 5). The portal picks from the bank and makes fresh generator versions, and you check every question before saving.")),
           h("a", { class: "btn gold", href: `#/tests/${t.id}/generate` }, "Generate paper")) : null,
         t.mode && t.mode !== "omr" && n < idx.length ? h("p", { class: "err small", style: "margin:0" }, "This is an online test: students can start it only after every question number has a question.") : null);

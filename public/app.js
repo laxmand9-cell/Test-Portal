@@ -2627,15 +2627,15 @@
           const q = p(); q.set("full", "1"); q.set("limit", "50");
           const r = await GET("/api/questions?" + q);
           const rows = r.rows.slice().sort((a, b) => (b.year || 0) - (a.year || 0));
-          show(body, ...rows.map((x, k) => questionCard(x, k + 1, [], y => [h("span", { class: "pill navy" }, [y.exam === "JEE Advanced" ? "Adv" : "Main", y.year, y.paper, y.pqno ? `Q${y.pqno}` : ""].filter(Boolean).join(" ")), h("a", { class: "btn ghost small", href: `#/bank/${y.id}` }, "Edit")])));
+          show(body, ...rows.map((x, k) => questionCard(x, k + 1, [], y => [h("a", { class: "btn ghost small", href: `#/bank/${y.id}` }, "Edit")])));
           if (r.matching > rows.length) body.append(h("p", { class: "small muted" }, `Showing the latest ${rows.length} of ${r.matching}.`));
           renderMath(body);
         } catch (x) { show(body, h("p", { class: "err small" }, x.message)); }
       };
       return h("div", { class: "card rep-row", style: "padding:12px 14px;margin:0 0 10px" },
-        h("div", { class: "row", style: "align-items:baseline;gap:10px;flex-wrap:wrap" },
-          h("b", { style: "min-width:2em" }, `${rank}.`), h("b", { style: "flex:1 1 260px" }, t.concept),
-          h("span", { class: "pill navy" }, `${t.n} PYQ${t.n === 1 ? "" : "s"}`)),
+        h("div", { style: "display:flex;align-items:baseline;gap:10px;text-align:left" },
+          h("b", { style: "flex:none;min-width:2em" }, `${rank}.`), h("b", { style: "flex:1 1 auto;text-align:left" }, t.concept),
+          h("span", { class: "pill navy", style: "flex:none;width:auto" }, `${t.n} PYQ${t.n === 1 ? "" : "s"}`)),
         h("div", { style: `height:6px;border-radius:3px;background:var(--gold, #c9a227);width:${Math.max(4, Math.round((100 * t.n) / max))}%;margin:6px 0` }),
         h("p", { class: "small", style: "margin:0" }, [!repView.chapter ? t.chapter : "", `asked in ${t.nyears} year${t.nyears === 1 ? "" : "s"} (${t.first === t.last ? t.first : `${t.first} to ${t.last}`})`,
           `${t.recent} since ${recentFrom}`, t.adv && t.main ? `Main ${t.main}, Advanced ${t.adv}` : t.adv ? "JEE Advanced" : "JEE Main"].filter(Boolean).join(" · ")),

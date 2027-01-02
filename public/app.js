@@ -734,9 +734,13 @@
       e.preventDefault(); err.textContent = "";
       try { await POST("/api/login", { username: u.value, password: p.value }); state.me = await GET("/api/me"); state.s = null; location.hash = state.me.role === "student" ? "#/my" : "#/"; }
       catch (x) { err.textContent = x.message; }
-    } }, brandBox, h("p", { class: "sub", style: "text-align:center;margin:0" }, "Log in with the username and password your institute gave you."),
+    } }, brandBox, h("div", { class: "login-subj", "aria-hidden": "true" },
+        h("span", { class: "p" }, h("img", { src: "art/atom.svg", alt: "" }), "Physics"), h("span", { class: "c" }, h("img", { src: "art/flask.svg", alt: "" }), "Chemistry"),
+        h("span", { class: "m" }, h("img", { src: "art/pi.svg", alt: "" }), "Maths")),
+      h("p", { class: "sub", style: "text-align:center;margin:0" }, "Log in with the username and password your institute gave you."),
       field("Username / Roll number", u), h("label", { class: "f" }, "Password", h("div", { class: "pw" }, p, eye)), err, h("button", { class: "btn login-btn", type: "submit" }, "LOGIN"));
-    show(view, form);
+    const art = h("div", { class: "login-art", "aria-hidden": "true" }, ["atom", "pi", "wave", "flask"].map((n, i) => h("img", { src: `art/${n}.svg`, alt: "", class: `a${i + 1}` })));
+    show(view, art, form);
     if (window.__previewAccounts) {
       form.append(h("div", { style: "border-top:1px solid var(--line);padding-top:12px;display:grid;gap:8px" },
         h("h3", {}, "Preview accounts"), h("p", { class: "small muted", style: "margin:0" }, "This preview runs inside your browser with demo data. Pick a role to fill in its login."),

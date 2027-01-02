@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320" viewBox="0 0 320 320" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- atom -->
+  <g transform="translate(48 50)"><ellipse rx="24" ry="9"/><ellipse rx="24" ry="9" transform="rotate(60)"/><ellipse rx="24" ry="9" transform="rotate(-60)"/><circle r="3" fill="#fff"/></g>
+  <!-- pi -->
+  <text x="150" y="62" font-family="Georgia, serif" font-size="34" fill="#fff" stroke="none">π</text>
+  <!-- sine wave with axes -->
+  <g transform="translate(212 30)"><path d="M0 30h84M4 4v52"/><path d="M4 30c10-26 20-26 30 0s20 26 30 0 14-20 18-14"/></g>
+  <!-- flask -->
+  <g transform="translate(36 128)"><path d="M14 0h16M18 0v20L2 50a4 4 0 0 0 4 6h32a4 4 0 0 0 4-6L26 20V0"/><path d="M8 40h28"/><circle cx="18" cy="48" r="2"/><circle cx="27" cy="45" r="1.5"/></g>
+  <!-- integral -->
+  <text x="120" y="160" font-family="Georgia, serif" font-size="40" font-style="italic" fill="#fff" stroke="none">∫</text>
+  <text x="142" y="160" font-family="Georgia, serif" font-size="16" font-style="italic" fill="#fff" stroke="none">dx</text>
+  <!-- right triangle with theta -->
+  <g transform="translate(210 112)"><path d="M0 56h70V8z"/><path d="M60 56v-10h10"/><path d="M18 56a18 18 0 0 0-3-10"/><text x="22" y="52" font-family="Georgia, serif" font-size="13" font-style="italic" fill="#fff" stroke="none">θ</text></g>
+  <!-- benzene ring -->
+  <g transform="translate(60 240)"><path d="M0-26l22.5 13v26L0 26l-22.5-13v-26z"/><circle r="12"/></g>
+  <!-- E = mc^2 -->
+  <text x="118" y="252" font-family="Georgia, serif" font-size="20" font-style="italic" fill="#fff" stroke="none">E = mc²</text>
+  <!-- sigma, root -->
+  <text x="236" y="236" font-family="Georgia, serif" font-size="32" fill="#fff" stroke="none">Σ</text>
+  <text x="262" y="286" font-family="Georgia, serif" font-size="22" fill="#fff" stroke="none">√x</text>
+  <!-- lens with rays -->
+  <g transform="translate(150 290)"><path d="M0-18c6 6 6 30 0 36M0-18c-6 6-6 30 0 36"/><path d="M-40-8H0l30 16M-40 8H0l30-16"/></g>
+  <!-- pendulum -->
+  <g transform="translate(290 150)"><path d="M-14 0h28M0 0l-12 40"/><circle cx="-13" cy="45" r="6"/></g>
+</svg>

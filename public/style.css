@@ -340,27 +340,42 @@ body.print-mode .view { max-width: 900px; }
 .pp-body .rich img.qf, .pp-body img.pp-img { width: auto !important; max-width: min(100%, 70mm) !important; max-height: 38mm; object-fit: contain; }
 .pp-out.cols1 .pp-body .rich img.qf { max-width: min(100%, 85mm) !important; max-height: 45mm; }
 
-/* ================= login page: green, like the institute's student portal ================= */
-body.login-mode { background: linear-gradient(135deg, #cbe94d 0%, #b5cf45 45%, #98ae3a 100%) fixed; min-height: 100vh; color-scheme: light; }
-body.login-mode .view { min-height: 100vh; align-content: center; padding-top: 24px; }
-body.login-mode .login { --navy: #6f8f14; --gold: #b8d347; --fg: #1d2410; --muted: #5b6450; --line: #d5dcc4; --sunk: #fff; --surface: #fff;
-  background: #fff; color: #1d2410; border: 0; border-radius: 4px; box-shadow: 0 6px 24px rgba(40, 55, 0, .25); padding: 28px 26px 26px; gap: 16px; margin: 0 auto; }
-body.login-mode .login .sub { color: #5b6450; }
+/* ================= login page: night-sky navy with science and maths doodles, and a few stickers ================= */
+body.login-mode { background: url("art/doodles.svg") 0 0 / 320px repeat, radial-gradient(1200px 700px at 15% 0%, #2c4f9a 0%, transparent 60%), radial-gradient(900px 600px at 100% 100%, #4c2f8f 0%, transparent 60%), linear-gradient(160deg, #0e1f47 0%, #132a55 45%, #241a55 100%);
+  background-attachment: fixed; min-height: 100vh; color-scheme: light; }
+body.login-mode::after { content: ""; position: fixed; inset: 0; pointer-events: none; background: linear-gradient(160deg, rgba(14,31,71,.88), rgba(19,42,85,.86) 45%, rgba(36,26,85,.9)); z-index: -1; }
+body.login-mode .view { min-height: 100vh; align-content: center; padding-top: 24px; position: relative; z-index: 1; }
+.login-art { position: fixed; inset: 0; pointer-events: none; z-index: 0; overflow: hidden; }
+.login-art img { position: absolute; width: clamp(64px, 11vw, 120px); height: auto; filter: drop-shadow(0 8px 18px rgba(0, 0, 0, .35)); animation: lg-float 7s ease-in-out infinite; }
+.login-art .a1 { left: 6%; top: 9%; transform: rotate(-10deg); }
+.login-art .a2 { right: 7%; top: 13%; transform: rotate(12deg); animation-delay: -2s; }
+.login-art .a3 { left: 9%; bottom: 10%; transform: rotate(8deg); animation-delay: -4s; }
+.login-art .a4 { right: 6%; bottom: 8%; transform: rotate(-8deg); animation-delay: -1s; }
+@keyframes lg-float { 50% { translate: 0 -10px; } }
+@media (prefers-reduced-motion: reduce) { .login-art img { animation: none; } }
+@media (max-width: 600px) { .login-art .a1 { left: 3%; top: 3%; } .login-art .a2 { right: 3%; top: 3%; } .login-art .a3 { left: 3%; bottom: 2%; } .login-art .a4 { right: 3%; bottom: 2%; } .login-art img { width: 58px; } }
+body.login-mode .login { --navy: #132a55; --gold: #c99a2e; --fg: #14213d; --muted: #5a6478; --line: #dfe4ee; --sunk: #fff; --surface: #fff;
+  position: relative; background: #fff; color: #14213d; border: 0; border-radius: 20px; box-shadow: 0 18px 50px rgba(5, 10, 35, .45); padding: 28px 26px 26px; gap: 16px; margin: 0 auto; }
+body.login-mode .login .sub { color: #5a6478; }
 .login-brand { display: grid; justify-items: center; gap: 4px; text-align: center; padding-bottom: 4px; }
 .login-brand img { max-width: 260px; max-height: 80px; object-fit: contain; }
-.login-brand h1 { color: #4f6a0a; }
-.login-org { font-weight: 800; font-size: 18px; color: #2d3a0a; }
-body.login-mode .login input { background: #fff; border: 0; border-bottom: 1.5px solid #c9d1b5; border-radius: 0; padding: 9px 2px; font-size: 16px; color: #1d2410; }
-body.login-mode .login input:focus { outline: none; border-bottom-color: #8fb31c; }
-body.login-mode .login label.f { color: #5b6450; font-weight: 600; }
+.login-brand h1 { color: #132a55; }
+.login-org { font-weight: 800; font-size: 18px; color: #132a55; }
+.login-subj { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; margin: -4px 0 2px; }
+.login-subj span { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; padding: 4px 10px 4px 5px; border-radius: 999px; }
+.login-subj img { width: 22px; height: 22px; }
+.login-subj .p { background: #e0f2fe; color: #1d4ed8; } .login-subj .c { background: #fce7f3; color: #be185d; } .login-subj .m { background: #fef3c7; color: #92400e; }
+body.login-mode .login input { background: #fff; border: 0; border-bottom: 1.5px solid #cfd6e4; border-radius: 0; padding: 9px 2px; font-size: 16px; color: #14213d; }
+body.login-mode .login input:focus { outline: none; border-bottom-color: #c99a2e; }
+body.login-mode .login label.f { color: #5a6478; font-weight: 600; }
 .pw { position: relative; } .pw input { padding-right: 36px !important; }
-.eye { position: absolute; right: 0; top: 50%; transform: translateY(-50%); width: 34px; height: 34px; border: 0; background: none; cursor: pointer; color: #9aa38c; display: grid; place-items: center; padding: 0; }
-.eye.on { color: #6f8f14; }
-.login-btn { width: 100%; border-radius: 999px !important; background: #b8d347 !important; color: #fff !important; font-size: 17px !important; letter-spacing: .03em; padding: 11px !important;
-  box-shadow: 0 3px 8px rgba(80, 100, 0, .35); text-shadow: 0 1px 1px rgba(60, 80, 0, .35); }
-.login-btn:hover { background: #a9c63a !important; }
+.eye { position: absolute; right: 0; top: 50%; transform: translateY(-50%); width: 34px; height: 34px; border: 0; background: none; cursor: pointer; color: #98a2b6; display: grid; place-items: center; padding: 0; }
+.eye.on { color: #132a55; }
+.login-btn { width: 100%; border-radius: 999px !important; background: linear-gradient(135deg, #d9ab3c, #c0901f) !important; color: #fff !important; font-size: 17px !important; letter-spacing: .04em; padding: 11px !important;
+  box-shadow: 0 6px 16px rgba(160, 115, 20, .4); text-shadow: 0 1px 1px rgba(90, 60, 0, .35); }
+.login-btn:hover { filter: brightness(1.05); }
 body.login-mode .login .err { color: #b3261e; }
-body.login-mode .card.login + .card { background: #fff; color: #1d2410; }
+body.login-mode .card.login + .card { background: #fff; color: #14213d; }
 
 .dup-group { display: grid; gap: 8px; border: 2px solid var(--line); border-radius: var(--r); padding: 10px; }
 .dup-group h3 { margin: 0; }

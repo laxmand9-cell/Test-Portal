@@ -3144,6 +3144,13 @@ async function mtModule(b, user) {
     JSON.stringify({ ...o, subject, chapter, topics, ex, pyq_exams: exams, pyq_max: pyqMax, sec_names: names, sec_types: types }), JSON.stringify(items), user.id, now, now);
   return { id, title, code, count: items.length, notes };
 }
+// a DPP sent to its batches' students: who has answered it online (the admin's own campuses only)
+async function mtOnline(user, m) {
+  const scope = await campusScope(user);
+  const rows = await qa(`SELECT u.name, u.username, u.roll, b.name AS batch, a.score, a.max, a.n_right, a.n_wrong, a.submitted_at FROM dpp_attempts a JOIN users u ON u.id=a.student_id
+      LEFT JOIN batches b ON b.id=u.batch_id WHERE a.material_id=? AND a.submitted_at IS NOT NULL AND ${inList("u.campus_id", scope)} ORDER BY a.score DESC, u.roll`, m.id);
+  return { from: m.for_date || "", done: rows.map(r => ({ name: r.name || r.username, roll: r.roll, batch: r.batch || "", score: r.score, max: r.max, right: r.n_right, wrong: r.n_wrong, at: r.submitted_at })) };
+}
 const mtRow = async id => (await q1("SELECT * FROM materials WHERE id=?", id)) || bad("This sheet was removed.");
 const mtParse = m => { let o = {}, items = []; try { o = JSON.parse(m.opts || "{}"); } catch (e) { /* none */ } try { items = JSON.parse(m.items || "[]"); } catch (e) { /* none */ } return { o, items }; };
 const mtSecNames = (m, o) => (m.kind === "pyq" || m.kind === "module" ? o.sec_names || [] : (o.secs || []).map(k => (MT_SECS[k] || {}).name || k));
@@ -3208,6 +3215,7 @@ app.get("/api/materials/:id", auth, admin, wrap(async req => {
   delete m.items;
   return { ...m, opts: o, plan: plan ? plan.code : "", sections: mtSecNames(m, o),
     items: items.map((it, i) => ({ i, k: it.k, id: it.id || null, tpl: it.tpl || null, title: it.title || "", si: it.si, lv: it.lv, sc: it.sc, p: it.p ? 1 : 0, q: qs[i] })),
+    online: ["dpp", "revision"].includes(m.kind) && m.plan_key ? await mtOnline(req.user, m) : null,
     theory: m.kind === "module" && o.chapter ? !!(await q1("SELECT 1 AS x FROM chapter_theory WHERE subject=? AND chapter=?", String(o.subject || "").toLowerCase(), o.chapter)) : null,
     can_edit: req.user.role === "central" };
 }));
@@ -4652,6 +4660,109 @@ app.put("/api/plan-progress", auth, admin, wrap(async req => {
     if (!PLAN.isDate(b.done_on)) bad("Give the date it was finished.");
     await run("INSERT INTO plan_progress (batch_id, subject, chapter, done_on, marked_by) VALUES (?,?,?,?,?)", batch.id, subject, chapter, b.done_on, req.user.id);
   }
+  return { ok: true };
+}));
+
+// ------------------------------------------------------------------ the student's planner: their batch's Year plan, the DPPs sent to it, upcoming tests
+// A DPP or revision DPP made for a Year plan goes to every student of that plan's batches by itself, from its date on (no date: at once).
+async function myPlanKey(user) {
+  const b = user.batch_id ? await q1("SELECT b.id, b.name, b.type_id, c.name AS campus FROM batches b JOIN campuses c ON c.id=b.campus_id WHERE b.id=?", user.batch_id) : null;
+  return b ? { batch: b, key: b.type_id ? "t" + b.type_id : "b" + b.id } : { batch: null, key: "" };
+}
+const DPP_SEEN = "kind IN ('dpp','revision')";
+async function myDpps(user, key) {
+  if (!key) return [];
+  const today = todayIST();
+  const rows = await qa(`SELECT id, kind, title, code, subject, for_date, minutes, topics, items, created_at FROM materials WHERE plan_key=? AND ${DPP_SEEN} AND (for_date='' OR for_date<=?)`, key, today);
+  const att = new Map((await qa("SELECT material_id, started_at, submitted_at, score, max FROM dpp_attempts WHERE student_id=?", user.id)).map(a => [Number(a.material_id), a]));
+  const day = r => r.for_date || new Date(Number(r.created_at || 0) + 5.5 * 3600e3).toISOString().slice(0, 10);
+  rows.sort((a, b) => day(b).localeCompare(day(a)) || b.id - a.id);
+  return rows.slice(0, 400).map(r => { let n = 0; try { n = JSON.parse(r.items || "[]").length; } catch (e) { /* 0 */ }
+    const a = att.get(Number(r.id));
+    return { id: r.id, kind: r.kind, title: r.title, code: r.code, subject: r.subject, for_date: r.for_date, day: day(r), minutes: r.minutes, topics: r.topics, count: n,
+      status: a && a.submitted_at ? "done" : a ? "started" : "new", score: a && a.submitted_at ? a.score : null, max: a && a.submitted_at ? a.max : null }; });
+}
+app.get("/api/my/planner", auth, wrap(async req => {
+  if (req.user.role !== "student") forbid();
+  const today = todayIST(), { batch, key } = await myPlanKey(req.user);
+  let plan = null;
+  if (key) { const row = await q1("SELECT data FROM year_plans WHERE scope=?", key); if (row) { try { plan = JSON.parse(row.data); } catch (e) { plan = null; } } }
+  let days = {}, holidays = [];
+  if (plan) {
+    // what is taught each day (a chapter's own day list from the Year plan page where there is one)
+    const dm = PLAN.dayMap(plan, await getSyllabus()); days = dm.days; holidays = dm.holidays;
+    const done = {};
+    if (batch) for (const r of await qa("SELECT subject, chapter, done_on FROM plan_progress WHERE batch_id=?", batch.id)) done[r.subject + "|" + r.chapter] = r.done_on;
+    plan.chapters = (plan.chapters || []).map(c => ({ s: c.s, c: c.c, from: c.from, to: c.to, done_on: done[c.s + "|" + c.c] || null }));
+    delete plan.note;
+  }
+  // the institute's tests for this batch, from today on, with the chapters their questions come from
+  const tests = batch ? await qa(`SELECT t.id, t.code, t.name, t.test_date, COALESCE(t.mode,'omr') AS mode, t.opens_at, t.closes_at, t.duration FROM tests t JOIN test_batches tb ON tb.test_id=t.id
+      WHERE tb.batch_id=? AND COALESCE(t.test_date,'')>=? ORDER BY t.test_date, t.id LIMIT 60`, batch.id, today) : [];
+  for (const t of tests) t.chapters = (await qa("SELECT DISTINCT q.subject, q.chapter FROM test_questions tq JOIN questions q ON q.id=tq.question_id WHERE tq.test_id=? AND COALESCE(q.chapter,'')<>'' ORDER BY q.subject, q.chapter", t.id)).map(r => [r.subject, r.chapter]);
+  return { today, batch: batch ? { name: batch.name, campus: batch.campus } : null, plan, days, holidays, tests, dpps: await myDpps(req.user, key) };
+}));
+// a DPP's marking, question by question: +4 right; a wrong single or one-or-more-correct answer −1; numerical answers lose nothing
+const dppLetters = v => [...new Set(String(v || "").toUpperCase().replace(/[^A-D]/g, ""))].sort().join("");
+function dppMark(q, a) {
+  const v = String(a == null ? "" : a).trim().toUpperCase();
+  if (!v) return "blank";
+  const key = String(q.answer == null ? "" : q.answer).trim().toUpperCase();
+  if (!key) return "blank";
+  if (q.qtype === "single") return dppLetters(v).slice(0, 1) === dppLetters(key).slice(0, 1) ? "correct" : "wrong";
+  if (q.qtype === "multi") return dppLetters(v) === dppLetters(key) ? "correct" : "wrong";
+  const x = Number(v);
+  if (!Number.isFinite(x)) return "wrong";
+  const range = key.split(/\s*(?::|\bto\b)\s*/i).map(Number);
+  if (range.length === 2 && range.every(Number.isFinite)) return x >= Math.min(...range) - 1e-9 && x <= Math.max(...range) + 1e-9 ? "correct" : "wrong";
+  const y = Number(key);
+  return Number.isFinite(y) && Math.abs(x - y) <= (q.qtype === "integer" ? 1e-9 : Math.max(0.01, Math.abs(y) * 0.001)) ? "correct" : "wrong";
+}
+const dppPoints = (q, r) => (r === "correct" ? 4 : r === "wrong" && (q.qtype === "single" || q.qtype === "multi") ? -1 : 0);
+async function myDpp(req) {
+  if (req.user.role !== "student") forbid();
+  const { key } = await myPlanKey(req.user);
+  const m = key ? await q1(`SELECT * FROM materials WHERE id=? AND plan_key=? AND ${DPP_SEEN}`, Number(req.params.id), key) : null;
+  if (!m || (m.for_date && m.for_date > todayIST())) throw new HttpError(404, "This DPP isn't available to you.");
+  const att = await q1("SELECT * FROM dpp_attempts WHERE material_id=? AND student_id=?", m.id, req.user.id);
+  const paper = await mtPaper(m);
+  // each question with its section's name, in the order they print
+  let si = 0, left = paper.sections.length ? paper.sections[0].count : 0;
+  const qs = paper.questions.map(q => { while (left <= 0 && si < paper.sections.length - 1) left = paper.sections[++si].count; left--; return { ...q, section: (paper.sections[si] || {}).name || "" }; });
+  return { m, att, qs };
+}
+const cleanDppAnswers = (raw, qs) => Object.fromEntries(qs.filter(q => !q.missing).map(q => {
+  let v = String((raw || {})[q.qno] == null ? "" : raw[q.qno]).trim().toUpperCase().slice(0, 12);
+  v = q.qtype === "single" ? dppLetters(v).slice(0, 1) : q.qtype === "multi" ? dppLetters(v) : v.replace(/[^0-9.\-]/g, "");
+  return [String(q.qno), v];
+}).filter(([, v]) => v));
+app.get("/api/my/dpp/:id", auth, wrap(async req => {
+  const { m, att, qs } = await myDpp(req), done = !!(att && att.submitted_at), answers = att ? parseJ(att.answers, {}) : {};
+  return { id: m.id, kind: m.kind, title: m.title, code: m.code, subject: m.subject, for_date: m.for_date, minutes: m.minutes, topics: m.topics,
+    started_at: att ? att.started_at : null, submitted_at: done ? att.submitted_at : null, score: done ? att.score : null, max: done ? att.max : null,
+    n_right: done ? att.n_right : null, n_wrong: done ? att.n_wrong : null, answers,
+    questions: qs.map(q => ({ no: q.qno, section: q.section, missing: !!q.missing, subject: q.subject || "", chapter: q.chapter || "", topic: q.topic || "", qtype: q.qtype || "single",
+      level: q.difficulty || "", text: q.text || "", image: q.image || "", options: q.options || [], fmt: q.fmt || "",
+      ...(done ? { answer: q.answer == null ? "" : String(q.answer), solution: q.solution || "", result: q.missing ? "blank" : dppMark(q, answers[q.qno]) } : {}) })) };
+}));
+app.put("/api/my/dpp/:id", auth, wrap(async req => {
+  const { m, att, qs } = await myDpp(req);
+  if (att && att.submitted_at) bad("This DPP is already submitted.");
+  const a = JSON.stringify(cleanDppAnswers((req.body || {}).answers, qs));
+  await run(`INSERT INTO dpp_attempts (material_id, student_id, answers, started_at) VALUES (?,?,?,?)
+      ON CONFLICT(material_id, student_id) DO UPDATE SET answers=excluded.answers`, m.id, req.user.id, a, Date.now());
+  return { ok: true };
+}));
+app.post("/api/my/dpp/:id/submit", auth, wrap(async req => {
+  const { m, att, qs } = await myDpp(req);
+  if (att && att.submitted_at) return { ok: true };
+  const answers = cleanDppAnswers((req.body || {}).answers, qs);
+  let right = 0, wrong = 0, score = 0, max = 0;
+  for (const q of qs) { if (q.missing) continue; max += 4; const r = dppMark(q, answers[q.qno]); if (r === "correct") right++; else if (r === "wrong") wrong++; score += dppPoints(q, r); }
+  const now = Date.now();
+  await run(`INSERT INTO dpp_attempts (material_id, student_id, answers, started_at, submitted_at, n_right, n_wrong, score, max) VALUES (?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(material_id, student_id) DO UPDATE SET answers=excluded.answers, submitted_at=excluded.submitted_at, n_right=excluded.n_right, n_wrong=excluded.n_wrong, score=excluded.score, max=excluded.max`,
+    m.id, req.user.id, JSON.stringify(answers), att ? att.started_at : now, now, right, wrong, score, max);
   return { ok: true };
 }));
 

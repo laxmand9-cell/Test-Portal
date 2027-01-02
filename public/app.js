@@ -669,11 +669,11 @@
     document.body.classList.toggle("role-admin", !student);
     setMenu(false);
     loadBrand();
-    const items = student ? [["#/my", "Results", "results"], ["#/practice", "Practice", "practice"], ["#/account", "Account", "account"]]
+    const items = student ? [["#/my", "Results", "results"], ["#/planner", "Planner", "plan"], ["#/practice", "Practice", "practice"], ["#/account", "Account", "account"]]
       : [["#/", "Home", "home"], ["#/tests", "Tests", "tests"], ["#/dashboard", "Analysis", "analysis"], ["#/attendance", "Attendance", "attendance"], ["#/plan", "Year plan", "plan"], ["#/material", "Material & DPP", "material"], ["#/students", "Students", "students"], ["#/enquiries", "Enquiries", "enquiry"],
         ...(me.role === "central" ? [["#/bank", "Question bank", "bank"], ["#/structure", `${LB.Zones} & batches`, "structure"], ["#/admins", "Admins", "admins"]] : [["#/structure", `${LB.Campuses} & batches`, "structure"]]),
         ["#/account", "Account", "account"]];
-    const isOn = href => "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href)) || (href === "#/dashboard" && (hash.startsWith("/readiness") || hash.startsWith("/practice-analysis"))) || (href === "#/practice" && hash.startsWith("/mistakes"));
+    const isOn = href => "#" + hash === href || (href !== "#/" && ("#" + hash).startsWith(href)) || (href === "#/dashboard" && (hash.startsWith("/readiness") || hash.startsWith("/practice-analysis"))) || (href === "#/practice" && hash.startsWith("/mistakes")) || (href === "#/planner" && hash.startsWith("/dpp/"));
     const nav = $("#nav"), key = me.role + "|" + items.map(x => x[0]).join(",");
     if (nav.dataset.key !== key) {
       // the menu is built once; later page changes only move the highlight, so it can glide instead of being rebuilt
@@ -4218,7 +4218,7 @@ function drawPrint(view, papers, S, back) {
         h("option", { value: "" }, "Not for one batch"), plans.map(p => h("option", { value: p.key, selected: p.key === st.plan_key }, `${p.code}${p.name ? " · " + p.name : ""}`)));
       const date = h("input", { type: "date", value: st.for_date, "aria-label": "Date", onchange: e => { st.for_date = e.target.value; drawPlan(); } });
       show(planCard, h("h2", {}, "1. Batch and date"),
-        h("div", { class: "row" }, field("Batch (optional)", sel, "Questions it already had in other DPPs are left out"), field(st.kind === "revision" ? "Revision up to" : "Date", date)),
+        h("div", { class: "row" }, field("Batch (optional)", sel, st.plan_key ? "Its students get this DPP on their planner from its date. Questions they already had in other DPPs are left out" : "Choose a batch to send the DPP to its students' planner"), field(st.kind === "revision" ? "Revision up to" : "Date", date)),
         st.plan_key && plan && plan.plan ? h("div", { class: "row", style: "align-items:center" },
           h("button", { class: "btn small", type: "button", onclick: tickFromPlan }, st.kind === "revision" ? "Tick chapters taught up to this date" : "Tick this day's subtopics from the Year plan"),
           h("span", { class: "small muted" }, st.for_date ? plLong(st.for_date) : "today")) : st.plan_key ? h("p", { class: "small muted", style: "margin:0" }, "This batch has no Year plan yet.") : null);
@@ -4328,6 +4328,16 @@ function drawPrint(view, papers, S, back) {
             catch (e) { err.textContent = e.message; } } }, "Save"), h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel")));
       });
     }
+    // a DPP made for a batch's Year plan reaches its students' planner by itself: who has answered it online
+    function onlineBox() {
+      if (!["dpp", "revision"].includes(M.kind)) return null;
+      if (!M.online) return h("p", { class: "small muted" }, "Made without a batch, so students don't see it online. DPPs made for a batch (from its Year plan, or with a batch chosen) go to that batch's students.");
+      const o = M.online, today = attDay(), when = o.from && o.from > today ? `from ${fmtDate(o.from)}` : "now";
+      return h("details", { class: "card", style: "padding:10px 14px" }, h("summary", {}, h("b", {}, `Sent to students of ${M.plan || "this batch"} (${when})`), ` · ${o.done.length} answered online`),
+        o.done.length ? h("div", { class: "results-list", style: "margin-top:8px" }, o.done.map(r => h("div", { class: "result-row", style: "grid-template-columns:minmax(0,1fr) auto" },
+          h("div", { class: "rr-main" }, h("b", {}, r.name), h("span", { class: "small muted" }, [r.roll ? `Roll ${r.roll}` : "", r.batch, `${r.right} right · ${r.wrong} wrong`].filter(Boolean).join(" · "))), h("b", {}, `${r.score} / ${r.max}`))))
+          : h("p", { class: "small muted", style: "margin:8px 0 0" }, "No student has submitted it yet."));
+    }
     function draw() {
       const facts = [M.code, M.plan ? `Batch ${M.plan}` : "", M.for_date ? fmtDate(M.for_date) : "", `${M.items.length} questions`, M.minutes ? `${M.minutes} minutes` : ""].filter(Boolean).join(" · ");
       show(view, h("div", { class: "head" }, h("div", {}, h("a", { href: "#/material", class: "small" }, "‹ Material & DPP"),
@@ -4336,6 +4346,7 @@ function drawPrint(view, papers, S, back) {
           M.can_edit ? h("button", { class: "btn ghost", type: "button", onclick: editBox }, "Edit details") : null)),
         notes.length ? h("div", { class: "card mt-notes" }, notes.map(x => h("p", { class: "small", style: "margin:0" }, x))) : null,
         M.topics ? h("p", { class: "small" }, h("b", {}, "Topics: "), M.topics) : null,
+        onlineBox(),
         M.kind === "module" ? h("p", { class: "small" }, h("b", {}, "Theory: "), M.theory ? "uploaded. It prints first, before the exercises. " : "not uploaded yet, so the booklet prints without it for now. Theory uploaded later prints by itself. ",
           M.can_edit && M.opts.chapter ? h("a", { href: `#/material/theory?${new URLSearchParams({ subject: M.opts.subject || "", chapter: M.opts.chapter })}` }, M.theory ? "Change theory" : "Upload theory") : null) : null,
         body,
@@ -5893,6 +5904,7 @@ function drawPrint(view, papers, S, back) {
           h("div", {}, h("span", { class: "hero-lbl" }, "Latest test"), h("b", {}, last.name), h("span", { class: "hero-sub" }, `${last.total} / ${last.max} · rank ${last.rank_batch} of ${last.rank_batch_of} in batch`),
             delta != null ? h("span", { class: "hero-chip " + (delta >= 0 ? "up" : "down") }, `${delta >= 0 ? "▲" : "▼"} ${Math.abs(delta)} points from the test before`) : null)) : null),
       installHint(),
+      await todayCard(),
       await onlineTestsCard(),
       await reportSummaryCard(),
       await attendanceCard(),
@@ -7485,6 +7497,169 @@ function drawPrint(view, papers, S, back) {
       modal((b, close) => b.append(h("h2", {}, "Submit this practice?"), h("p", {}, left ? `${left} question${left === 1 ? " is" : "s are"} not answered yet.` : "All questions are answered."),
         h("div", { class: "row" }, h("button", { class: "btn gold", type: "button", onclick: async () => { close(); clearTimeout(saveT);
             try { await POST(`/api/my/practice/${id}/submit`, { answers: A }); render(); } catch (e) { toast(e.message); } } }, "Submit"),
+          h("button", { class: "btn ghost", type: "button", onclick: close }, "Keep going"))));
+    } }, "Submit");
+    show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, P.title), h("p", { class: "sub" }, count)), submit), pal, card);
+    draw();
+  }, ["student"]);
+
+  // ================================================================ my planner (students): the batch's Year plan, the DPPs sent to it, upcoming tests
+  const MY_TABS = [["today", "Today"], ["week", "Schedule"], ["dpps", "DPPs"], ["tests", "Upcoming tests"], ["teach", "Teaching plan"]];
+  const myTab = { get: () => { try { return sessionStorage.getItem("my-plan-tab") || "today"; } catch (e) { return "today"; } }, set: v => { try { sessionStorage.setItem("my-plan-tab", v); } catch (e) { /* off */ } } };
+  const dppAct = d => d.status === "done" ? h("a", { class: "btn small ghost", href: `#/dpp/${d.id}` }, `${d.score} / ${d.max} · Review`)
+    : h("a", { class: "btn small gold", href: `#/dpp/${d.id}` }, d.status === "started" ? "Resume" : "Start");
+  const dppRow = d => h("div", { class: "result-row", style: "grid-template-columns:minmax(0,1fr) auto" },
+    h("div", { class: "rr-main" }, h("b", {}, `${d.code ? d.code + " · " : ""}${d.title}`),
+      h("span", { class: "small muted" }, [d.for_date ? plNice(d.for_date, { weekday: "short", day: "numeric", month: "short" }) : "", `${d.count} questions`, d.minutes ? `${d.minutes} minutes` : "", d.topics].filter(Boolean).join(" · "))), dppAct(d));
+  // the tests to come: the institute's own tests for the batch and the exams in its Year plan (one row when both fall on the same day)
+  function myUpcoming(D) {
+    const today = D.today, out = [];
+    const planEx = ((D.plan || {}).exams || []).filter(e => e.date >= today);
+    const used = new Set();
+    for (const t of D.tests) {
+      const e = planEx.find(x => x.date === t.test_date && !used.has(x.id));
+      if (e) used.add(e.id);
+      out.push({ date: t.test_date, name: t.name, code: t.code, how: t.mode === "cbt" ? "Online test" : t.mode === "both" ? "Online or OMR sheet" : "OMR sheet", syllabus: e && e.syllabus.length ? e.syllabus : t.chapters, also: e ? e.name : "" });
+    }
+    for (const e of planEx) if (!used.has(e.id)) out.push({ date: e.date, name: e.name, code: "", how: "", syllabus: e.syllabus, also: "" });
+    return out.sort((a, b) => a.date.localeCompare(b.date));
+  }
+  const sylText = syl => { const by = new Map(); for (const [s, c] of syl || []) { if (!by.has(s)) by.set(s, []); by.get(s).push(c); } return [...by.entries()].map(([s, cs]) => h("div", { class: "small" }, h("b", { class: "pl-subj " + plTone(s) }, s), " ", cs.join(", "))); };
+  function myDayRow(D, d, dpps) {
+    const P = D.plan, x = D.days[d] || [], ex = (P.exams || []).filter(e => e.date === d), ev = (P.events || []).filter(e => e.from <= d && e.to >= d);
+    const off = (P.off_days || []).includes(plDay(d).getDay()), hol = D.holidays.includes(d), tests = D.tests.filter(t => t.test_date === d && !ex.some(e => e.date === d));
+    const tags = [...ex.map(e => h("span", { class: "pill warn" }, e.name)), ...tests.map(t => h("span", { class: "pill warn" }, t.name)), ...ev.map(e => h("span", { class: "pill" + (e.kind === "holiday" ? " bad" : "") }, e.name))];
+    const mine = (dpps || []).filter(p => p.day === d);
+    return h("div", { class: "pl-dd" + (d === D.today ? " today" : "") + (off || hol ? " rest" : "") },
+      h("div", { class: "pl-dd-d" }, h("b", {}, plNice(d, { weekday: "short", day: "numeric", month: "short" })), d === D.today ? h("span", { class: "small" }, "Today") : null),
+      h("div", { class: "pl-dd-s" }, tags.length ? h("div", { class: "pl-dd-x" }, tags) : null,
+        x.map(r => h("div", { class: "pl-dd-i" }, h("b", { class: "pl-subj " + plTone(r.s) }, r.s), h("div", {}, h("span", { class: "pl-dd-t" }, r.t), h("div", { class: "small muted" }, `${r.c} · day ${r.j} of ${r.n}`)))),
+        mine.map(p => h("div", { class: "pl-dd-i" }, h("b", { class: "pill gold-p" }, "DPP"), h("div", { class: "row shrink", style: "gap:8px;align-items:center" }, h("span", {}, `${p.code ? p.code + " · " : ""}${p.title}`), dppAct(p)))),
+        !x.length && !tags.length && !mine.length ? h("span", { class: "muted small" }, off ? "Weekly day off" : hol ? "Holiday" : d > P.teach_end && d <= P.end ? "Revision" : "No class planned") : null));
+  }
+  route(/^\/planner$/, async view => {
+    const D = await GET("/api/my/planner"), P = D.plan, today = D.today;
+    let tab = MY_TABS.some(t => t[0] === myTab.get()) ? myTab.get() : "today", week = mtWeekStart(today);
+    const todo = D.dpps.filter(d => d.status !== "done"), next = myUpcoming(D)[0];
+    const head = h("div", { class: "head" }, h("div", {}, h("h1", {}, "My planner"),
+      h("p", { class: "sub" }, D.batch ? `${D.batch.name}${D.batch.campus ? " · " + D.batch.campus : ""}: what is taught each day, your DPPs and your coming tests` : "Your DPPs and coming tests")));
+    const tiles = h("div", { class: "stats" },
+      h("div", { class: "stat gold" }, h("b", { class: "pl-tile-t" }, next ? plNice(next.date, { weekday: "short", day: "numeric", month: "short" }) : "None"), h("span", {}, next ? `Next test: ${next.name}` : "No tests planned yet")),
+      h("div", { class: "stat " + (todo.length ? "warn" : "ok") }, h("b", {}, todo.length), h("span", {}, todo.length === 1 ? "DPP to do" : "DPPs to do")),
+      P ? h("div", { class: "stat" }, h("b", {}, `${P.chapters.filter(c => c.done_on).length} of ${P.chapters.length}`), h("span", {}, "chapters finished")) : null);
+    const body = h("div", {});
+    const tabs = h("div", { class: "tabs pl-tabs", role: "tablist" });
+    const noPlan = () => h("div", { class: "card" }, h("p", { class: "empty" }, "Your institute hasn't shared a year plan for your batch yet. Your DPPs and tests still show here."));
+    function paneToday() {
+      const mine = D.dpps.filter(d => d.day === today);
+      return [P ? h("div", { class: "card" }, h("h2", {}, "Today's classes"), h("div", { class: "pl-ddlist" }, myDayRow(D, today, []), myDayRow(D, plAdd(today, 1), []))) : noPlan(),
+        h("div", { class: "card" }, h("h2", {}, "Today's DPPs"), mine.length ? h("div", { class: "results-list" }, mine.map(dppRow))
+          : h("p", { class: "empty" }, todo.length ? `No new DPP today. ${todo.length} earlier DPP${todo.length === 1 ? " is" : "s are"} still to do in the DPPs tab.` : "No DPP today.")),
+        next ? h("div", { class: "card" }, h("h2", {}, "Next test"), upRow(next)) : null];
+    }
+    function paneWeek() {
+      if (!P) return [noPlan()];
+      const ds = [...Array(7)].map((_, i) => plAdd(week, i));
+      return [h("div", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `${plNice(ds[0], { day: "numeric", month: "short" })} to ${plNice(ds[6], { day: "numeric", month: "short", year: "numeric" })}`),
+          h("div", { class: "row shrink" }, h("button", { class: "btn ghost small", type: "button", onclick: () => { week = plAdd(week, -7); draw(); } }, "‹ Previous week"),
+            h("button", { class: "btn ghost small", type: "button", disabled: week === mtWeekStart(today), onclick: () => { week = mtWeekStart(today); draw(); } }, "This week"),
+            h("button", { class: "btn ghost small", type: "button", onclick: () => { week = plAdd(week, 7); draw(); } }, "Next week ›"))),
+        h("div", { class: "pl-ddlist" }, ds.map(d => myDayRow(D, d, D.dpps))))];
+    }
+    function paneDpps() {
+      const done = D.dpps.filter(d => d.status === "done");
+      if (!D.dpps.length) return [h("div", { class: "card" }, h("p", { class: "empty" }, "No DPPs yet. Each DPP your institute makes for your batch appears here on its day."))];
+      return [h("div", { class: "card" }, h("h2", {}, `To do (${todo.length})`), todo.length ? h("div", { class: "results-list" }, todo.map(dppRow)) : h("p", { class: "empty" }, "All done. Well done!")),
+        done.length ? h("div", { class: "card" }, h("h2", {}, `Done (${done.length})`), h("div", { class: "results-list" }, done.map(dppRow))) : null];
+    }
+    function upRow(u) {
+      return h("div", { class: "pl-dd" }, h("div", { class: "pl-dd-d" }, h("b", {}, plNice(u.date, { weekday: "short", day: "numeric", month: "short" })), u.date === today ? h("span", { class: "small" }, "Today") : null),
+        h("div", { class: "pl-dd-s" }, h("div", {}, h("b", {}, u.name), u.code ? h("span", { class: "small muted" }, ` · ${u.code}`) : null),
+          u.how || u.also ? h("div", { class: "small muted" }, [u.how, u.also && u.also !== u.name ? u.also : ""].filter(Boolean).join(" · ")) : null,
+          u.syllabus && u.syllabus.length ? h("div", { class: "pl-syl" }, sylText(u.syllabus)) : null));
+    }
+    function paneTests() {
+      const up = myUpcoming(D);
+      return [h("div", { class: "card" }, h("h2", {}, "Upcoming tests"), up.length ? h("div", { class: "pl-ddlist" }, up.map(upRow)) : h("p", { class: "empty" }, "No tests planned yet."))];
+    }
+    function paneTeach() {
+      if (!P) return [noPlan()];
+      const subs = [...new Set([...(P.subjects || []), ...P.chapters.map(c => c.s)])];
+      const st = c => c.done_on ? h("span", { class: "pill ok" }, `Finished ${plNice(c.done_on)}`) : c.from <= today && c.to >= today ? h("span", { class: "pill navy" }, "Being taught")
+        : c.to < today ? h("span", { class: "pill" }, "Taught") : h("span", { class: "pill" }, "Coming");
+      return subs.map(s => h("div", { class: "card" }, h("h2", {}, h("span", { class: "pl-subj " + plTone(s) }, s)),
+        h("div", { class: "results-list" }, P.chapters.filter(c => c.s === s).sort((a, b) => a.from.localeCompare(b.from)).map(c => h("div", { class: "result-row", style: "grid-template-columns:minmax(0,1fr) auto" },
+          h("div", { class: "rr-main" }, h("b", {}, c.c), h("span", { class: "small muted" }, `${plNice(c.from)} to ${plNice(c.to, { day: "numeric", month: "short", year: "numeric" })}`)), st(c))))));
+    }
+    function draw() {
+      show(tabs, MY_TABS.map(([k, l]) => h("a", { href: "#/planner", role: "tab", "aria-selected": String(k === tab), class: k === tab ? "on" : "", onclick: e => { e.preventDefault(); tab = k; myTab.set(k); draw(); } },
+        k === "dpps" && todo.length ? `${l} (${todo.length})` : l)));
+      show(body, ...({ today: paneToday, week: paneWeek, dpps: paneDpps, tests: paneTests, teach: paneTeach }[tab])());
+    }
+    show(view, head, tiles, tabs, body);
+    draw();
+  }, ["student"]);
+  // today's card on the student's home page: today's classes, today's DPPs and the next test
+  async function todayCard() {
+    let D; try { D = await GET("/api/my/planner"); } catch (e) { return null; }
+    const mine = D.dpps.filter(d => d.day === D.today || d.status !== "done").slice(0, 4), next = myUpcoming(D)[0], cls = D.plan ? D.days[D.today] || [] : [];
+    if (!mine.length && !next && !cls.length) return null;
+    return h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "Today"), h("a", { class: "btn small ghost", href: "#/planner" }, "My planner ›")),
+      cls.length ? h("div", { class: "pl-ddlist", style: "margin-bottom:10px" }, myDayRow(D, D.today, [])) : null,
+      mine.length ? h("div", { class: "results-list" }, mine.map(dppRow)) : null,
+      next ? h("p", { class: "small", style: "margin:10px 0 0" }, h("b", {}, "Next test: "), `${next.name}, ${plNice(next.date, { weekday: "long", day: "numeric", month: "short" })}`) : null);
+  }
+  // one DPP answered online: questions one at a time, saved as they go; after submitting, the score, answers and solutions
+  route(/^\/dpp\/(\d+)$/, async (view, id) => {
+    const P = await GET(`/api/my/dpp/${id}`);
+    const back = h("a", { href: "#/planner" }, "‹ My planner");
+    const Q = P.questions.filter(q => !q.missing), A = { ...P.answers };
+    const body = q => (q.fmt === "html" ? richNode(stemOnly(q)) : plainNode(stemOnly(q)));
+    const RES = { correct: ["Right", "ok"], wrong: ["Wrong", "bad"], blank: ["Skipped", ""] };
+    const sub = [P.code, P.for_date ? plNice(P.for_date, { weekday: "short", day: "numeric", month: "short" }) : "", `${Q.length} questions`, P.minutes ? `${P.minutes} minutes` : ""].filter(Boolean).join(" · ");
+    if (P.submitted_at) {
+      const acc = P.n_right + P.n_wrong ? Math.round((P.n_right / (P.n_right + P.n_wrong)) * 100) : 0;
+      show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, P.title), h("p", { class: "sub" }, `${sub} · submitted ${new Date(P.submitted_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`))),
+        h("div", { class: "stats" }, h("div", { class: "stat gold" }, h("b", {}, `${P.score} / ${P.max}`), h("span", {}, "Score (+4 right, −1 wrong option; no minus for numerical)")),
+          h("div", { class: "stat ok" }, h("b", {}, P.n_right), h("span", {}, "Right")), h("div", { class: "stat warn" }, h("b", {}, P.n_wrong), h("span", {}, "Wrong")),
+          h("div", { class: "stat" }, h("b", {}, Q.length - P.n_right - P.n_wrong), h("span", {}, "Skipped")), h("div", { class: "stat" }, h("b", {}, `${acc}%`), h("span", {}, "Accuracy"))),
+        ...Q.map(q => { const [label, tone] = RES[q.result] || ["", ""], mine = A[q.no] || "";
+          return h("div", { class: "card pr-review " + tone }, h("div", { class: "qv-head" }, h("b", {}, `Q${q.no}`), h("span", { class: "pill " + tone }, label),
+              h("span", { class: "small muted" }, [q.chapter, q.topic].filter(Boolean).join(" · ")), q.level ? lvPill(q.level) : null),
+            body(q), q.image ? h("img", { src: q.image, alt: "", style: "max-width:100%" }) : null,
+            (q.qtype === "single" || q.qtype === "multi") && prHasOpts(q) ? h("div", { class: "pr-opts list review" }, ["A", "B", "C", "D"].map((o, i) => h("div", { class: "pr-opt" + (q.answer.toUpperCase().includes(o) ? " right" : mine.includes(o) ? " wrong" : "") },
+              h("span", { class: "pr-ol" }, `(${o})`), prOptText(q, i)))) : null,
+            h("div", { class: "ra-facts" }, h("div", {}, h("span", {}, "Your answer"), h("b", { class: "mono" }, mine || "—")), h("div", {}, h("span", {}, "Correct answer"), h("b", { class: "mono" }, String(q.answer || "—").replace(":", " to ")))),
+            q.solution ? h("details", { open: q.result !== "correct" }, h("summary", {}, "Solution"), q.fmt === "html" ? richNode(q.solution) : plainNode(q.solution)) : null); }));
+      return;
+    }
+    if (!Q.length) { show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, P.title))), h("div", { class: "card" }, h("p", { class: "empty" }, "This DPP has no questions to answer online. Please ask your teacher."))); return; }
+    let cur = Math.max(0, Q.findIndex(q => !A[q.no])), saveT = 0;
+    const answered = () => Q.filter(q => A[q.no]).length;
+    const save = () => { clearTimeout(saveT); saveT = setTimeout(() => PUT(`/api/my/dpp/${id}`, { answers: A }).catch(() => {}), 800); };
+    const pal = h("div", { class: "pr-pal" }), card = h("div", { class: "card pr-q" }), count = h("span", { class: "small muted" });
+    const QTN = { single: "Single correct", multi: "One or more correct", integer: "Numerical answer", decimal: "Numerical answer" };
+    function draw() {
+      const q = Q[cur], a = A[q.no] || "";
+      count.textContent = `${sub} · ${answered()} of ${Q.length} answered`;
+      show(pal, ...Q.map((x, i) => h("button", { type: "button", class: "pr-dot" + (A[x.no] ? " done" : "") + (i === cur ? " cur" : ""), "aria-label": `Question ${x.no}${A[x.no] ? ", answered" : ""}`, onclick: () => { cur = i; draw(); } }, x.no)));
+      const pick = o => { if (q.qtype === "multi") { const s = new Set(a.split("")); s.has(o) ? s.delete(o) : s.add(o); A[q.no] = [...s].sort().join(""); } else A[q.no] = a === o ? "" : o; save(); draw(); };
+      const answer = q.qtype === "single" || q.qtype === "multi"
+        ? h("div", { class: "pr-opts" + (prHasOpts(q) ? " list" : ""), role: q.qtype === "single" ? "radiogroup" : "group", "aria-label": "Your answer" }, ["A", "B", "C", "D"].map((o, i) =>
+            h("button", { type: "button", role: q.qtype === "single" ? "radio" : "checkbox", "aria-checked": String(a.includes(o)), class: "pr-opt" + (a.includes(o) ? " on" : ""), onclick: () => pick(o) }, h("span", { class: "pr-ol" }, `(${o})`), prOptText(q, i))))
+        : h("label", { class: "f", style: "max-width:220px" }, "Your answer (number)", h("input", { inputmode: "decimal", value: a, autocomplete: "off",
+            oninput: e => { A[q.no] = e.target.value.replace(/[^0-9.\-]/g, "").slice(0, 12); save(); count.textContent = `${sub} · ${answered()} of ${Q.length} answered`; } }));
+      show(card, h("div", { class: "qv-head" }, h("b", {}, `Question ${q.no} of ${Q[Q.length - 1].no}`), h("span", { class: "small muted" }, [q.section || QTN[q.qtype], q.chapter].filter(Boolean).join(" · ")), q.level ? lvPill(q.level) : null),
+        body(q), q.image ? h("img", { src: q.image, alt: "", style: "max-width:100%" }) : null,
+        q.qtype === "multi" ? h("p", { class: "small muted", style: "margin:6px 0" }, "Choose every correct option.") : null, answer,
+        h("div", { class: "qv-foot" }, h("button", { class: "btn ghost small", type: "button", disabled: cur === 0, onclick: () => { cur--; draw(); } }, "‹ Previous"),
+          h("button", { class: "btn ghost small", type: "button", disabled: cur === Q.length - 1, onclick: () => { cur++; draw(); } }, "Next ›")));
+    }
+    const submit = h("button", { class: "btn gold", type: "button", onclick: () => {
+      const left = Q.length - answered();
+      modal((b, close) => b.append(h("h2", {}, "Submit this DPP?"), h("p", {}, left ? `${left} question${left === 1 ? " is" : "s are"} not answered yet. You can't change answers after submitting.` : "All questions are answered. You can't change answers after submitting."),
+        h("div", { class: "row" }, h("button", { class: "btn gold", type: "button", onclick: async () => { close(); clearTimeout(saveT);
+            try { await POST(`/api/my/dpp/${id}/submit`, { answers: A }); render(); } catch (e) { toast(e.message); } } }, "Submit"),
           h("button", { class: "btn ghost", type: "button", onclick: close }, "Keep going"))));
     } }, "Submit");
     show(view, h("div", { class: "head" }, h("div", {}, back, h("h1", {}, P.title), h("p", { class: "sub" }, count)), submit), pal, card);

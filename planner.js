@@ -159,4 +159,33 @@ function shiftPlan(p, from, days) {
   return cleanPlan(out);
 }
 
-module.exports = { cleanPlan, draftPlan, shiftPlan, chaptersFor, isDate, CLASS12_FROM };
+// what is taught on each teaching day: for every date, the chapters running that day with the day's subtopics
+// (the same spread as the Year plan page's "Day by day": a chapter's own day list, else its subtopics spread over its days)
+const PRACTICE_DAY = "Practice and doubts";
+function dayMap(p, syllabus) {
+  const hol = new Set();
+  for (const e of p.events || []) if (e.kind === "holiday") for (let d = e.from; d <= e.to; d = addDays(d, 1)) hol.add(d);
+  const off = p.off_days || [];
+  const topicsOf = c => (((syllabus || {})[c.s] || []).find(x => x.chapter === c.c) || {}).topics || [];
+  const out = {};
+  const order = [...new Set([...(p.subjects || []), ...(p.chapters || []).map(c => c.s)])];
+  for (const c of p.chapters || []) {
+    const ds = []; for (let d = c.from; d <= c.to; d = addDays(d, 1)) if (!off.includes(weekday(d)) && !hol.has(d)) ds.push(d);
+    const m = ds.length, t = topicsOf(c), n = t.length, auto = [];
+    if (m && !n) for (let j = 0; j < m; j++) auto.push(j ? `${c.c} (continued)` : c.c);
+    else if (m && m >= n) {
+      const k = m >= n + 2 ? m - 1 : m;
+      for (let j = 0; j < k; j++) { const i = Math.floor(j * n / k); auto.push(j && Math.floor((j - 1) * n / k) === i ? `${t[i]} (continued)` : t[i]); }
+      if (k < m) auto.push(PRACTICE_DAY);
+    } else for (let j = 0; j < m; j++) auto.push(t.slice(Math.floor(j * n / m), Math.floor((j + 1) * n / m)).join(", "));
+    const own = c.days;
+    ds.forEach((d, j) => {
+      const text = own ? (j === m - 1 && own.length > m ? own.slice(j).filter(Boolean).join(", ") : own[j] || PRACTICE_DAY) : auto[j];
+      (out[d] = out[d] || []).push({ s: c.s, c: c.c, t: text, j: j + 1, n: m });
+    });
+  }
+  for (const v of Object.values(out)) v.sort((a, b) => order.indexOf(a.s) - order.indexOf(b.s));
+  return { days: out, holidays: [...hol].sort() };
+}
+
+module.exports = { cleanPlan, draftPlan, shiftPlan, chaptersFor, isDate, CLASS12_FROM, dayMap };

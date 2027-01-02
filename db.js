@@ -80,6 +80,9 @@ const TABLES = [
      for_date TEXT NOT NULL DEFAULT '', plan_key TEXT NOT NULL DEFAULT '', minutes INTEGER NOT NULL DEFAULT 0, topics TEXT NOT NULL DEFAULT '',
      opts TEXT NOT NULL DEFAULT '{}', items TEXT NOT NULL DEFAULT '[]', created_by INTEGER, created_at BIGINT, updated_at BIGINT)`,
   // theory notes of a chapter for its coaching material (subject in lower case); body is simple HTML with maths in LaTeX and /qimg pictures
+  // a student's online answers to a DPP sent to their batch (answers: {"1": "B"}, by question number in the sheet)
+  `dpp_attempts (material_id INTEGER NOT NULL REFERENCES materials(id) ON DELETE CASCADE, student_id INTEGER NOT NULL, answers TEXT NOT NULL DEFAULT '{}',
+     started_at BIGINT, submitted_at BIGINT, n_right INTEGER, n_wrong INTEGER, score INTEGER, max INTEGER, PRIMARY KEY(material_id, student_id))`,
   `chapter_theory (subject TEXT NOT NULL, chapter TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', updated_by INTEGER, updated_at BIGINT, PRIMARY KEY(subject, chapter))`,
 ];
 const TABLE_NAMES = TABLES.map(t => t.split(" ")[0]);

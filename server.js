@@ -763,7 +763,10 @@ function questionFilter(qy) {
   const pp = pastPaperKey(qy.pyqpaper);
   if (pp) { where.push("exam=? AND year=? AND paper=?"); args.push(pp.exam, pp.year, pp.paper); }
   if (qy.papers === "1") where.push("COALESCE(paper,'') != ''");
-  many("subject", "lower(subject)"); many("chapter"); many("topic"); many("qtype"); many("difficulty"); many("exam"); many("year", "year", true); many("ids", "id", true);
+  many("subject", "lower(subject)"); many("chapter"); many("topic"); many("qtype"); many("difficulty"); many("exam"); many("year", "year", true); many("ids", "id", true); many("concept");
+  // a range of years (the duplicate search and the Most repeated page): from / to
+  if (Number(qy.yfrom)) { where.push("year >= ?"); args.push(Number(qy.yfrom)); }
+  if (Number(qy.yto)) { where.push("year <= ?"); args.push(Number(qy.yto)); }
   const ex = String(qy.exclude || "").split(",").map(Number).filter(Boolean).slice(0, 500);
   if (ex.length) { where.push(`id NOT IN (${ex.map(() => "?").join(",")})`); args.push(...ex); }
   if (qy.pyq === "1") where.push("(year IS NOT NULL OR COALESCE(exam,'') != '')");
@@ -837,7 +840,7 @@ app.get("/api/questions", auth, admin, wrap(async req => {
   const full = req.query.full === "1";
   const limit = Math.min(Math.max(1, Number(req.query.limit) || 100), full ? 50 : 300), offset = Math.max(0, Number(req.query.offset) || 0);
   const cols = full ? "text, solution, image, options" : "substr(text,1,400) AS text, CASE WHEN image != '' THEN 1 ELSE 0 END AS has_image";
-  const rows = await qa(`SELECT id, subject, chapter, topic, qtype, qstyle, difficulty, ${cols}, answer, fmt, source, year, exam, paper, pqno, pnote, COALESCE(neet,0) AS neet, passage_id
+  const rows = await qa(`SELECT id, subject, chapter, topic, qtype, qstyle, difficulty, ${cols}, answer, fmt, source, year, exam, paper, pqno, pnote, COALESCE(neet,0) AS neet, passage_id, COALESCE(concept,'') AS concept
                    FROM questions WHERE ${w} ORDER BY ${req.query.order === "random" ? "RANDOM()" : pastPaperKey(req.query.pyqpaper) ? "pqno, id" : "subject, chapter, year DESC, id"} LIMIT ${limit} OFFSET ${offset}`, ...args);
   if (full) rows.forEach(r => (r.options = JSON.parse(r.options || "[]")));
   await withPassages(rows, full ? 0 : 400);
@@ -1124,7 +1127,58 @@ app.post("/api/math-check/edit", auth, central, wrap(async req => {
 // duplicate finder: the match percentage is how many of the two questions' words (numbers included) appear in the same order,
 // counting the question text and its options; HTML, pictures' code, spacing and maths commands like \frac are ignored
 // (dupes.js: read a page at a time and kept as numbered words, so a big bank never sits whole in memory)
-app.get("/api/questions/duplicates", auth, central, wrap(async req => DUPES.findDuplicates(db, req.query.min)));
+app.get("/api/questions/duplicates", auth, central, wrap(async req => {
+  // scope=filters: only the questions the bank's filters show (subject, chapter, PYQ, exam, years ...); numbers=ignore: new numbers still match
+  const opt = { noNumbers: req.query.numbers === "ignore", bySize: req.query.order === "size" };
+  if (req.query.scope === "filters") {
+    const qy = Object.assign({}, req.query); delete qy.hidden; delete qy.tpl; delete qy.tplv; delete qy.ids; delete qy.exclude; delete qy.unused_for;
+    const f = questionFilter(qy); opt.where = f.w; opt.args = f.args;
+  }
+  return DUPES.findDuplicates(db, req.query.min, opt);
+}));
+// ---- most repeated PYQs: each past-year question carries a question type (concept); this counts them by chapter and year
+app.get("/api/repeats", auth, admin, wrap(async req => {
+  const w = ["COALESCE(hidden,0)=0", "tpl_id IS NULL", "year IS NOT NULL"], a = [];
+  if (req.query.subject) { w.push("lower(subject)=?"); a.push(str(req.query.subject, 60).toLowerCase()); }
+  if (["JEE Main", "JEE Advanced"].includes(req.query.exam)) { w.push("exam=?"); a.push(req.query.exam); } else w.push("exam IN ('JEE Main','JEE Advanced')");
+  if (Number(req.query.yfrom)) { w.push("year >= ?"); a.push(Number(req.query.yfrom)); }
+  const base = w.join(" AND "), baseArgs = a.slice();
+  const chapters = await qa(`SELECT chapter, COUNT(*) AS n, SUM(CASE WHEN COALESCE(concept,'')!='' THEN 1 ELSE 0 END) AS tagged FROM questions WHERE ${base} AND chapter != '' GROUP BY chapter ORDER BY chapter`, ...baseArgs);
+  if (req.query.chapter) { w.push("chapter=?"); a.push(str(req.query.chapter, 120)); }
+  const W = w.join(" AND ");
+  const rows = await qa(`SELECT chapter, concept, year, exam, COUNT(*) AS n FROM questions WHERE ${W} AND COALESCE(concept,'')!='' GROUP BY chapter, concept, year, exam`, ...a);
+  const recentFrom = Number(req.query.recent) || 2021;
+  const by = new Map();
+  for (const r of rows) {
+    const k = r.chapter + "\u0000" + r.concept;
+    let t = by.get(k); if (!t) by.set(k, (t = { chapter: r.chapter, concept: r.concept, n: 0, main: 0, adv: 0, recent: 0, years: {}, first: 9999, last: 0 }));
+    const n = Number(r.n); t.n += n; t[r.exam === "JEE Advanced" ? "adv" : "main"] += n; if (r.year >= recentFrom) t.recent += n;
+    t.years[r.year] = (t.years[r.year] || 0) + n; t.first = Math.min(t.first, r.year); t.last = Math.max(t.last, r.year);
+  }
+  const types = [...by.values()].map(t => Object.assign(t, { nyears: Object.keys(t.years).length }))
+    .sort((x, y) => y.n - x.n || y.nyears - x.nyears || y.last - x.last || x.concept.localeCompare(y.concept));
+  const tot = await q1(`SELECT COUNT(*) AS n, SUM(CASE WHEN COALESCE(concept,'')!='' THEN 1 ELSE 0 END) AS tagged FROM questions WHERE ${W}`, ...a);
+  const years = (await qa(`SELECT DISTINCT year FROM questions WHERE ${base} ORDER BY year`, ...baseArgs)).map(r => r.year);
+  const subjects = (await qa("SELECT subject, COUNT(*) AS n FROM questions WHERE COALESCE(hidden,0)=0 AND tpl_id IS NULL AND year IS NOT NULL AND exam IN ('JEE Main','JEE Advanced') GROUP BY subject ORDER BY subject")).map(r => r.subject);
+  return { types: req.query.chapter ? types : types.slice(0, 60), total: Number(tot.n || 0), tagged: Number(tot.tagged || 0), chapters, years, subjects, recent_from: recentFrom };
+}));
+// question types uploaded from an Excel sheet (Exam, Year, Paper, Q no, Question type): matched to past-paper questions by their paper and
+// number; save=1 writes them, otherwise it only says how many match. A blank type clears it.
+app.post("/api/question-types", auth, central, wrap(async req => {
+  const rows = Array.isArray(req.body.rows) ? req.body.rows.slice(0, 40000) : [];
+  if (!rows.length) bad("No rows were sent.");
+  let matched = 0, changed = 0; const missing = [], ids = [];
+  for (const r of rows) {
+    const exam = str(r.exam, 40), year = Number(r.year) || 0, paper = str(r.paper, 60), pqno = Number(r.pqno) || 0, concept = str(r.concept, 120);
+    if (!exam || !year || !paper || !pqno) { if (missing.length < 200) missing.push(`${exam} ${year} ${paper} Q${pqno}: incomplete row`); continue; }
+    const q = await q1("SELECT id, COALESCE(concept,'') AS concept FROM questions WHERE exam=? AND year=? AND paper=? AND pqno=? AND tpl_id IS NULL AND COALESCE(hidden,0)=0 ORDER BY id LIMIT 1", exam, year, paper, pqno);
+    if (!q) { if (missing.length < 200) missing.push(`${exam} ${year} ${paper} Q${pqno}`); continue; }
+    matched++;
+    if (q.concept !== concept) { changed++; ids.push([q.id, concept]); }
+  }
+  if (req.body.save === true || req.body.save === "1") await tx(async () => { for (const [id, c] of ids) await run("UPDATE questions SET concept=? WHERE id=?", c, id); });
+  return { rows: rows.length, matched, changed, missing_count: rows.length - matched, missing, saved: !!(req.body.save === true || req.body.save === "1") };
+}));
 app.get("/api/questions/:id", auth, admin, wrap(async req => {
   const q = await q1("SELECT * FROM questions WHERE id=?", req.params.id);
   if (!q) throw new HttpError(404, "Not found");

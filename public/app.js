@@ -1562,7 +1562,8 @@
     let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => load(false), 300); };
     show(view, h("div", { class: "head" }, h("div", {}, h("h1", {}, "Question bank"), h("p", { class: "sub" }, "Choose a bank, then PYQ or Non-PYQ, subject and chapter.")),
       h("div", { class: "row" }, h("a", { class: "btn ghost", href: "#/syllabus" }, "Chapters & subtopics"),
-        h("button", { class: "btn ghost", type: "button", onclick: () => findDuplicates(() => load(true)) }, "Find duplicates"),
+        h("button", { class: "btn ghost", type: "button", onclick: () => findDuplicates(() => load(true), { params: params(), label: [BANK_TABS.find(b => b[0] === V.bank)[1], V.bank !== "portal" && V.pyq === "1" ? "PYQ" : V.bank !== "portal" && V.pyq === "0" ? "Non-PYQ" : "", jeePyq() ? V.pexam : "", V.subject && nice(V.subject), V.chapter && V.chapter !== "__none" ? V.chapter : "", V.chapter && topicSel.value, yr.value && !paperMode() ? yr.value : "", paperMode() && V.ppaper ? V.ppaper.split("|").slice(1).join(" ") : ""].filter(Boolean).join(" · ") }) }, "Find duplicates"),
+        h("a", { class: "btn ghost", href: "#/repeats" }, "Most repeated PYQs"),
         h("button", { class: "btn ghost", type: "button", onclick: () => matchTables(() => load(true)) }, "Match tables"),
         h("button", { class: "btn ghost", type: "button", onclick: () => mathCheck(() => load(true)) }, "Maths check"),
         h("button", { class: "btn ghost", type: "button", onclick: () => wordBox(matching, params(), [BANK_TABS.find(b => b[0] === V.bank)[1], V.subject && nice(V.subject), V.chapter && V.chapter !== "__none" ? V.chapter : ""].filter(Boolean).join(" · ")) }, "Download Word"),
@@ -1719,8 +1720,21 @@
     obs.observe(m, { attributes: true, attributeFilter: ["hidden"] });
   }
   // groups of identical / nearly identical questions, side by side, with delete; the teacher sets how close counts as a match
-  function findDuplicates(after) {
+  function findDuplicates(after, scopeIn) {
     let pct = 80; try { pct = Math.min(100, Math.max(50, Number(localStorage.getItem("tp-dup-pct")) || 80)); } catch (e) { /* default */ }
+    // where to look: the whole bank, or only the questions the bank's filters show; numbers can be ignored (same question, new numbers)
+    const fp = scopeIn && scopeIn.params ? new URLSearchParams(scopeIn.params) : null;
+    const hasFilter = !!(fp && [...fp.keys()].some(k => k !== "bank"));
+    const scopeSel = h("select", { "aria-label": "Where to look" }, [["filters", `Only these: ${(scopeIn && scopeIn.label) || "the bank's filters"}`], ["all", "The whole question bank"]].map(([v, t]) => h("option", { value: v }, t)));
+    scopeSel.value = hasFilter ? "filters" : "all"; if (!fp) scopeSel.hidden = true;
+    const numBox = h("input", { type: "checkbox" }), orderSel = h("select", { "aria-label": "Order of the groups" }, [["match", "Closest match first"], ["size", "Most repeated first"]].map(([v, t]) => h("option", { value: v }, t)));
+    const yFrom = h("select", { "aria-label": "From year" }), yTo = h("select", { "aria-label": "To year" });
+    const thisYear = new Date().getFullYear();
+    for (const [sel, lab] of [[yFrom, "From any year"], [yTo, "To any year"]]) sel.append(h("option", { value: "" }, lab), ...Array.from({ length: thisYear - 2001 }, (_, i) => thisYear - i).map(y => h("option", { value: String(y) }, String(y))));
+    const yearRow = h("span", { class: "row", style: "gap:6px" }, yFrom, yTo);
+    const syncScope = () => { yearRow.hidden = scopeSel.value !== "filters"; };
+    scopeSel.onchange = () => { syncScope(); load(); }; numBox.onchange = () => { if (numBox.checked && orderSel.value === "match") orderSel.value = "size"; load(); }; orderSel.onchange = () => load(); yFrom.onchange = yTo.onchange = () => load();
+    syncScope();
     const box = h("div", { class: "picker" }), list = h("div", { class: "qlist" }), info = h("p", { class: "small muted", style: "margin:0" }, "Checking every question…");
     const pctOut = h("b", { class: "dup-pct" }, `${pct}%`);
     const slider = h("input", { type: "range", min: "50", max: "100", step: "5", value: String(pct), "aria-label": "Match percentage" });
@@ -1729,7 +1743,9 @@
     slider.onchange = () => { try { localStorage.setItem("tp-dup-pct", slider.value); } catch (e) { /* not kept */ } load(); };
     const controls = h("div", { class: "dup-controls" },
       h("label", { class: "dup-slider" }, h("span", {}, "Match at least"), slider, pctOut), goBtn,
-      h("p", { class: "small muted", style: "margin:0;flex-basis:100%" }, "Match % = how many words of the two questions and their options (numbers included) are the same and in the same order. Formatting and maths symbols are ignored. 100% means word for word. Lower it to catch the same question with changed numbers."));
+      h("div", { class: "row", style: "flex-basis:100%;gap:8px;align-items:center" }, scopeSel, yearRow,
+        h("label", { class: "chk-line small" }, numBox, "Ignore changed numbers (same question asked with new numbers)"), orderSel),
+      h("p", { class: "small muted", style: "margin:0;flex-basis:100%" }, "Match % = how many words of the two questions and their options are the same and in the same order. Formatting and maths symbols are ignored. 100% means word for word. Tick Ignore changed numbers to catch the same question asked again with new numbers."));
     let run = 0, shown = 0;
     const letter = k => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[k] || String(k + 1);
     async function drawGroups(r, from, to) {
@@ -1740,6 +1756,7 @@
         const gi = from + n, m = g.match || g.ids.map((_, k) => ({ pct: k ? g.similarity : 100, with: 0 }));
         list.append(h("div", { class: "dup-group" },
           h("h3", {}, `Group ${gi + 1} · ${g.ids.length} questions · ${(() => { const p = m.slice(1).map(x => x.pct), lo = Math.min(...p), hi = Math.max(...p); return lo >= 100 ? "identical" : lo === hi ? `${lo}% match` : `${lo} to ${hi}% match`; })()}`),
+          yearsLine(g.years),
           all[n].map((q, k) => q && questionCard(q, letter(k), [], x => [
             h("span", { class: `pill ${k ? (m[k].pct >= 100 ? "warn" : "navy") : ""}` }, k ? (m[k].pct >= 100 ? `Identical to ${letter(m[k].with)}` : `${m[k].pct}% match with ${letter(m[k].with)}`) : "First of the group"),
             h("a", { class: "btn ghost small", href: `#/bank/${x.id}`, onclick: () => $("#modal").hidden = true }, "Edit"),
@@ -1755,19 +1772,32 @@
     }
     async function load() {
       const me = ++run; pct = Number(slider.value); goBtn.classList.remove("gold"); goBtn.disabled = true; slider.disabled = true;
-      info.textContent = `Checking every question at ${pct}% or more…`;
-      let r; try { r = await GET(`/api/questions/duplicates?min=${pct}`); } catch (x) { if (me === run) { info.textContent = x.message; goBtn.disabled = slider.disabled = false; } return; }
+      const qp = new URLSearchParams({ min: pct });
+      if (numBox.checked) qp.set("numbers", "ignore");
+      if (orderSel.value === "size") qp.set("order", "size");
+      if (fp && scopeSel.value === "filters") { for (const [k, v] of fp) qp.set(k, v); qp.set("scope", "filters"); if (yFrom.value) qp.set("yfrom", yFrom.value); if (yTo.value) qp.set("yto", yTo.value); }
+      info.textContent = scopeSel.value === "filters" && fp ? `Checking the filtered questions at ${pct}% or more…` : `Checking every question at ${pct}% or more…`;
+      let r; try { r = await GET(`/api/questions/duplicates?${qp}`); } catch (x) { if (me === run) { info.textContent = x.message; goBtn.disabled = slider.disabled = false; } return; }
       if (me !== run) return;
       goBtn.disabled = slider.disabled = false;
       const skipped = r.pictures ? ` ${r.pictures} question${r.pictures === 1 ? " that is" : "s that are"} only a picture can't be compared and ${r.pictures === 1 ? "is" : "are"} left out.` : "";
+      const shortSkip = r.short ? ` ${r.short} question${r.short === 1 ? " is" : "s are"} too short to compare once numbers are ignored.` : "";
       const paraSkip = r.paragraphs ? ` ${r.paragraphs} paragraph question${r.paragraphs === 1 ? " is" : "s are"} left out.` : "";
-      info.textContent = (r.total ? `${r.total} group${r.total === 1 ? "" : "s"} of questions that match ${r.min}% or more, among ${r.checked} in the bank. Keep one in each group and delete the others. (NTA sometimes repeats a question in a later year; those are real repeats you may want to keep.)`
-        : `No questions match ${r.min}% or more among ${r.checked} in the bank.${r.min > 50 ? " Lower the match % to look wider." : ""}`) + skipped + paraSkip;
+      info.textContent = (r.total ? `${r.total} group${r.total === 1 ? "" : "s"} of questions that match ${r.min}% or more, among ${r.checked} ${r.filtered ? "filtered questions" : "in the bank"}. Keep one in each group and delete the others. (NTA sometimes repeats a question in a later year; those are real repeats you may want to keep.)`
+        : `No questions match ${r.min}% or more among ${r.checked} ${r.filtered ? "filtered questions" : "in the bank"}.${r.min > 50 ? " Lower the match % to look wider." : ""}`) + skipped + paraSkip + shortSkip;
       show(list); shown = 0;
       if (r.groups.length) await drawGroups(r, 0, 30);
     }
     wideModal((b, close) => { b.append(box); show(box, h("div", { class: "qv-head" }, h("b", {}, "Duplicate questions"), h("span", { class: "small" }),
       h("button", { class: "btn ghost small shrink", type: "button", "aria-label": "Close", onclick: close }, "✕")), controls, info, list); load(); });
+  }
+
+  // "Asked in 2014, 2021 ×3, Adv 2023": the years of the past-year questions in a group
+  function yearsLine(years) {
+    const c = new Map(); for (const y of years || []) if (y) c.set(y, (c.get(y) || 0) + 1);
+    if (!c.size) return null;
+    const keys = [...c.keys()].sort((a, b) => Number(a.replace(/\D/g, "")) - Number(b.replace(/\D/g, "")) || a.localeCompare(b));
+    return h("p", { class: "small", style: "margin:2px 0 8px" }, h("b", {}, "Asked in "), keys.map(k => (c.get(k) > 1 ? `${k} ×${c.get(k)}` : k)).join(", "));
   }
 
   // ready-made questions keep their options as "(A) …" lines at the end of the text: split them off so they can be clicked
@@ -2549,6 +2579,106 @@
   }
   // ================================================================ chapters and subtopics (central team's own list)
   const sylView = { subject: "", open: new Set(), find: "" };
+  // ---- most repeated PYQs: the question types JEE asks again and again, counted from the past papers in the bank
+  const repView = { subject: "Physics", exam: "", chapter: "", yfrom: "" };
+  route(/^\/repeats$/, async view => {
+    const nice = s => (/^math/i.test(s) ? "Maths" : s.charAt(0).toUpperCase() + s.slice(1).toLowerCase());
+    const head = h("div", { class: "head" }, h("div", {}, h("a", { href: "#/bank" }, "‹ Question bank"), h("h1", {}, "Most repeated PYQs"),
+      h("p", { class: "sub" }, "The question types JEE asks again and again, counted from the past papers in the bank. Open a type to see its questions.")),
+      h("div", { class: "row" }, h("button", { class: "btn ghost", type: "button", onclick: () => uploadTypes(() => load()) }, "Upload question types")));
+    const subjBox = h("div", { class: "seg", role: "group", "aria-label": "Subject" }), examSeg = h("div", { class: "seg", role: "group", "aria-label": "Exam" });
+    const chapSel = h("select", { "aria-label": "Chapter" }), yrSel = h("select", { "aria-label": "From year" });
+    const info = h("p", { class: "small muted", style: "margin:0" }, "Counting…"), list = h("div", { class: "rep-list" });
+    const dupBtn = h("button", { class: "btn ghost small", type: "button" }, "Find duplicates here");
+    chapSel.onchange = () => { repView.chapter = chapSel.value; load(); };
+    yrSel.onchange = () => { repView.yfrom = yrSel.value; load(); };
+    const qs = extra => new URLSearchParams(Object.entries(Object.assign({ subject: repView.subject, exam: repView.exam, chapter: repView.chapter, yfrom: repView.yfrom }, extra || {})).filter(([, v]) => v));
+    dupBtn.onclick = () => findDuplicates(() => {}, { params: qs({ pyq: "1", exam: repView.exam || "", yfrom: "" }), label: ["PYQ", repView.exam, repView.subject, repView.chapter].filter(Boolean).join(" · ") });
+    async function load() {
+      info.textContent = "Counting…";
+      let r; try { r = await GET("/api/repeats?" + qs()); } catch (x) { info.textContent = x.message; return; }
+      if (r.subjects.length && !r.subjects.some(s => s.toLowerCase() === repView.subject.toLowerCase())) { repView.subject = r.subjects[0]; return load(); }
+      subjBox.replaceChildren(...r.subjects.map(s => h("button", { type: "button", class: s.toLowerCase() === repView.subject.toLowerCase() ? "on" : "", onclick: () => { repView.subject = s; repView.chapter = ""; load(); } }, nice(s))));
+      examSeg.replaceChildren(...[["", "Main + Advanced"], ["JEE Main", "JEE Main"], ["JEE Advanced", "JEE Advanced"]].map(([v, t]) => h("button", { type: "button", class: repView.exam === v ? "on" : "", onclick: () => { repView.exam = v; load(); } }, t)));
+      const syl = (SYL_CACHE && SYL_CACHE.syllabus) || {};
+      const chs = r.chapters.slice().sort((a, b) => sylIndex(syl, repView.subject, a.chapter) - sylIndex(syl, repView.subject, b.chapter) || a.chapter.localeCompare(b.chapter));
+      chapSel.replaceChildren(h("option", { value: "" }, `All ${nice(repView.subject)} chapters (top 60 types)`), ...chs.map(c => h("option", { value: c.chapter }, `${c.chapter} (${c.n} PYQs${Number(c.tagged) < Number(c.n) ? `, ${c.tagged} with a type` : ""})`)));
+      chapSel.value = repView.chapter;
+      yrSel.replaceChildren(h("option", { value: "" }, "All years"), ...r.years.slice().reverse().map(y => h("option", { value: String(y) }, `From ${y}`)));
+      yrSel.value = repView.yfrom;
+      dupBtn.hidden = !repView.chapter;
+      const scope = [repView.exam || "JEE Main + Advanced", repView.yfrom ? `from ${repView.yfrom}` : "all years"].join(", ");
+      info.textContent = r.tagged ? `${r.tagged} of ${r.total} PYQs (${scope}) have a question type. ${repView.chapter ? `${r.types.length} types in ${repView.chapter}.` : `The ${Math.min(60, r.types.length)} biggest types across ${nice(repView.subject)}.`} "Since ${r.recent_from}" counts the last few years.`
+        : r.total ? `None of the ${r.total} PYQs here has a question type yet. Use Upload question types to add them.` : "No past-year questions here.";
+      const max = Math.max(1, ...r.types.map(t => t.n));
+      show(list, ...r.types.map((t, i) => typeRow(t, i + 1, max, r.recent_from)));
+    }
+    function typeRow(t, rank, max, recentFrom) {
+      const body = h("div", { class: "qlist", hidden: true });
+      const yrs = Object.keys(t.years).map(Number).sort((a, b) => a - b);
+      const openBtn = h("button", { class: "btn ghost small", type: "button" }, `Show the ${t.n} question${t.n === 1 ? "" : "s"}`);
+      const p = () => new URLSearchParams(Object.entries({ pyq: "1", subject: repView.subject, chapter: t.chapter, concept: t.concept, exam: repView.exam, yfrom: repView.yfrom }).filter(([, v]) => v));
+      openBtn.onclick = async () => {
+        if (!body.hidden) { body.hidden = true; openBtn.textContent = `Show the ${t.n} question${t.n === 1 ? "" : "s"}`; return; }
+        body.hidden = false; openBtn.textContent = "Hide the questions";
+        if (body.children.length) return;
+        show(body, h("p", { class: "small muted" }, "Loading…"));
+        try {
+          const q = p(); q.set("full", "1"); q.set("limit", "50");
+          const r = await GET("/api/questions?" + q);
+          const rows = r.rows.slice().sort((a, b) => (b.year || 0) - (a.year || 0));
+          show(body, ...rows.map((x, k) => questionCard(x, k + 1, [], y => [h("span", { class: "pill navy" }, [y.exam === "JEE Advanced" ? "Adv" : "Main", y.year, y.paper, y.pqno ? `Q${y.pqno}` : ""].filter(Boolean).join(" ")), h("a", { class: "btn ghost small", href: `#/bank/${y.id}` }, "Edit")])));
+          if (r.matching > rows.length) body.append(h("p", { class: "small muted" }, `Showing the latest ${rows.length} of ${r.matching}.`));
+          renderMath(body);
+        } catch (x) { show(body, h("p", { class: "err small" }, x.message)); }
+      };
+      return h("div", { class: "card rep-row", style: "padding:12px 14px;margin:0 0 10px" },
+        h("div", { class: "row", style: "align-items:baseline;gap:10px;flex-wrap:wrap" },
+          h("b", { style: "min-width:2em" }, `${rank}.`), h("b", { style: "flex:1 1 260px" }, t.concept),
+          h("span", { class: "pill navy" }, `${t.n} PYQ${t.n === 1 ? "" : "s"}`)),
+        h("div", { style: `height:6px;border-radius:3px;background:var(--gold, #c9a227);width:${Math.max(4, Math.round((100 * t.n) / max))}%;margin:6px 0` }),
+        h("p", { class: "small", style: "margin:0" }, [!repView.chapter ? t.chapter : "", `asked in ${t.nyears} year${t.nyears === 1 ? "" : "s"} (${t.first === t.last ? t.first : `${t.first} to ${t.last}`})`,
+          `${t.recent} since ${recentFrom}`, t.adv && t.main ? `Main ${t.main}, Advanced ${t.adv}` : t.adv ? "JEE Advanced" : "JEE Main"].filter(Boolean).join(" · ")),
+        h("p", { class: "small muted", style: "margin:2px 0 6px" }, yrs.map(y => (t.years[y] > 1 ? `${y} ×${t.years[y]}` : String(y))).join(", ")),
+        h("div", { class: "row", style: "gap:6px" }, openBtn, h("button", { class: "btn ghost small", type: "button", onclick: () => wordBox(t.n, p(), `${t.chapter} · ${t.concept}`) }, "Download Word")), body);
+    }
+    show(view, head, h("div", { class: "card bank-card" }, h("div", { class: "row", style: "align-items:center;gap:8px" }, subjBox, examSeg),
+      h("div", { class: "row", style: "align-items:center;gap:8px;margin-top:8px" }, chapSel, yrSel, dupBtn), info), list);
+    try { await loadSyl(); } catch (e) { /* chapter order only */ }
+    load();
+  }, ["central"]);
+
+  // question types from an Excel sheet: Exam, Year, Paper, Q no, Question type. Checked first (how many match a past-paper question), then saved
+  function uploadTypes(after) {
+    modal((b, close) => {
+      const fileIn = h("input", { type: "file", accept: ".xlsx,.xls,.csv" }), err = h("p", { class: "err small" }), out = h("div", {});
+      const saveBtn = h("button", { class: "btn gold", type: "button", disabled: true }, "Save question types");
+      let rows = null;
+      const pick = (o, names) => { for (const k of Object.keys(o)) if (names.includes(k.trim().toLowerCase())) return o[k]; return ""; };
+      fileIn.onchange = async () => {
+        err.textContent = ""; show(out); saveBtn.disabled = true;
+        try {
+          await need("xlsx"); const wb = window.XLSX.read(await fileIn.files[0].arrayBuffer(), { type: "array" });
+          const data = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "" });
+          rows = data.map(o => ({ exam: String(pick(o, ["exam"])).trim(), year: Number(pick(o, ["year"])) || 0, paper: String(pick(o, ["paper"])).trim(), pqno: Number(pick(o, ["q no", "qno", "q. no", "question no"])) || 0, concept: String(pick(o, ["question type", "type", "concept"])).trim() }));
+          show(out, h("p", { class: "small" }, `Checking ${rows.length} rows…`));
+          const r = await POST("/api/question-types", { rows });
+          show(out, h("p", {}, h("b", {}, `${r.matched} of ${r.rows} rows match a past-paper question.`), ` ${r.changed} would change.`),
+            r.missing_count ? h("details", {}, h("summary", { class: "small" }, `${r.missing_count} not found in the bank`), h("p", { class: "small muted" }, r.missing.join("; "), r.missing_count > r.missing.length ? " …" : "")) : null);
+          saveBtn.disabled = !r.changed;
+        } catch (x) { err.textContent = x.message; }
+      };
+      saveBtn.onclick = async () => {
+        saveBtn.disabled = true; saveBtn.textContent = "Saving…";
+        try { const r = await POST("/api/question-types", { rows, save: true }); toast(`${r.changed} question types saved`); close(); after(); }
+        catch (x) { err.textContent = x.message; saveBtn.disabled = false; saveBtn.textContent = "Save question types"; }
+      };
+      b.append(h("div", { style: "display:grid;gap:12px" }, h("h2", {}, "Upload question types"),
+        h("p", { class: "small", style: "margin:0" }, "An Excel sheet with the columns Exam, Year, Paper, Q no and Question type. Each row is matched to that past-paper question in the bank. A blank Question type clears it."),
+        fileIn, out, err, h("div", { class: "row" }, saveBtn, h("button", { class: "btn ghost", type: "button", onclick: close }, "Cancel"))));
+    });
+  }
+
   route(/^\/syllabus$/, async view => {
     const data = await loadSyl(true), syl = data.syllabus, subjects = Object.keys(syl);
     if (!sylView.subject || !subjects.includes(sylView.subject)) sylView.subject = subjects[0] || "";
